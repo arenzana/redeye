@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds ./redeye on Linux (Wayland). Needs Blood (https://blood-lang.org), a C compiler, and the
-# development files for wayland-client, wayland-cursor, xkbcommon, cairo and pango.
+# development files for wayland-client, wayland-cursor, xkbcommon, cairo, pango and libsystemd.
+# Nothing to add for self-update: libcurl is loaded at run time, only by a copy that updates itself.
 #
 #   scripts/build-linux.sh              build
 #   scripts/build-linux.sh --protocols  regenerate the checked-in Wayland protocol code first

@@ -5,6 +5,8 @@
 // The process is per-monitor DPI aware, so every coordinate here is a physical pixel and the
 // scale reported to the core is 1.0.
 #include "redeye_win.h"
+#include <wtsapi32.h>
+#pragma comment(lib, "wtsapi32.lib")
 
 #include <stdio.h>
 
@@ -150,7 +152,19 @@ int rd_monitor_rect(uint32_t index, RECT *out) {
     return 1;
 }
 
-int32_t redeye_permission(void) { return 1; }
+// 2 while the session is locked and the request comes from an agent (one that set a never list).
+int redeye_agent_run = 0;
+static int session_locked(void) {
+    WTSINFOEXW *info = NULL;
+    DWORD size = 0;
+    int locked = 0;
+    if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, (LPWSTR *)&info, &size) && info) {
+        if (info->Level == 1) locked = info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+        WTSFreeMemory(info);
+    }
+    return locked;
+}
+int32_t redeye_permission(void) { return (redeye_agent_run && session_locked()) ? 2 : 1; }
 int32_t redeye_request_permission(void) { return 1; }
 
 int32_t redeye_display_count(void) { Monitors ms; monitors(&ms); return ms.n; }

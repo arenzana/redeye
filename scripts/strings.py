@@ -117,6 +117,7 @@ ROWS = [
  ("%d of 2", "%d de 2", "%d sur 2", "%d von 2", "第 %d 步，共 2 步"),
  ("Screen recording is not allowed", "La grabación de pantalla no está permitida", "L’enregistrement de l’écran n’est pas autorisé", "Bildschirmaufnahme ist nicht erlaubt", "未允许屏幕录制"),
  ("Capture failed", "No se ha podido capturar", "La capture a échoué", "Aufnahme fehlgeschlagen", "截图失败"),
+ ("Could not save to %s", "No se ha podido guardar en %s", "Impossible d’enregistrer dans %s", "Sichern in %s nicht möglich", "无法保存到 %s"),
  # Short messages
  ("Allow screen recording, then try again", "Permite la grabación de pantalla y vuelve a intentarlo", "Autorisez l’enregistrement de l’écran, puis réessayez", "Erlaube die Bildschirmaufnahme und versuche es erneut", "请先允许屏幕录制，然后重试"),
  ("Start at login needs the app bundle", "Abrir al iniciar sesión necesita la app instalada", "L’ouverture à la session nécessite l’app installée", "Der Start bei der Anmeldung benötigt die installierte App", "登录时启动需要已安装的应用"),

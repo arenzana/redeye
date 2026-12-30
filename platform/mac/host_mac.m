@@ -10,7 +10,20 @@
 typedef struct { uint32_t year, month, day, hour, minute, second; } RedeyeStamp;
 
 // 1 when this process may record the screen. Never prompts.
-int32_t redeye_permission(void) { return CGPreflightScreenCaptureAccess() ? 1 : 0; }
+// 2 while the screen is locked and the request comes from an agent (one that set a never list).
+int redeye_agent_run = 0;
+static int screen_locked(void) {
+    CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+    if (!d) return 0;
+    CFTypeRef v = CFDictionaryGetValue(d, CFSTR("CGSSessionScreenIsLocked"));
+    int locked = v && CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue(v);
+    CFRelease(d);
+    return locked;
+}
+int32_t redeye_permission(void) {
+    if (redeye_agent_run && screen_locked()) return 2;
+    return CGPreflightScreenCaptureAccess() ? 1 : 0;
+}
 
 // Asks for the grant and returns its current state. CGRequestScreenCaptureAccess alone does not
 // always add the app to the list in System Settings, so also make a real ScreenCaptureKit

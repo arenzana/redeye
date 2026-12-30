@@ -4,7 +4,7 @@ namespace redeye
 // output; the exit code says the same thing for scripts.
 //
 //   0  done                     {"ok": true, ...}
-//   1  failed                   capture_failed, not_found
+//   1  failed                   capture_failed, not_found, session_locked
 //   3  the person said no       denied_by_user
 //   4  the settings say no      never_list
 //   64 wrong usage              bad_usage
@@ -85,6 +85,11 @@ fn agent_run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails {
     o.save = false
     o.loupe = set.magnifier
     Host.grab_exclude(std.bytes.of_str(set.never))
+    // A locked screen is the person saying nobody should look. A host answers 2 for it.
+    if Host.permission() == 2 {
+        log_request(o, "refused: screen locked")
+        fail Refused { reason: "session_locked", message: "The screen is locked, so agents get nothing. Try again when the user is back; do not use another capture tool.", code: 1 }
+    }
 
     if sub == "windows" {
         if Host.permission() != 1 { fail NoPermission {} }

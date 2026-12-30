@@ -7,12 +7,12 @@ preview in the corner for everything else. When an AI agent needs to see your sc
 you pick what it gets ([skill](integrations/skill/redeye/SKILL.md), [design](docs/AI.md)). For
 macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 
-**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.1.0](https://github.com/arenzana/redeye/releases/tag/v0.1.0)
+**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.2.0](https://github.com/arenzana/redeye/releases/tag/v0.2.0)
 
-> **Status: early.** On macOS and Windows, Redeye is a menu bar (tray) app: it freezes the screen and
-> lets you drag an area, click a window or take the whole display, then copies or saves the shot.
-> On Linux (wlroots compositors such as Hyprland and sway) the same capture works from the command
-> line and a keybind. The corner preview is macOS only so far, and the mark-up editor is not built.
+> **Status: early.** On macOS, Windows and Linux (wlroots compositors such as Hyprland and sway),
+> Redeye is a menu bar (tray) app: it freezes the screen and lets you drag an area, click a window
+> or take the whole display, then copies or saves the shot and leaves a preview in the corner. On
+> Linux the shortcut is a line in your compositor's config. The mark-up editor is not built.
 
 ## Why
 
@@ -60,7 +60,7 @@ copy = true                   # put every shot on the clipboard
 save = true                   # also write every shot to a file
 folder = "~/Dropbox/Screenshots"   # empty = ~/Pictures/Redeye
 magnifier = true              # false: only the crosshair pointer while picking
-auto_update = true            # macOS: install new versions by themselves
+auto_update = true            # install new versions by themselves
 agents_capture_without_asking = false   # true: agent requests take the whole screen, no card, no picking
 agents_never = ["1Password", "Bitwarden", "Keychain Access", "Passwords"]   # apps agents never get
 menu_bar_icon = true          # false hides it; open Redeye again to reach Settings
@@ -90,10 +90,13 @@ The menu bar icon can be hidden; opening Redeye again from a launcher brings Set
 
 ### Updates
 
-On macOS the app updates itself from [GitHub Releases](https://github.com/arenzana/redeye/releases):
-it checks a few times a day, verifies the download (checksum, same developer signature,
-notarized) and relaunches. `auto_update = false` turns that off; **Check for Updates…** in the menu
-checks on demand. Details in [docs/UPDATES.md](docs/UPDATES.md). Windows and Linux: not yet.
+Redeye updates itself from [GitHub Releases](https://github.com/arenzana/redeye/releases),
+pre-releases included: the Mac app, the per-user Windows install, and the Linux tarball. It checks a
+few times a day, verifies the download and relaunches. On macOS that means checksum, same developer
+signature and notarization; on Windows and Linux, the checksum. Turn it off in Settings or with
+`auto_update = false`; **Check for Updates…** in the menu checks on demand. Copies installed by a
+package manager (AUR, `.deb`, `.rpm`) leave updates to it. Details in
+[docs/UPDATES.md](docs/UPDATES.md).
 
 ### Languages
 

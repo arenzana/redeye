@@ -229,6 +229,15 @@ fn doctor() -> str needs { Host } {
     out
 }
 
+/// Applies the never list to every capture that follows, and refuses while the screen is locked.
+fn guard_agent(o: Options, never: str) needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed } {
+    Host.grab_exclude(std.bytes.of_str(never))
+    if Host.permission() == 2 {
+        log_request(o, "refused: screen locked")
+        fail CaptureFailed { why: "the screen is locked, so agents get nothing" }
+    }
+}
+
 fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUsage, NoPermission, CaptureFailed, NotBuilt, Cancelled } {
     if args.len() == 0 { fail BadUsage {} }
     let cmd = args[0].clone()
@@ -245,6 +254,18 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     if args.len() == 1 && cmd == "capture" && Host.handoff(2) == 1 { return "" }
     if cmd == "capture" {
         let o = parse_capture(args)?
+        // An agent that says who it is gets the same rules here as anywhere else.
+        if is_request(o) {
+            let set = load_settings()
+            guard_agent(o, set.never)?
+            o.confirm = !set.agents_free
+            // To a file, never the clipboard (which is the person's).
+            o.copy = false
+            o.save = true
+            let line = capture(o)?
+            if set.agents_free { log_request(o, "taken without asking") }
+            return "${line}\n"
+        }
         let line = capture(o)?
         return "${line}\n"
     }
@@ -252,6 +273,11 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         let o = parse_capture(args)?
         let set = load_settings()
         o.loupe = set.magnifier
+        if is_request(o) {
+            guard_agent(o, set.never)?
+            o.copy = false
+            o.save = true
+        }
         // The person turned asking off: an agent request takes the display under the pointer.
         if is_request(o) && set.agents_free {
             o.display = Host.cursor_display()

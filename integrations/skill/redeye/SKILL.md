@@ -77,6 +77,7 @@ need.
 |---|---|---|
 | 0 | | Done: `{"ok": true, ...}` |
 | 1 | `capture_failed`, `not_found` | The capture failed, or no such window is on screen |
+| 1 | `session_locked` | The screen is locked. Wait for the user; do not try another tool |
 | 3 | `denied_by_user` | The user refused or cancelled. No file is written. Stop |
 | 4 | `never_list` | The user's settings never share that app with agents. Stop |
 | 64 | `bad_usage` | Wrong arguments, or `--want` / `--reason` missing |

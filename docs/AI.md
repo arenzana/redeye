@@ -84,6 +84,8 @@ anything that captures.
   Passwords): those apps are not in `windows`, are refused by name with `never_list`, and are
   left out of the picture itself when the agent asks the person to pick or takes a whole screen.
 - Agent shots go to a file for the agent. They are never put on the clipboard.
+- While the screen is locked, agents get nothing: `session_locked`, exit code 1.
+- `redeye area` and `redeye capture` with the agent flags follow the same rules.
 
 ## Built: the request card
 

@@ -8,7 +8,9 @@
 static NSArray<NSString *> *g_excluded;   // app names never to capture
 
 // Names of apps to leave out of every later capture, one per line. Empty clears the list.
+extern int redeye_agent_run;
 void redeye_grab_exclude(const uint8_t *names, size_t n) {
+    redeye_agent_run = 1;   // only agent requests set a never list
     @autoreleasepool {
         NSString *s = n ? [[NSString alloc] initWithBytes:names length:n encoding:NSUTF8StringEncoding] : nil;
         NSMutableArray *list = [NSMutableArray array];

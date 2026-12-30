@@ -1,13 +1,16 @@
 # Updates
 
-Redeye updates itself on macOS. Windows and Linux do not yet; the plan for them is below.
+Redeye updates itself on macOS, on Windows, and on Linux for the copy installed from the tarball.
 
 ## How it works (macOS, built)
 
-- **Where updates come from:** GitHub Releases. Each release carries the zipped app and a small
-  `update.toml` that names the version, the download and its SHA-256. Redeye reads
-  `https://github.com/arenzana/redeye/releases/latest/download/update.toml`, so publishing a
-  release is all it takes. A pre-release is not "latest" and is never offered.
+- **Where updates come from:** GitHub Releases. Each release carries the downloads and a small
+  `update.toml` that names the version, each system's download and its SHA-256. Redeye asks
+  GitHub for the newest release, pre-releases included, and reads that release's `update.toml`,
+  so publishing a release is all it takes. Attach `update.toml` last: a release without it is
+  not offered.
+- **After a failure:** the automatic check waits longer each time (up to two days) and stays
+  quiet. Only a check the person asked for shows an error.
 - **When:** about 90 seconds after starting, then every six hours, and only while idle. The menu
   has **Check for Updates…** for doing it now.
 - **What is checked before anything is replaced:** the SHA-256 from the manifest; that the new app
@@ -34,16 +37,73 @@ to 0.2.0 and relaunched; a wrong checksum, a version that did not match the mani
 re-signed by someone else and a missing download were each refused.
 
 Not built yet: a signature on the manifest itself (today its authenticity rests on HTTPS to
-GitHub plus the signer check on the app), staged rollout, a "what changed" note, a Settings
-checkbox, Windows and Linux.
+GitHub plus the signer check on the app), staged rollout, a "what changed" note.
 
-## Background and the plan for Windows and Linux
+## How it works (Windows, built)
+
+- **Who updates:** the per-user install (`install.cmd` in the release zip, to
+  `%LocalAppData%\Programs\Redeye`), or any folder the user can write. Not a checkout's `dist`.
+- **What is checked:** the SHA-256 from the manifest, then that the new `redeye.exe version`
+  answers exactly the announced version. Builds are not code signed yet, so there is no signer
+  check; `SIGNER CHECK` in `platform/windows/update_win.c` marks where it goes.
+- **Installing:** `tar.exe` (part of Windows) unpacks; the running programs are renamed to `*.old`,
+  the new ones move in, and everything is put back if a step fails. The next start deletes the
+  leftovers.
+
+```sh
+scripts/build-windows.sh && scripts/update-zip-windows.sh   # the zip, and its manifest lines
+```
+
+Tested (30 Dec 2026) on Windows 11 with a local server: 0.1.0 updated itself to 0.2.0 and
+relaunched; a wrong checksum, a wrong version and a missing download were refused.
+
+## How it works (Linux, built)
+
+- **Who updates:** only the copy from the release tarball, installed per user by its
+  `install.sh` (`~/.local/bin/redeye`): a regular file the user owns, in a folder the user owns
+  and can write. A copy under `/usr`, `/opt`, `/nix` and the like belongs to a package manager
+  (AUR, `.deb`, `.rpm`) and never updates itself: **Check for Updates…** answers "This copy does
+  not update itself", and Settings does not show "Update automatically". A build inside a source
+  checkout (a `.git` beside or above it, up to the home folder) does not either.
+- **Where from and when:** the same as macOS: GitHub Releases, 90 seconds after starting and
+  every six hours while idle, never while a corner preview is waiting; `auto_update = false` or
+  the Settings checkbox turns the automatic checks off.
+- **What is checked before anything is replaced:** the download's SHA-256 against the manifest;
+  that it unpacks and holds `redeye`; that the new program runs on this machine and
+  `redeye version` reports exactly the version the manifest announced (the core has already
+  required that version to be higher). Any failure leaves the installed file untouched.
+- **No system signature.** Linux has none for programs, so the checksum is the check, and its
+  authenticity rests on the manifest being fetched from GitHub over HTTPS. Redirects are
+  followed only to HTTPS. A signature on the manifest itself (below) is the missing piece.
+- **Installing:** the tarball is unpacked in a hidden folder beside the installed file, so the
+  swap is one `rename` on the same filesystem; then Redeye starts the new file in place of
+  itself (same process id, quietly, as at login). Only the binary is replaced: the launcher
+  entry and icon stay as `install.sh` left them.
+- **What it uses:** the system's `libcurl` (loaded only when checking; any `libcurl.so.4`) and
+  `tar`. Without them the copy simply does not update itself. SHA-256 is built in.
+
+The manifest lines are `linux_x86_64_url` and `linux_x86_64_sha256` (and `linux_aarch64_*`).
+Making them:
+
+```sh
+scripts/package-linux.sh          # dist/linux: the tarball, a .deb and an .rpm; prints the lines
+```
+
+Tested (30 Dec 2026) on Arch with a local server and `REDEYE_UPDATE_URL`: a 0.1.0 copy updated
+itself to 0.2.0 and relaunched, both by the timer and from the menu; a wrong checksum, a version
+that did not match the manifest, a missing download and a file that was not a tarball were each
+refused with the installed copy byte for byte intact; "Redeye is up to date" when it is;
+`auto_update = false` kept the timer quiet; a copy under `/usr` said it does not update itself.
+HTTPS with redirects was checked against a real file on GitHub Releases.
+
+## Background
 
 - **macOS:** the author has a Developer ID certificate, and official Mac builds are signed and
   notarized, so they can update themselves. A copy someone compiles and signs themselves updates by
   `git pull` and rebuild.
-- **Windows:** no code signing certificate yet. Self-update does not need one (next section).
-- **Linux:** no system signing exists; the manifest signature is the check.
+- **Windows:** built (above). No code signing certificate yet; self-update does not need one.
+- **Linux:** built (above). No system signing exists; until the manifest is signed, the checksum
+  from GitHub over HTTPS is the check.
 
 ## Updating without operating-system code signing
 
@@ -70,7 +130,7 @@ an update exists and names the command; it never fights the package manager.
 | macOS app from the zip, or the Homebrew cask (marked `auto_updates`) | Redeye replaces its own bundle |
 | Windows installer | Redeye replaces its own files |
 | Linux tarball in the home folder | Redeye replaces its own binary |
-| AUR, a `.deb` | "Redeye 0.3.0 is available: `yay -Syu redeye-bin`" |
+| AUR, a `.deb`, an `.rpm` | Today: "This copy does not update itself". Planned: "Redeye 0.3.0 is available: `yay -Syu redeye-bin`" |
 
 ## What it takes
 

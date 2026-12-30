@@ -1,0 +1,37 @@
+[Desktop Entry]
+Type=Application
+Name=Redeye
+GenericName=Screenshot Tool
+GenericName[es]=Capturas de pantalla
+GenericName[fr]=Captures d’écran
+GenericName[de]=Bildschirmfotos
+GenericName[zh_CN]=截图工具
+Comment=Screenshots, without accounts
+Comment[es]=Capturas de pantalla, sin cuentas
+Comment[fr]=Des captures d’écran, sans compte
+Comment[de]=Bildschirmfotos, ohne Konto
+Comment[zh_CN]=截图，无需账号
+Exec=redeye app
+Icon=redeye
+Terminal=false
+Categories=Utility;Graphics;
+Keywords=screenshot;capture;screen;
+StartupNotify=false
+StartupWMClass=org.arenzana.redeye
+Actions=area;screen;
+
+[Desktop Action area]
+Name=Capture Area or Window
+Name[es]=Capturar área o ventana
+Name[fr]=Capturer une zone ou une fenêtre
+Name[de]=Bereich oder Fenster aufnehmen
+Name[zh_CN]=截取区域或窗口
+Exec=redeye area
+
+[Desktop Action screen]
+Name=Capture Whole Screen
+Name[es]=Capturar toda la pantalla
+Name[fr]=Capturer tout l’écran
+Name[de]=Ganzen Bildschirm aufnehmen
+Name[zh_CN]=截取整个屏幕
+Exec=redeye capture

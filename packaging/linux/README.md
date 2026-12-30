@@ -30,7 +30,8 @@ from `pkg-config --cflags pangocairo` there.
 | `redeye agent pick` | The request card next to the pointer while you pick, then the corner preview with only Share with Agent and Cancel |
 | `redeye agent windows` | The windows on screen (Hyprland and Sway), without the apps on the never list |
 | `redeye agent capture` | One window by id or app. On Hyprland the compositor hands over the window on its own (`hyprland-toplevel-export`). On Sway, and on Hyprland while the session is locked, Redeye takes the window's rectangle from the display instead, so whatever is in front of the window is in the picture |
-| Never list | Windows of `agents_never` apps are blacked out of every agent capture and refused by name. App names are the window class or app id (`hyprctl clients`, `swaymsg -t get_tree`), such as `1Password` or `org.keepassxc.KeePassXC` |
+| Never list | Windows of `agents_never` apps are blacked out of every agent capture and refused by name. An app goes by the name of its launcher entry, as people know it: `1Password` for the app id `1password`, `KeePassXC` for `org.keepassxc.KeePassXC`. An app with no launcher entry goes by its app id or window class. `redeye agent windows` shows the names |
+| Locked screen | While the session is locked (Hyprland says so; elsewhere swaylock, hyprlock, gtklock or waylock running on the display), every `redeye agent` command answers `session_locked` with exit code 1 and gets nothing |
 
 Which display the pointer is on and the list of windows come from Hyprland's IPC socket. On other
 compositors Redeye uses the first display and a click does not pick a window.
@@ -41,7 +42,8 @@ compositors Redeye uses the first display and a click does not pick a window.
 speaks StatusNotifierItem: Omarchy's bar, waybar with its `tray` module, and most other bars.
 With no tray host Redeye still runs; start `redeye app` again to open Settings.
 
-- The menu: Capture Area or Window, Capture Whole Screen, Open Folder, Settings, Quit Redeye.
+- The menu: Capture Area or Window, Capture Whole Screen, Open Folder, Settings, Check for
+  Updates, Quit Redeye.
 - One Redeye per session. Starting it a second time opens Settings in the one already running.
 - A key bound to `redeye area` or `redeye capture` (no other arguments) hands the capture to the
   running app, so your settings apply and the corner preview shows. With no app running, the
@@ -86,6 +88,44 @@ bindsym $mod+Shift+2 exec /usr/bin/redeye area
 
 `REDEYE_DEBUG=1` prints the input and surface events the overlay receives, which helps when a key
 or a click seems to be ignored.
+
+## Packages
+
+`scripts/package-linux.sh` builds three files into `dist/linux` for this machine's architecture
+and prints the `update.toml` lines for the tarball. The AUR recipe repackages the tarball.
+
+| Form | File | Size (0.2.0, x86_64) | Installs | Updates |
+|---|---|---|---|---|
+| Tarball | `redeye-0.2.0-linux-x86_64.tar.gz` | 410 KB | per user with `./install.sh`: `~/.local/bin/redeye`, launcher entry, icon; `./uninstall.sh` removes them | by itself |
+| AUR | `aur/redeye-bin/PKGBUILD` | 436 KB built | `/usr/bin/redeye` and the same extras | the AUR helper |
+| `.deb` | `redeye_0.2.0-1_amd64.deb` | 382 KB | the same under `/usr` | install a newer `.deb` |
+| `.rpm` | `redeye-0.2.0-1.x86_64.rpm` | 434 KB | the same under `/usr` | install a newer `.rpm` |
+
+```
+scripts/package-linux.sh            # tarball, .deb and .rpm
+scripts/package-linux.sh tarball    # only the tarball (needs no nfpm)
+scripts/package-linux.sh aur        # all, then pkgver and checksum into aur/redeye-bin
+```
+
+The `.deb` and `.rpm` need [nfpm](https://nfpm.goreleaser.com) on `PATH`, in `~/.local/bin` or
+`~/go/bin`, or named by `NFPM=`; the 256 px icon needs `rsvg-convert`. The AUR checksum belongs
+to one tarball: run the `aur` form on the very file that is uploaded to the release.
+
+What each asks for (from what the binary links, `readelf -d`):
+
+| | Needs | Optional |
+|---|---|---|
+| Arch | `glibc wayland libxkbcommon cairo pango glib2 systemd-libs` | `xdg-desktop-portal zenity satty swappy wl-clipboard noto-fonts-cjk tesseract` |
+| Debian, Ubuntu | `libc6 (>= 2.38) libwayland-client0 libwayland-cursor0 libxkbcommon0 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libglib2.0-0 libsystemd0` | recommends `xdg-desktop-portal`; suggests `satty` or `swappy`, `zenity`, `wl-clipboard`, `tesseract-ocr`, `fonts-noto-cjk` |
+| Fedora, openSUSE | the libraries themselves (`libwayland-client.so.0()(64bit)` and so on, plus `GLIBC_2.38`), because the two name their packages differently | recommends `xdg-desktop-portal`; suggests `zenity`, `wl-clipboard`, `tesseract` |
+| Tarball | the same libraries, already on a Wayland desktop; `libcurl` and `tar` for updating itself | |
+
+Built on current Arch the binary needs glibc 2.38: Debian 13, Ubuntu 24.04, Fedora 40 and newer.
+Debian 12 is too old for that build.
+
+Only the tarball copy updates itself (see [docs/UPDATES.md](../../docs/UPDATES.md)). A copy
+under `/usr` answers Check for Updates with "This copy does not update itself" and has no
+"Update automatically" checkbox.
 
 ## Language
 

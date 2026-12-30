@@ -1,0 +1,33 @@
+# Maintainer: Ismael Arenzana <https://github.com/arenzana>
+# The release build of Redeye, as published on GitHub. scripts/package-linux.sh aur writes
+# pkgver and the checksum here.
+pkgname=redeye-bin
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Screenshots, without accounts. For Wayland compositors with the wlroots protocols (Hyprland, Sway); AI agents see only what you pick"
+arch=('x86_64')
+url="https://arenzana.github.io/redeye/"
+license=('MIT')
+depends=('glibc' 'wayland' 'libxkbcommon' 'cairo' 'pango' 'glib2' 'systemd-libs')
+optdepends=('xdg-desktop-portal: the folder picker in Settings'
+            'zenity: folder picker without a portal'
+            'satty: Mark Up opens the shot in it'
+            'swappy: Mark Up opens the shot in it'
+            'wl-clipboard: clipboard fallback'
+            'noto-fonts-cjk: Chinese text'
+            'tesseract: text capture (planned)')
+# The published binary, byte for byte.
+options=('!strip' '!debug')
+provides=('redeye')
+conflicts=('redeye')
+source_x86_64=("https://github.com/arenzana/redeye/releases/download/v$pkgver/redeye-$pkgver-linux-x86_64.tar.gz")
+sha256sums_x86_64=('23839a5209a207971d93aadcd0026c62725fead79b6e9d4ab25ead3c0f7a3b80')
+
+package() {
+    cd "redeye-$pkgver-linux-$CARCH"
+    install -Dm755 redeye "$pkgdir/usr/bin/redeye"
+    install -Dm644 org.arenzana.redeye.desktop "$pkgdir/usr/share/applications/org.arenzana.redeye.desktop"
+    install -Dm644 redeye.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/redeye.svg"
+    install -Dm644 redeye.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/redeye.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

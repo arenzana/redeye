@@ -10,8 +10,13 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include <ctype.h>
+#include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
+#include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -21,6 +26,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -34,6 +40,7 @@ enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5, ACT_OPEN = 6, ACT_LOGIN = 7,
     ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
     ACT_THUMB_SAVE = 16, ACT_LOUPE = 17, ACT_AGENTS_FREE = 18,
+    ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
     ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_CHECK = 5,
     // Handled here, never sent to the core.
     LOCAL_COPY_BIND = 0x1000, LOCAL_THUMB_REVEAL, LOCAL_THUMB_MARKUP, LOCAL_THUMB_CLOSE,
@@ -69,6 +76,8 @@ static int g_hidden(void) { return getenv("REDEYE_ONBOARD_HIDDEN") != NULL; }
 
 static uint32_t g_queue[64];
 static int g_qhead, g_qtail;
+int64_t redeye_update_platform(uint8_t *out, size_t cap);
+static uint64_t g_update_at;   // when to ask the core for the next update check; 0 before the app runs
 
 void redeye_post_action(uint32_t action, int32_t only_if_idle) {
     if (only_if_idle && g_qhead != g_qtail) return;
@@ -607,12 +616,12 @@ static Ctl *win_add(Win *w, int kind, double x, double y, double cw, double ch, 
 static struct {
     Win win;
     int built;
-    int copy, save, login, icon, loupe, agents;
+    int copy, save, login, icon, loupe, agents, update;
     char folder[1024];
     char line[1200], where[160];
     uint64_t copied_at;
-    Ctl *c_loupe, *c_agents, *c_copy, *c_save, *c_login, *c_icon, *c_bind;
-} st = { .copy = 1, .icon = 1, .loupe = 1 };
+    Ctl *c_loupe, *c_agents, *c_copy, *c_save, *c_login, *c_icon, *c_update, *c_bind;
+} st = { .copy = 1, .icon = 1, .loupe = 1, .update = 1 };
 
 #define SET_W 520
 #define SET_IN (SET_W - 72)
@@ -662,7 +671,7 @@ static void settings_paint(Win *w, cairo_t *cr) {
 static void settings_sync(void) {
     if (!st.built) return;
     st.c_loupe->on = st.loupe; st.c_agents->on = st.agents; st.c_copy->on = st.copy; st.c_save->on = st.save;
-    st.c_login->on = st.login; st.c_icon->on = st.icon;
+    st.c_login->on = st.login; st.c_icon->on = st.icon; st.c_update->on = st.update;
     snprintf(st.c_bind->label, sizeof st.c_bind->label, "%s", (st.copied_at && now_ms() - st.copied_at < 4000) ? T("Copied") : T("Copy"));
 }
 static void settings_closed(Win *w) { win_close(w); }
@@ -707,7 +716,12 @@ static void settings_build(void) {
     sl.line2 = y; y += 16;
     sl.system_y = y; y += 22;
     st.c_login = settings_check(w, y, "Start Redeye at login", ACT_LOGIN); y += 28;
-    st.c_icon = settings_check(w, y, "Show Redeye in the tray", ACT_ICON); y += 34;
+    st.c_icon = settings_check(w, y, "Show Redeye in the tray", ACT_ICON); y += 28;
+    // Only a copy that updates itself has the choice; a package manager's copy does not.
+    uint8_t plat[32];
+    st.c_update = settings_check(w, y, "Update automatically", ACT_AUTO_UPDATE);
+    if (redeye_update_platform(plat, sizeof plat) > 0) y += 28; else st.c_update->hidden = 1;
+    y += 6;
     sl.line3 = y; y += 14;
     const char *guide = T("Show Welcome Guide");
     win_add(w, CTL_BUTTON, 36, y, button_width(guide), BTN_H, guide, ACT_GUIDE, 0);
@@ -734,6 +748,7 @@ void redeye_settings_close(void) { win_close(&st.win); }
 void redeye_settings_flag(uint32_t which, int32_t on) {
     if (which == 1) st.loupe = on != 0;
     if (which == 2) st.agents = on != 0;
+    if (which == 3) st.update = on != 0;
     settings_refresh();
 }
 
@@ -887,7 +902,8 @@ int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) {
     return win_snapshot(&ob.win, p);
 }
 void redeye_open_privacy_settings(void) {}
-void redeye_relaunch(void) {}
+static void tray_stop(void);
+void redeye_relaunch(void);   // with the updater, at the end of this file
 
 // ---------------------------------------------------------------------------------------------
 // The corner preview: a small layer-shell surface at the bottom left of the display the shot came
@@ -1375,6 +1391,7 @@ static const struct { int id; const char *label; uint32_t action; int enabled; }
     { 5, "Settings…", ACT_SETTINGS, 1 },
     { 6, NULL, 0, 1 },
     { 7, "", 0, 0 },          // "Redeye <version>"
+    { 9, "Check for Updates…", ACT_UPDATE_NOW, 1 },
     { 8, "Quit Redeye", ACT_QUIT, 1 },
 };
 #define MENU_N ((int)(sizeof MENU / sizeof MENU[0]))
@@ -1726,6 +1743,8 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
     // Started by hand (not by the session at login): the core shows Settings when the tray item
     // is hidden, so there is always a sign that Redeye is running.
     if (!getenv("REDEYE_LOGIN")) redeye_post_action(ACT_LAUNCHED, 1);
+    // The first update check: a while after starting (at once when a test names the manifest).
+    g_update_at = now_ms() + (getenv("REDEYE_UPDATE_URL") ? 5000 : 90000);
     return 0;
 }
 
@@ -1744,9 +1763,18 @@ uint32_t redeye_menu_event(void) {
         if (g_qhead != g_qtail) continue;
         // "Copied" on the bind line's button goes back to "Copy" after a moment.
         int wait = -1;
+        // The update check: only from here, where nothing else is going on, and not while a
+        // preview is waiting to be used (a relaunch would take it away).
+        uint64_t now = now_ms();
+        if (g_update_at && now >= g_update_at) {
+            if (th.open) g_update_at = now + 60000;
+            else { g_update_at = now + 6ull * 3600 * 1000; redeye_post_action(ACT_UPDATE_TICK, 1); continue; }
+        }
+        if (g_update_at) wait = (int)(g_update_at - now) + 20;
         if (st.copied_at && st.win.open) {
             uint64_t age = now_ms() - st.copied_at;
-            if (age >= 4000) { st.copied_at = 0; settings_refresh(); } else wait = (int)(4000 - age) + 20;
+            if (age >= 4000) { st.copied_at = 0; settings_refresh(); }
+            else if (wait < 0 || (int)(4000 - age) + 20 < wait) wait = (int)(4000 - age) + 20;
         }
         if (ui_wait(wait) < 0) { tray_stop(); return ACT_QUIT; }   // the compositor is gone
     }
@@ -1774,8 +1802,14 @@ void redeye_menu_flash(const uint8_t *text_, size_t len) {
     else {
         static const char *tails[] = { ", copied", ", saved" };
         static const char *heads[] = { "Capture failed" };
+        static const char could_not[] = "Could not save to ";
         size_t n = 0;
         const char *p = english;
+        if (!strncmp(p, could_not, sizeof could_not - 1)) {
+            n = (size_t)snprintf(body, sizeof body, T("Could not save to %s"), p + sizeof could_not - 1);
+            if (n >= sizeof body) n = sizeof body - 1;
+            p += strlen(p);
+        }
         if (!strncmp(p, heads[0], strlen(heads[0])) && p[strlen(heads[0])] == ':') {
             n += (size_t)snprintf(body, sizeof body, "%s", T(heads[0]));
             p += strlen(heads[0]);
@@ -1951,9 +1985,339 @@ int32_t redeye_login_set(int32_t on) {
 int32_t redeye_shortcut_set(const uint8_t *spec, size_t len) { (void)spec; (void)len; return 0; }
 int64_t redeye_shortcut_take(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
 
-// Self-update is built for macOS first. Here Redeye does not update itself yet.
-int64_t redeye_update_platform(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) { (void)url; (void)url_n; (void)out; (void)cap; return 0; }
-int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n, const uint8_t *version, size_t version_n) {
-    (void)url; (void)url_n; (void)sha; (void)sha_n; (void)version; (void)version_n; return 1;
+// ---------------------------------------------------------------------------------------------
+// Self-update. The core decides when (src/update.blood); this fetches, checks and installs.
+// Only the copy from the release tarball in the home folder updates itself: a file the user
+// owns, in a folder the user can write. A package manager's copy is left to the package manager.
+//
+// Linux has no system signature for programs, so the check is the SHA-256 that the manifest
+// names, and the manifest comes from GitHub over HTTPS. The new binary must also run and report
+// exactly the version the manifest announced before it replaces the old one.
+//
+// HTTPS goes through the system's libcurl, loaded when first needed: packaged copies never
+// update themselves, so they do not need it, and a system without it simply does not self-update.
+
+typedef struct {
+    void *(*init)(void);
+    int (*setopt)(void *, int, ...);
+    int (*perform)(void *);
+    int (*getinfo)(void *, int, ...);
+    void (*cleanup)(void *);
+} Curl;
+// The option numbers are part of libcurl's stable ABI (curl/curl.h).
+enum {
+    CO_WRITEDATA = 10001, CO_URL = 10002, CO_USERAGENT = 10018, CO_WRITEFUNCTION = 20011,
+    CO_TIMEOUT = 13, CO_FAILONERROR = 45, CO_FOLLOWLOCATION = 52, CO_MAXREDIRS = 68, CO_CONNECTTIMEOUT = 78,
+    CO_NOSIGNAL = 99, CO_PROTOCOLS = 181, CO_REDIR_PROTOCOLS = 182,
+    CI_RESPONSE_CODE = 0x200002, CP_HTTP = 1, CP_HTTPS = 2,
+};
+static const Curl *curl_lib(void) {
+    static Curl c;
+    static int state;   // 0 not tried, 1 loaded, -1 absent
+    if (state == 0) {
+        state = -1;
+        void *lib = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) lib = dlopen("libcurl-gnutls.so.4", RTLD_NOW | RTLD_LOCAL);
+        if (lib) {
+            c.init = (void *(*)(void))dlsym(lib, "curl_easy_init");
+            c.setopt = (int (*)(void *, int, ...))dlsym(lib, "curl_easy_setopt");
+            c.perform = (int (*)(void *))dlsym(lib, "curl_easy_perform");
+            c.getinfo = (int (*)(void *, int, ...))dlsym(lib, "curl_easy_getinfo");
+            c.cleanup = (void (*)(void *))dlsym(lib, "curl_easy_cleanup");
+            if (c.init && c.setopt && c.perform && c.getinfo && c.cleanup) state = 1;
+        }
+    }
+    return state == 1 ? &c : NULL;
+}
+
+typedef struct { uint8_t *data; size_t len, cap, max; int over; } Blob;
+static size_t blob_write(char *p, size_t size, size_t count, void *ud) {
+    Blob *b = ud;
+    size_t n = size * count;
+    if (b->len + n > b->max) { b->over = 1; return 0; }
+    if (b->len + n > b->cap) {
+        size_t cap = b->cap ? b->cap * 2 : 65536;
+        while (cap < b->len + n) cap *= 2;
+        uint8_t *d = realloc(b->data, cap);
+        if (!d) return 0;
+        b->data = d; b->cap = cap;
+    }
+    memcpy(b->data + b->len, p, n);
+    b->len += n;
+    return n;
+}
+// Fetches an address of at most `max` bytes. 0 ok (the caller frees b->data), 1 failed, 2 too big.
+// HTTPS only, redirects included; plain http is accepted for this machine alone (tests).
+static int fetch(const char *url, size_t max, long seconds, Blob *b) {
+    memset(b, 0, sizeof *b);
+    b->max = max;
+    int local = !strncmp(url, "http://127.0.0.1", 16) || !strncmp(url, "http://localhost", 16);
+    if (strncmp(url, "https://", 8) != 0 && !local) return 1;
+    const Curl *c = curl_lib();
+    if (!c) return 1;
+    void *h = c->init();
+    if (!h) return 1;
+    char agent[64];
+    snprintf(agent, sizeof agent, "Redeye/%s (Linux)", g_version[0] ? g_version : "0");
+    long protocols = local ? (long)(CP_HTTP | CP_HTTPS) : (long)CP_HTTPS;
+    c->setopt(h, CO_URL, url);
+    c->setopt(h, CO_USERAGENT, agent);
+    c->setopt(h, CO_FOLLOWLOCATION, 1L);
+    c->setopt(h, CO_MAXREDIRS, 8L);
+    c->setopt(h, CO_PROTOCOLS, protocols);
+    c->setopt(h, CO_REDIR_PROTOCOLS, protocols);
+    c->setopt(h, CO_FAILONERROR, 1L);
+    c->setopt(h, CO_NOSIGNAL, 1L);
+    c->setopt(h, CO_CONNECTTIMEOUT, 8L);
+    c->setopt(h, CO_TIMEOUT, seconds);
+    c->setopt(h, CO_WRITEFUNCTION, blob_write);
+    c->setopt(h, CO_WRITEDATA, b);
+    int rc = c->perform(h);
+    long status = 0;
+    c->getinfo(h, CI_RESPONSE_CODE, &status);
+    c->cleanup(h);
+    if (rc == 0 && status == 200 && b->len > 0) return 0;
+    int over = b->over;
+    free(b->data);
+    memset(b, 0, sizeof *b);
+    return over ? 2 : 1;
+}
+
+// Fetches a small text file. Returns its length, 0 when it could not be fetched, -1 when it
+// does not fit.
+int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) {
+    char address[2048];
+    if (url_n == 0 || url_n >= sizeof address) return 0;
+    memcpy(address, url, url_n); address[url_n] = 0;
+    Blob b;
+    int rc = fetch(address, cap, 20, &b);
+    if (rc == 2) return -1;
+    if (rc != 0) return 0;
+    memcpy(out, b.data, b.len);
+    int64_t n = (int64_t)b.len;
+    free(b.data);
+    return n;
+}
+
+// SHA-256 (FIPS 180-4), as lowercase hex.
+static void sha256_hex(const uint8_t *data, size_t len, char out[65]) {
+    static const uint32_t K[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+    uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    #define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+    size_t total = len + 1 + 8;
+    size_t blocks = (total + 63) / 64;
+    for (size_t bi = 0; bi < blocks; bi++) {
+        uint8_t blk[64];
+        for (size_t i = 0; i < 64; i++) {
+            size_t at = bi * 64 + i;
+            if (at < len) blk[i] = data[at];
+            else if (at == len) blk[i] = 0x80;
+            else if (at >= blocks * 64 - 8) blk[i] = (uint8_t)(((uint64_t)len * 8) >> ((blocks * 64 - 1 - at) * 8));
+            else blk[i] = 0;
+        }
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++) w[i] = (uint32_t)blk[i * 4] << 24 | (uint32_t)blk[i * 4 + 1] << 16 | (uint32_t)blk[i * 4 + 2] << 8 | blk[i * 4 + 3];
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; i++) {
+            uint32_t t1 = hh + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i];
+            uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    #undef ROR
+    for (int i = 0; i < 8; i++) snprintf(out + i * 8, 9, "%08x", h[i]);
+}
+
+// The running program's file, with links resolved, read once at the first call (after an update
+// /proc says the old file is deleted).
+static const char *exe_real(void) {
+    static char p[PATH_MAX];
+    if (!p[0] && !realpath(exe_path(), p)) snprintf(p, sizeof p, "%s", exe_path());
+    return p;
+}
+
+// Which download this copy takes, or nothing when it does not update itself: it belongs to a
+// package manager (anything outside a folder the user owns and can write), it sits in a source
+// checkout, or the system has no libcurl or tar.
+int64_t redeye_update_platform(uint8_t *out, size_t cap) {
+    const char *exe = exe_real();
+    struct stat st_exe, st_dir;
+    if (exe[0] != '/' || lstat(exe, &st_exe) != 0 || !S_ISREG(st_exe.st_mode) || st_exe.st_uid != getuid()) return 0;
+    static const char *system_places[] = { "/usr/", "/opt/", "/nix/", "/gnu/", "/bin/", "/sbin/", "/lib", "/snap/", "/var/", "/app/", "/run/" };
+    for (size_t i = 0; i < sizeof system_places / sizeof system_places[0]; i++)
+        if (!strncmp(exe, system_places[i], strlen(system_places[i]))) return 0;
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", exe);
+    char *slash = strrchr(dir, '/');
+    if (!slash || slash == dir) return 0;
+    *slash = 0;
+    if (stat(dir, &st_dir) != 0 || st_dir.st_uid != getuid() || access(dir, W_OK | X_OK) != 0 || access(exe, W_OK) != 0) return 0;
+    // A copy built in a source checkout updates with git, not from a release. The walk stops at
+    // the home folder, which some people keep under git themselves.
+    if (!getenv("REDEYE_UPDATE_URL")) {
+        char up[PATH_MAX];
+        snprintf(up, sizeof up, "%s", dir);
+        while (up[0] && strcmp(up, home()) != 0) {
+            char git[PATH_MAX + 8];
+            snprintf(git, sizeof git, "%s/.git", up);
+            if (access(git, F_OK) == 0) return 0;
+            char *s = strrchr(up, '/');
+            if (!s || s == up) break;
+            *s = 0;
+        }
+    }
+    if (!curl_lib() || !on_path("tar")) return 0;
+    struct utsname u;
+    if (uname(&u) != 0) return 0;
+    const char *name = !strcmp(u.machine, "x86_64") ? "linux_x86_64"
+                     : (!strcmp(u.machine, "aarch64") || !strcmp(u.machine, "arm64")) ? "linux_aarch64" : NULL;
+    if (!name) return 0;
+    size_t n = strlen(name);
+    if (n > cap) return 0;
+    memcpy(out, name, n);
+    return (int64_t)n;
+}
+
+// Runs a program and waits at most `seconds`. Returns its exit status, -1 when it could not
+// run or took too long. Its standard output goes to `out` when given.
+static int run_tool(char *const argv[], char *out, size_t cap, int seconds) {
+    int fds[2] = { -1, -1 };
+    if (out && pipe(fds) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) { if (out) { close(fds[0]); close(fds[1]); } return -1; }
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        dup2(null, 0);
+        dup2(out ? fds[1] : null, 1);
+        dup2(null, 2);
+        if (out) { close(fds[0]); close(fds[1]); }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    size_t n = 0;
+    uint64_t until = now_ms() + (uint64_t)seconds * 1000;
+    if (out) {
+        close(fds[1]);
+        out[0] = 0;
+        for (;;) {
+            uint64_t now = now_ms();
+            struct pollfd f = { fds[0], POLLIN, 0 };
+            if (now >= until || poll(&f, 1, (int)(until - now)) <= 0) break;
+            ssize_t r = read(fds[0], out + n, cap - 1 - n);
+            if (r <= 0) break;
+            n += (size_t)r;
+            out[n] = 0;
+            if (n >= cap - 1) break;
+        }
+        close(fds[0]);
+    }
+    int status = 0;
+    for (;;) {
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        if (w < 0 && errno != EINTR) return -1;
+        if (now_ms() >= until) { kill(pid, SIGKILL); waitpid(pid, &status, 0); return -1; }
+        usleep(20000);
+    }
+}
+static int remove_one(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void)st; (void)flag; (void)ftw;
+    return remove(path);
+}
+static void remove_tree(const char *path) { nftw(path, remove_one, 16, FTW_DEPTH | FTW_PHYS); }
+
+// Downloads the release tarball, checks it and puts its `redeye` in place of the running file.
+// The caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace.
+// Until the final rename nothing of the installed copy is touched.
+int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
+                              const uint8_t *version, size_t version_n) {
+    char address[2048], want_sha[80], want_version[48];
+    if (url_n == 0 || url_n >= sizeof address || sha_n >= sizeof want_sha || version_n == 0 || version_n >= sizeof want_version) return 1;
+    memcpy(address, url, url_n); address[url_n] = 0;
+    for (size_t i = 0; i < sha_n; i++) want_sha[i] = (char)tolower(sha[i]);
+    want_sha[sha_n] = 0;
+    memcpy(want_version, version, version_n); want_version[version_n] = 0;
+
+    Blob b;
+    if (fetch(address, 256u * 1024 * 1024, 300, &b) != 0) return 1;
+    char got_sha[65];
+    sha256_hex(b.data, b.len, got_sha);
+    if (strcmp(got_sha, want_sha) != 0) { free(b.data); return 2; }
+
+    // Unpack beside the installed file, so the swap is a rename within one filesystem.
+    const char *exe = exe_real();
+    char work[PATH_MAX], file[PATH_MAX + 32], fresh[PATH_MAX + 300];
+    snprintf(work, sizeof work, "%s", exe);
+    char *slash = strrchr(work, '/');
+    if (!slash) { free(b.data); return 3; }
+    snprintf(slash + 1, sizeof work - (size_t)(slash + 1 - work), ".redeye-update-XXXXXX");
+    if (!mkdtemp(work)) { free(b.data); return 3; }
+    snprintf(file, sizeof file, "%s/update.tar.gz", work);
+    FILE *f = fopen(file, "wb");
+    int wrote = f && fwrite(b.data, 1, b.len, f) == b.len;
+    if (f && fclose(f) != 0) wrote = 0;
+    free(b.data);
+    char *tar[] = { "tar", "-xzf", file, "-C", work, "--no-same-owner", NULL };
+    if (!wrote || run_tool(tar, NULL, 0, 60) != 0) { remove_tree(work); return 3; }
+    // The binary is `redeye` at the top of the tarball or inside its one folder.
+    struct stat st_new;
+    snprintf(fresh, sizeof fresh, "%s/redeye", work);
+    if (lstat(fresh, &st_new) != 0 || !S_ISREG(st_new.st_mode)) {
+        fresh[0] = 0;
+        DIR *d = opendir(work);
+        struct dirent *e;
+        while (d && (e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            char try[PATH_MAX + 300];
+            snprintf(try, sizeof try, "%s/%s/redeye", work, e->d_name);
+            if (lstat(try, &st_new) == 0 && S_ISREG(st_new.st_mode)) { snprintf(fresh, sizeof fresh, "%s", try); break; }
+        }
+        if (d) closedir(d);
+        if (!fresh[0]) { remove_tree(work); return 3; }
+    }
+    if (chmod(fresh, 0755) != 0) { remove_tree(work); return 3; }
+
+    // It must run here and be exactly the version that was announced.
+    char said[128], expect[80];
+    char *ask[] = { fresh, "version", NULL };
+    int rc = run_tool(ask, said, sizeof said, 10);
+    size_t sn = strlen(said);
+    while (sn > 0 && (said[sn - 1] == '\n' || said[sn - 1] == '\r' || said[sn - 1] == ' ')) said[--sn] = 0;
+    snprintf(expect, sizeof expect, "redeye %s", want_version);
+    if (rc != 0 || strcmp(said, expect) != 0) { remove_tree(work); return 6; }
+
+    if (rename(fresh, exe) != 0) { remove_tree(work); return 7; }
+    remove_tree(work);
+    return 0;
+}
+
+// Starts this program again in place of the running one: after an update that is the new file.
+// Quiet, as at login: no Settings window.
+void redeye_relaunch(void) {
+    const char *exe = exe_real();
+    tray_stop();
+    if (g_bus) {
+        sd_bus_release_name(g_bus, BUS_NAME);
+        sd_bus_flush_close_unref(g_bus);
+        g_bus = NULL;
+    }
+    thumb_forget();
+    setenv("REDEYE_LOGIN", "1", 1);
+    char *argv[] = { "redeye", "app", NULL };
+    execv(exe, argv);
+    _exit(1);
 }

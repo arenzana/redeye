@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -174,7 +175,11 @@ static int ensure(void) {
     return ok ? 0 : 1;
 }
 
-int32_t redeye_permission(void) { return 1; }
+// Wayland has no per-app screen recording grant: always 1 for people. For an agent's request,
+// 2 while the session is locked: a lock screen is the person saying nobody should look.
+static int g_agent_run;
+static int session_locked(void);
+int32_t redeye_permission(void) { return (g_agent_run && session_locked()) ? 2 : 1; }
 int32_t redeye_request_permission(void) { return 1; }
 int32_t redeye_in_bundle(void) { return 0; }
 
@@ -840,6 +845,120 @@ static void awin_sway_walk(const char *node, AWin *out, int max, int *n, int dep
 
 // Ordinary windows on screen, front to back, in global points. -1 when this compositor does not
 // tell us about windows.
+// Whether the session is locked: Hyprland says so itself; elsewhere a screen locker running on
+// this Wayland display means it is.
+static int session_locked(void) {
+    if (getenv("HYPRLAND_INSTANCE_SIGNATURE")) {
+        char *lk = hypr_request("j/locked");
+        if (lk) { int on = js_true(js_get(lk, "locked")); free(lk); return on; }
+    }
+    static const char *lockers[] = { "swaylock", "hyprlock", "gtklock", "waylock", "swaylock-effects" };
+    const char *mine = getenv("WAYLAND_DISPLAY");
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    int locked = 0;
+    struct dirent *e;
+    while (!locked && (e = readdir(d))) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char path[300], comm[64] = "";
+        snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
+        fclose(f);
+        int known = 0;
+        for (size_t i = 0; i < sizeof lockers / sizeof lockers[0] && !known; i++) known = !strncmp(comm, lockers[i], 15);
+        if (!known) continue;
+        // Ours only when it runs on this display (another session's locker says nothing here).
+        snprintf(path, sizeof path, "/proc/%s/environ", e->d_name);
+        f = fopen(path, "r");
+        if (!f) continue;
+        static char env[65536];
+        size_t n = fread(env, 1, sizeof env - 1, f);
+        fclose(f);
+        env[n] = 0;
+        const char *theirs = NULL;
+        for (size_t at = 0; at < n; at += strlen(env + at) + 1)
+            if (!strncmp(env + at, "WAYLAND_DISPLAY=", 16)) theirs = env + at + 16;
+        locked = mine && theirs ? !strcmp(mine, theirs) : 1;
+    }
+    closedir(d);
+    return locked;
+}
+
+// The name people know an app by: the Name of its desktop entry ("1Password" for the app id
+// "1password", "KeePassXC" for "org.keepassxc.KeePassXC"), which is what the never list and
+// `--app` use, as on the Mac. The app id itself when no entry is found.
+static int desktop_name(const char *file, const char *wm_class, char *out, size_t cap) {
+    FILE *f = fopen(file, "r");
+    if (!f) return 0;
+    char line[512], name[128] = "";
+    int in_entry = 0, class_ok = wm_class == NULL;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] == '[') { if (in_entry) break; in_entry = !strcmp(line, "[Desktop Entry]"); continue; }
+        if (!in_entry) continue;
+        if (!strncmp(line, "Name=", 5) && !name[0]) snprintf(name, sizeof name, "%s", line + 5);
+        else if (wm_class && !strncmp(line, "StartupWMClass=", 15) && !strcasecmp(line + 15, wm_class)) class_ok = 1;
+    }
+    fclose(f);
+    if (!name[0] || !class_ok) return 0;
+    snprintf(out, cap, "%s", name);
+    return 1;
+}
+static int desktop_lookup(const char *id, char *out, size_t cap) {
+    char dirs[4096];
+    const char *dh = getenv("XDG_DATA_HOME"), *dd = getenv("XDG_DATA_DIRS"), *hm = getenv("HOME");
+    if (dh && *dh) snprintf(dirs, sizeof dirs, "%s:%s", dh, dd && *dd ? dd : "/usr/local/share:/usr/share");
+    else snprintf(dirs, sizeof dirs, "%s/.local/share:%s", hm ? hm : "", dd && *dd ? dd : "/usr/local/share:/usr/share");
+    size_t idn = strlen(id);
+    // First by file name (the app id is the entry's name, give or take case and a reverse-DNS
+    // prefix), then by the window class an entry declares.
+    for (int pass = 0; pass < 2; pass++) {
+        char copy[4096];
+        snprintf(copy, sizeof copy, "%s", dirs);
+        for (char *save = NULL, *dir = strtok_r(copy, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
+            char apps[1100];
+            snprintf(apps, sizeof apps, "%s/applications", dir);
+            DIR *d = opendir(apps);
+            if (!d) continue;
+            struct dirent *e;
+            while ((e = readdir(d))) {
+                size_t n = strlen(e->d_name);
+                if (n < 9 || strcmp(e->d_name + n - 8, ".desktop") != 0) continue;
+                size_t stem = n - 8;
+                char file[1400];
+                snprintf(file, sizeof file, "%s/%s", apps, e->d_name);
+                int hit = 0;
+                if (pass == 0) {
+                    int whole = stem == idn && !strncasecmp(e->d_name, id, idn);
+                    int tail = stem > idn && e->d_name[stem - idn - 1] == '.' && !strncasecmp(e->d_name + stem - idn, id, idn);
+                    hit = (whole || tail) && desktop_name(file, NULL, out, cap);
+                } else hit = desktop_name(file, id, out, cap);
+                if (hit) { closedir(d); return 1; }
+            }
+            closedir(d);
+        }
+    }
+    return 0;
+}
+static void app_name(char *app, size_t cap) {
+    static struct { char id[128], name[128]; } seen[64];
+    static int nseen;
+    if (!app[0]) return;
+    for (int i = 0; i < nseen; i++)
+        if (!strcmp(seen[i].id, app)) { snprintf(app, cap, "%s", seen[i].name); return; }
+    char name[128];
+    if (!desktop_lookup(app, name, sizeof name)) snprintf(name, sizeof name, "%s", app);
+    for (char *c = name; *c; c++) if (*c == '\t' || *c == '\n') *c = ' ';
+    if (nseen < 64) {
+        snprintf(seen[nseen].id, sizeof seen[nseen].id, "%s", app);
+        snprintf(seen[nseen].name, sizeof seen[nseen].name, "%s", name);
+        nseen++;
+    }
+    snprintf(app, cap, "%s", name);
+}
+
 static int all_windows(AWin *out, int max) {
     int n = -1;
     char *tree = sway_tree();
@@ -862,6 +981,7 @@ static int all_windows(AWin *out, int max) {
     }
     if (n > 0) n = kept;
     if (n > 1) qsort(out, (size_t)n, sizeof out[0], awin_cmp);
+    for (int i = 0; i < n; i++) app_name(out[i].app, sizeof out[i].app);
     return n;
 }
 
@@ -869,6 +989,7 @@ static int all_windows(AWin *out, int max) {
 static char g_excl[64][128];
 static int g_nexcl;
 void redeye_grab_exclude(const uint8_t *names, size_t n) {
+    g_agent_run = 1;   // only `redeye agent ...` sets a never list
     g_nexcl = 0;
     size_t at = 0;
     while (at < n && g_nexcl < 64) {

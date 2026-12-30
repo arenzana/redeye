@@ -1,0 +1,114 @@
+# One description for the .deb and the .rpm (https://nfpm.goreleaser.com).
+# scripts/package-linux.sh sets VERSION and ARCH, lays the files out in dist/linux/stage and
+# runs nfpm with this file from the top of the repository.
+name: redeye
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+release: "1"
+section: graphics
+priority: optional
+maintainer: Ismael Arenzana
+description: |
+  Screenshots, without accounts.
+  Redeye freezes the screen and lets you drag an area, click a window or take the
+  whole display, then copies or saves the shot. AI agents see only what you pick.
+  For Wayland compositors with the wlroots protocols (Hyprland, Sway and relatives).
+vendor: Ismael Arenzana
+homepage: https://arenzana.github.io/redeye/
+license: MIT
+
+contents:
+  - src: dist/linux/stage/redeye
+    dst: /usr/bin/redeye
+    file_info: { mode: 0755 }
+  - src: dist/linux/stage/org.arenzana.redeye.desktop
+    dst: /usr/share/applications/org.arenzana.redeye.desktop
+    file_info: { mode: 0644 }
+  - src: dist/linux/stage/redeye.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/redeye.svg
+    file_info: { mode: 0644 }
+  - src: dist/linux/stage/redeye.png
+    dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
+    file_info: { mode: 0644 }
+
+overrides:
+  # Debian and Ubuntu. The t64 packages of newer releases provide these names.
+  deb:
+    depends:
+      - libc6 (>= 2.38)
+      - libwayland-client0
+      - libwayland-cursor0
+      - libxkbcommon0
+      - libcairo2
+      - libpango-1.0-0
+      - libpangocairo-1.0-0
+      - libglib2.0-0 | libglib2.0-0t64
+      - libsystemd0
+    recommends:
+      - xdg-desktop-portal
+    suggests:
+      - satty | swappy
+      - zenity
+      - wl-clipboard
+      - tesseract-ocr
+      - fonts-noto-cjk
+    contents:
+      - src: dist/linux/stage/redeye
+        dst: /usr/bin/redeye
+        file_info: { mode: 0755 }
+      - src: dist/linux/stage/org.arenzana.redeye.desktop
+        dst: /usr/share/applications/org.arenzana.redeye.desktop
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/redeye.svg
+        dst: /usr/share/icons/hicolor/scalable/apps/redeye.svg
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/redeye.png
+        dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/LICENSE
+        dst: /usr/share/doc/redeye/copyright
+        file_info: { mode: 0644 }
+  # Fedora and openSUSE name their packages differently, so the .rpm asks for the libraries
+  # themselves, which both resolve.
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.38)(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-cursor.so.0()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libcairo.so.2()(64bit)
+      - libpango-1.0.so.0()(64bit)
+      - libpangocairo-1.0.so.0()(64bit)
+      - libgobject-2.0.so.0()(64bit)
+      - libglib-2.0.so.0()(64bit)
+      - libsystemd.so.0()(64bit)
+    recommends:
+      - xdg-desktop-portal
+    suggests:
+      - zenity
+      - wl-clipboard
+      - tesseract
+    contents:
+      - src: dist/linux/stage/redeye
+        dst: /usr/bin/redeye
+        file_info: { mode: 0755 }
+      - src: dist/linux/stage/org.arenzana.redeye.desktop
+        dst: /usr/share/applications/org.arenzana.redeye.desktop
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/redeye.svg
+        dst: /usr/share/icons/hicolor/scalable/apps/redeye.svg
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/redeye.png
+        dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/LICENSE
+        dst: /usr/share/licenses/redeye/LICENSE
+        file_info: { mode: 0644 }
+
+rpm:
+  group: Applications/Multimedia
+  summary: Screenshots, without accounts
+  compression: zstd
+deb:
+  compression: xz

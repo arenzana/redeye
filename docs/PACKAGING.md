@@ -55,10 +55,10 @@ not available to the author as things stand. Until that is settled, Windows buil
 
 - **Shape:** one `redeye.exe` with an application manifest declaring per-monitor DPI awareness
   (version 2), or selections land in the wrong place on mixed-DPI setups.
-- **Installer:** Inno Setup, per user, to `%LocalAppData%\Programs\Redeye`. It adds the folder to
-  PATH, registers the `redeye://` link and offers start at login. Per user means no administrator
-  prompt, at install or at every update. The path then differs per account, so launchers use the
-  `redeye://` link, not the path.
+- **Installer:** `install.cmd` / `install.ps1` in the release zip. Per user, to
+  `%LocalAppData%\Programs\Redeye`: both programs, PATH, a Start menu shortcut and an Installed
+  apps entry with uninstall. No administrator prompt, at install or at any update. A single setup
+  program and a `redeye://` link are not built.
 - **Signing options:**
 
 | Option | Cost and effort | Result |
@@ -75,14 +75,28 @@ not available to the author as things stand. Until that is settled, Windows buil
 
 ## Linux
 
-- **Shape:** one `redeye` binary, dynamically linked to the system's Wayland and Vulkan libraries.
-- **Delivery:** a `.tar.gz` on GitHub Releases and an AUR package `redeye-bin` installing to
-  `/usr/bin/redeye` (neither `redeye` nor `redeye-bin` exists in the AUR, checked 30 Dec 2026).
-  A `.deb` later if anyone asks.
+- **Shape:** one `redeye` binary, dynamically linked to the system's Wayland, cairo, pango, glib
+  and systemd libraries (needs glibc 2.38 or newer when built on current Arch), plus a launcher
+  entry (`org.arenzana.redeye.desktop`) and an icon.
+- **Four forms**, all made by `scripts/package-linux.sh` into `dist/linux` (details and
+  dependency lists in [packaging/linux/README.md](../packaging/linux/README.md)):
+
+  | Form | File | Installs to | Updates by |
+  |---|---|---|---|
+  | Tarball | `redeye-<version>-linux-<arch>.tar.gz` with `install.sh` | `~/.local`, no root | itself |
+  | AUR | `packaging/linux/aur/redeye-bin` (repackages the tarball) | `/usr` | `yay -Syu` or the like |
+  | Debian, Ubuntu | `redeye_<version>-1_<arch>.deb` | `/usr` | a new `.deb` (no apt repository yet) |
+  | Fedora, openSUSE | `redeye-<version>-1.<arch>.rpm` | `/usr` | a new `.rpm` (no repository yet) |
+
+  The `.deb` and `.rpm` come from one description, `packaging/linux/nfpm.yaml`
+  ([nfpm](https://nfpm.goreleaser.com), a single Go binary). Neither `redeye` nor `redeye-bin`
+  exists in the AUR (checked 30 Dec 2026); nothing has been pushed there.
 - **No Flatpak or Snap.** The sandbox blocks the capture protocols and the compositor's socket,
   leaving only the portal picker, which is not the product.
-- **Depends on:** `wayland`, a Vulkan driver, `tesseract` and a language pack for text capture
-  (optional).
+- **Depends on:** `wayland`, `libxkbcommon`, `cairo`, `pango`, `glib2`, `systemd-libs`, `glibc`
+  (Arch names). Optional: `xdg-desktop-portal` or `zenity` (folder picker), `satty` or `swappy`
+  (Mark Up), `wl-clipboard`, a CJK font, and `tesseract` with a language pack for text capture
+  once that is built.
 - **Shortcut:** on Hyprland and Sway the package documents one line of compositor config
   (`redeye area`); elsewhere the GlobalShortcuts portal.
 
