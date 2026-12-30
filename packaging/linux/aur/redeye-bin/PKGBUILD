@@ -11,8 +11,6 @@ license=('MIT')
 depends=('glibc' 'wayland' 'libxkbcommon' 'cairo' 'pango' 'glib2' 'systemd-libs')
 optdepends=('xdg-desktop-portal: the folder picker in Settings'
             'zenity: folder picker without a portal'
-            'satty: Mark Up opens the shot in it'
-            'swappy: Mark Up opens the shot in it'
             'wl-clipboard: clipboard fallback'
             'noto-fonts-cjk: Chinese text'
             'tesseract: text capture (planned)')

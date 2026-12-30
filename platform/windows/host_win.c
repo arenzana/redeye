@@ -5,6 +5,7 @@
 // The process is per-monitor DPI aware, so every coordinate here is a physical pixel and the
 // scale reported to the core is 1.0.
 #include "redeye_win.h"
+#include "../common/canvas_script.h"
 #include <wtsapi32.h>
 #pragma comment(lib, "wtsapi32.lib")
 
@@ -294,6 +295,7 @@ static HGLOBAL dib_from_png(const uint8_t *png, size_t len) {
 // Puts the shot on the clipboard as a bitmap (for every app) and as PNG (for apps that keep
 // the exact bytes). 0 on success.
 int32_t redeye_copy_png(const uint8_t *png, size_t len) {
+    if (redeye_script_active()) return 0;               // a scripted run leaves the clipboard alone
     rd_init();
     HGLOBAL dib = dib_from_png(png, len);
     HGLOBAL raw = GlobalAlloc(GMEM_MOVEABLE, len);

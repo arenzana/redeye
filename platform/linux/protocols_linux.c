@@ -6,5 +6,6 @@
 #include "protocols/wlr-data-control-unstable-v1-protocol.c"
 #include "protocols/xdg-output-unstable-v1-protocol.c"
 #include "protocols/viewporter-protocol.c"
+#include "protocols/xdg-decoration-unstable-v1-protocol.c"
 #include "protocols/wlr-foreign-toplevel-management-unstable-v1-protocol.c"
 #include "protocols/hyprland-toplevel-export-v1-protocol.c"

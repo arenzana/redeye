@@ -11,8 +11,9 @@ enum {
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11,
     ACT_SHORTCUT = 12, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
     ACT_LOUPE = 17, ACT_AGENTS = 18, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
+    ACT_HISTORY_KEEP = 22, ACT_HISTORY = 23, ACT_SCROLL = 24,
 };
-enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3 };
+enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3, FLAG_HISTORY = 4 };
 enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TICK = 4, ONB_CHECK = 5 };
 
 #define WM_TRAY (WM_APP + 1)
@@ -30,7 +31,7 @@ static NOTIFYICONDATAW g_nid;
 static int g_tray;
 static int g_icon_wanted = 1;     // the user can hide the tray icon in Settings
 static int g_loupe_on = 1, g_agents_free;   // shown in Settings; the core owns them
-static int g_auto_update = 1;
+static int g_auto_update = 1, g_history_on = 1;
 static HANDLE g_once;              // held while this is the one Redeye of the session
 enum { TIMER_UPDATE = 7 };
 void rd_update_cleanup(void);
@@ -143,7 +144,7 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
 // ---------------------------------------------------------------------------------------------
 
 enum { PANEL_SETTINGS = 1, PANEL_ONBOARD = 2 };
-enum { ID_PRIMARY = 201, ID_SECONDARY = 202, ID_CHECK = 203, ID_COPY = 211, ID_SAVE = 212, ID_CHOOSE = 213, ID_LOGIN = 214, ID_GUIDE = 215, ID_SHORTCUT = 216, ID_ICON = 217, ID_LOUPE = 218, ID_AGENTS = 219, ID_OPENDIR = 220, ID_UPDATE = 221 };
+enum { ID_PRIMARY = 201, ID_SECONDARY = 202, ID_CHECK = 203, ID_COPY = 211, ID_SAVE = 212, ID_CHOOSE = 213, ID_LOGIN = 214, ID_GUIDE = 215, ID_SHORTCUT = 216, ID_ICON = 217, ID_LOUPE = 218, ID_AGENTS = 219, ID_OPENDIR = 220, ID_UPDATE = 221, ID_HISTORY = 222 };
 
 static HWND g_settings, g_onboard;
 static HBRUSH g_bg_brush;
@@ -373,10 +374,10 @@ static void layout_onboard(HWND w) {
 
 // The settings window, top to bottom (unscaled): three sections with a hairline between them.
 enum {
-    SET_W = 480, SET_H = 570, SET_M = 32,
+    SET_W = 480, SET_H = 600, SET_M = 32,
     SET_HEAD1 = 74, SET_SHORTCUT = 96, SET_LOUPE = 138, SET_AGENTS = 168, SET_LINE1 = 206,
-    SET_HEAD2 = 220, SET_COPY = 244, SET_SAVE = 274, SET_FOLDER = 306, SET_LINE2 = 352,
-    SET_HEAD3 = 366, SET_LOGIN = 390, SET_ICON = 420, SET_UPDATE = 450, SET_LINE3 = 488, SET_GUIDE = 506,
+    SET_HEAD2 = 220, SET_COPY = 244, SET_SAVE = 274, SET_FOLDER = 306, SET_HISTORY = 344, SET_LINE2 = 382,
+    SET_HEAD3 = 396, SET_LOGIN = 420, SET_ICON = 450, SET_UPDATE = 480, SET_LINE3 = 518, SET_GUIDE = 536,
 };
 
 // The shortcut button holds the shortcut or the prompt to press a new one, whichever is wider.
@@ -393,7 +394,7 @@ static void layout_settings(HWND w) {
     int m = px(SET_M);
     // As wide as the longest line needs in this language, never under SET_W.
     int need = px(SET_W);
-    const int checks[] = { ID_LOUPE, ID_AGENTS, ID_COPY, ID_SAVE, ID_LOGIN, ID_ICON, ID_UPDATE };
+    const int checks[] = { ID_LOUPE, ID_AGENTS, ID_COPY, ID_SAVE, ID_HISTORY, ID_LOGIN, ID_ICON, ID_UPDATE };
     for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
         wchar_t t[160];
         GetDlgItemTextW(w, checks[i], t, 160);
@@ -414,6 +415,7 @@ static void layout_settings(HWND w) {
     int ow = text_width(w, g_f_ui, T("Open")) + px(32), cw = text_width(w, g_f_ui, T("Choose\u2026")) + px(32);
     place(w, ID_OPENDIR, c.right - m - ow, px(SET_FOLDER), ow, px(32));
     place(w, ID_CHOOSE, c.right - m - ow - px(8) - cw, px(SET_FOLDER), cw, px(32));
+    place(w, ID_HISTORY, m, px(SET_HISTORY), wide, px(24));
     place(w, ID_LOGIN, m, px(SET_LOGIN), wide, px(24));
     place(w, ID_ICON, m, px(SET_ICON), wide, px(24));
     place(w, ID_UPDATE, m, px(SET_UPDATE), wide, px(24));
@@ -522,6 +524,7 @@ static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_ICON: redeye_post_action(ACT_ICON, 0); break;
         case ID_LOUPE: redeye_post_action(ACT_LOUPE, 0); break;
         case ID_AGENTS: redeye_post_action(ACT_AGENTS, 0); break;
+        case ID_HISTORY: redeye_post_action(ACT_HISTORY_KEEP, 0); break;
         case ID_UPDATE: redeye_post_action(ACT_AUTO_UPDATE, 0); break;
         case ID_OPENDIR: redeye_post_action(ACT_OPEN, 0); break;
         case ID_GUIDE: redeye_post_action(ACT_GUIDE, 0); break;
@@ -592,6 +595,7 @@ static void settings_refresh(void) {
     CheckDlgButton(g_settings, ID_LOUPE, g_loupe_on ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_settings, ID_AGENTS, g_agents_free ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_settings, ID_UPDATE, g_auto_update ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_settings, ID_HISTORY, g_history_on ? BST_CHECKED : BST_UNCHECKED);
     if (!g_recording) {
         wchar_t t[64];
         shortcut_display(t, 64);
@@ -627,6 +631,8 @@ int32_t redeye_settings_open(void) {
         add_check(g_settings, ID_SAVE, T("Also save a file every time"));
         add_button(g_settings, ID_CHOOSE, T("Choose\u2026"));
         add_button(g_settings, ID_OPENDIR, T("Open"));
+        HWND history = add_check(g_settings, ID_HISTORY, T("Keep the last 20 screenshots"));
+        add_tip(g_settings, history, T("On this computer only, for Screenshot History. Turning it off deletes them."));
         add_check(g_settings, ID_LOGIN, T("Start Redeye when I sign in"));
         add_check(g_settings, ID_ICON, T("Show the Redeye icon by the clock"));
         HWND update = add_check(g_settings, ID_UPDATE, T("Update automatically"));
@@ -643,10 +649,11 @@ int32_t redeye_settings_open(void) {
 }
 
 // Shows an on/off setting that has no other channel: 1 the magnifier, 2 agents without asking,
-// 3 update automatically.
+// 3 update automatically, 4 keep the last screenshots.
 void redeye_settings_flag(uint32_t which, int32_t on) {
     if (which == FLAG_MAGNIFIER) g_loupe_on = on != 0;
     if (which == FLAG_AGENTS_FREE) g_agents_free = on != 0;
+    if (which == FLAG_HISTORY) g_history_on = on != 0;
     if (which == FLAG_AUTO_UPDATE) g_auto_update = on != 0;
     settings_refresh();
 }
@@ -844,6 +851,8 @@ static void tray_menu(void) {
     area[191] = 0;
     AppendMenuW(m, MF_STRING, ACT_AREA, area);
     AppendMenuW(m, MF_STRING, ACT_SCREEN, T("Capture Whole Screen"));
+    AppendMenuW(m, MF_STRING, ACT_SCROLL, T("Scrolling Capture"));
+    AppendMenuW(m, MF_STRING, ACT_HISTORY, T("Screenshot History"));
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, ACT_OPEN, T("Open Folder"));
     AppendMenuW(m, MF_STRING, ACT_SETTINGS, T("Settings\u2026"));
@@ -873,7 +882,7 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_HOTKEY && wp == 1) { redeye_post_action(ACT_AREA, 0); return 0; }
     // For scripted tests and other tools: post WM_APP + 2 with an action code to the "RedeyeTray"
     // window to do what the matching menu item does.
-    if (msg == WM_APP + 2 && ((wp >= ACT_AREA && wp <= ACT_ICON) || wp == ACT_UPDATE_NOW)) { redeye_post_action((uint32_t)wp, 0); return 0; }
+    if (msg == WM_APP + 2 && ((wp >= ACT_AREA && wp <= ACT_ICON) || wp == ACT_UPDATE_NOW || wp == 26 /* ACT_SHOW */)) { redeye_post_action((uint32_t)wp, 0); return 0; }
     // Look for a new version shortly after starting, then every six hours. Only when idle: a
     // tick that arrives while something else is waiting is dropped and the next one tries again.
     if (msg == WM_TIMER && wp == TIMER_UPDATE) {
@@ -916,6 +925,30 @@ static int started_at_sign_in(void) {
 int32_t redeye_in_bundle(void) { return 1; }
 
 // Creates the tray icon. The shortcut is registered by redeye_shortcut_set. 0 ok, 1 no tray icon.
+// A copy put in place by install.ps1 opens redeye:// links. The installer registers them, but a copy
+// from before links existed that updated itself has not run it since, so do it here when missing.
+static void register_links(void) {
+    static const wchar_t *key = L"Software\\Classes\\redeye\\shell\\open\\command";
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_READ, &k) == ERROR_SUCCESS) { RegCloseKey(k); return; }
+    wchar_t dir[MAX_PATH], at[MAX_PATH], cmd[MAX_PATH + 32];
+    DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH), size = sizeof at;
+    if (!n || n >= MAX_PATH) return;
+    wchar_t *slash = wcsrchr(dir, L'\\');
+    if (!slash) return;
+    *slash = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Redeye",
+                     L"InstallLocation", RRF_RT_REG_SZ, NULL, at, &size) != ERROR_SUCCESS || lstrcmpiW(at, dir) != 0) return;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    wsprintfW(cmd, L"\"%s\\RedeyeApp.exe\" \"%%1\"", dir);
+    RegSetValueExW(k, NULL, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((lstrlenW(cmd) + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\redeye", 0, KEY_WRITE, &k) != ERROR_SUCCESS) return;
+    RegSetValueExW(k, NULL, 0, REG_SZ, (const BYTE *)L"URL:Redeye", sizeof L"URL:Redeye");
+    RegSetValueExW(k, L"URL Protocol", 0, REG_SZ, (const BYTE *)L"", sizeof(wchar_t));
+    RegCloseKey(k);
+}
+
 int32_t redeye_menu_open(const uint8_t *version, size_t len) {
     rd_init();
     // Started by a double click, the console window is ours alone: let it go.
@@ -932,6 +965,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         ExitProcess(0);
     }
 
+    register_links();
     wchar_t *v = rd_wide(version, len);
     if (v) { lstrcpynW(g_version, v, 32); free(v); }
     WNDCLASSW wc = {0};
@@ -952,7 +986,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         SetTimer(g_msg, TIMER_UPDATE, GetEnvironmentVariableW(L"REDEYE_UPDATE_URL", t, 4) || GetLastError() != ERROR_ENVVAR_NOT_FOUND ? 5000 : 90000, NULL);
     }
     if (!started_at_sign_in()) redeye_post_action(ACT_LAUNCHED, 1);
-    return g_tray ? 0 : 1;
+    return g_tray || ui_hidden() ? 0 : 1;       // a hidden test run may have no taskbar
 }
 
 // Shows or hides the tray icon. Hidden, Redeye is reached by its shortcut or by opening it again.

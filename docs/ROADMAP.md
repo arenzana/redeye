@@ -16,11 +16,11 @@
 | Magnifier while picking can be turned off | done | config file only | config file only |
 | Settings in one TOML file | done | done | done |
 | Hide the menu bar icon; opening Redeye again shows Settings | done | done |  |
-| Mark-up editor | built; scripted input | @W1 | @L1 |
-| Screenshot history bar | built; scripted input | @W2 | @L2 |
+| Mark-up editor | built; scripted input | built; tested with posted input | built; real input tested on sway |
+| Screenshot history bar | built; scripted input | built; tested with posted input | built; real input tested on sway |
 | Pin | | | |
 | Capture text | | | |
-| Scrolling capture, scrolled by hand | built; joining checked on prepared frames | @W3 | @L3 |
+| Scrolling capture, scrolled by hand | built; joining checked on prepared frames | built; a live capture not yet tested | built; live capture tested on sway |
 | Scrolling capture that scrolls by itself | | | |
 | Search the text inside kept shots | | | |
 | Save folder with synced folders offered | | | |

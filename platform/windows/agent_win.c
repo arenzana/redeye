@@ -8,7 +8,7 @@
 
 #pragma comment(lib, "version.lib")
 
-enum { ACT_THUMB_SAVE = 16 };
+enum { ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_SHOW = 26 };
 
 // ---------------------------------------------------------------------------------------------
 // PNG in and out (GDI+ flat API; it ships without a C header)
@@ -38,6 +38,8 @@ static int ag_save_png(HBITMAP bmp, const wchar_t *path) {
     GdipDisposeImage(img);
     return rc == 0 ? 0 : 1;
 }
+
+int rd_save_png(HBITMAP bmp, const wchar_t *path) { return ag_save_png(bmp, path); }
 
 // PNG bytes as a bitmap, with its size. NULL when it cannot be read.
 static HBITMAP ag_load_png(const uint8_t *png, size_t len, int *w, int *h) {
@@ -369,11 +371,18 @@ static struct {
     int nb, pressed, hover;
     int img_down;                  // a press on the picture, which may become a drag
     POINT down_at;
-    wchar_t file[MAX_PATH * 2];    // the shot as a temporary PNG, for dragging out and Mark Up
+    wchar_t file[MAX_PATH * 2];    // the shot as a temporary PNG, for dragging out
 } g_th;
 
 static uint8_t *g_thumb_png;
 static size_t g_thumb_len;
+
+// The shot in the preview, for the mark-up editor. Writes it when it fits; returns its length.
+int64_t redeye_thumb_png(uint8_t *out, size_t cap) {
+    if (!g_thumb_png) return 0;
+    if (g_thumb_len <= cap) memcpy(out, g_thumb_png, g_thumb_len);
+    return (int64_t)g_thumb_len;
+}
 
 static int tpx(double v) { return (int)(v * g_th.s + 0.5); }
 
@@ -443,13 +452,7 @@ static void thumb_act(int id) {
     case TB_SAVE: redeye_post_action(ACT_THUMB_SAVE, 0); break;      // the core saves, then closes it
     case TB_REVEAL: redeye_post_action(ACT_OPEN, 0); redeye_thumb_close(); break;
     case TB_MARKUP:
-        // Until Redeye has its own editor: the system's editor for pictures (Paint), or failing
-        // that whatever opens them.
-        if (g_th.file[0]) {
-            if ((INT_PTR)ShellExecuteW(NULL, L"edit", g_th.file, NULL, NULL, SW_SHOWNORMAL) <= 32)
-                ShellExecuteW(NULL, L"open", g_th.file, NULL, NULL, SW_SHOWNORMAL);
-        }
-        redeye_thumb_close();
+        redeye_post_action(ACT_MARKUP, 0);               // the core opens the editor and closes this
         break;
     case TB_CLOSE: redeye_thumb_close(); break;
     case TB_SHARE: g_th.answer = 1; break;
@@ -599,7 +602,7 @@ static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
     g_th.w = tpx(272); g_th.h = tpx(216);
 
     if (!confirm) {
-        // The shot as a file, for dragging out and for Mark Up.
+        // The shot as a file, for dragging out.
         wchar_t tmp[MAX_PATH], dir[MAX_PATH + 16];
         if (GetTempPathW(MAX_PATH, tmp)) {
             _snwprintf(dir, MAX_PATH + 16, L"%lsRedeye", tmp);
@@ -725,7 +728,7 @@ void redeye_thumb_close(void) {
     if (g_th.wnd) { DestroyWindow(g_th.wnd); g_th.wnd = NULL; }
     if (g_th.img) { DeleteObject(g_th.img); g_th.img = NULL; }
     g_th.nb = 0;
-    // The temporary file stays: a drop target or the editor may still be reading it.
+    // The temporary file stays: a drop target may still be reading it.
 }
 
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
@@ -1004,12 +1007,13 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 // ---------------------------------------------------------------------------------------------
 
 // `redeye area` or `redeye capture` with nothing else, while the tray app runs: the app does it
-// (its settings, its preview). 1 when handed over, 0 when this process should do it.
+// (its settings, its preview). A shot picked from the history or joined by scrolling is shown there
+// too. 1 when handed over, 0 when this process should do it.
 int32_t redeye_handoff(uint32_t action) {
     if (g_msg) return 0;                                   // we are the app
     HWND other = FindWindowW(L"RedeyeTray", NULL);
     if (!other) return 0;
-    UINT act = action == 1 ? ACT_AREA : action == 2 ? ACT_SCREEN : 0;
+    UINT act = action == 1 ? ACT_AREA : action == 2 ? ACT_SCREEN : action == ACT_SHOW ? ACT_SHOW : 0;
     if (!act) return 0;
     return PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;
 }

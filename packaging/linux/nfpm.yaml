@@ -48,7 +48,6 @@ overrides:
     recommends:
       - xdg-desktop-portal
     suggests:
-      - satty | swappy
       - zenity
       - wl-clipboard
       - tesseract-ocr

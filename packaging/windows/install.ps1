@@ -5,7 +5,8 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 #
 # It copies redeye.exe (command line) and RedeyeApp.exe (the tray app) to
-# %LocalAppData%\Programs\Redeye, adds that folder to your PATH, puts Redeye in the Start menu
+# %LocalAppData%\Programs\Redeye, adds that folder to your PATH, puts Redeye in the Start menu,
+# opens redeye:// links (area, scroll, history and markup of the clipboard; nothing else) with it,
 # and lists it under Settings > Apps > Installed apps, where it can be removed again.
 # Installed this way, Redeye updates itself. Your settings are never touched.
 param(
@@ -17,6 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 $startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$Name.lnk"
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Name"
+$linkKey = "HKCU:\Software\Classes\redeye"
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 
 function Stop-Installed {
@@ -39,6 +41,9 @@ if ($Uninstall) {
     # Start at sign-in, when it points at this copy.
     $run = (Get-ItemProperty -Path $runKey -Name "Redeye" -ErrorAction SilentlyContinue).Redeye
     if ($run -and $run.ToLower().Contains($Dir.ToLower())) { Remove-ItemProperty -Path $runKey -Name "Redeye" -ErrorAction SilentlyContinue }
+    # redeye:// links, when they open this copy.
+    $open = (Get-ItemProperty -Path "$linkKey\shell\open\command" -ErrorAction SilentlyContinue)."(default)"
+    if ($open -and $open.ToLower().Contains($Dir.ToLower())) { Remove-Item $linkKey -Recurse -ErrorAction SilentlyContinue }
     Remove-Item $startMenu -ErrorAction SilentlyContinue
     Remove-Item $uninstallKey -Recurse -ErrorAction SilentlyContinue
     Set-UserPath $false
@@ -70,6 +75,14 @@ $link.TargetPath = Join-Path $Dir "RedeyeApp.exe"
 $link.WorkingDirectory = $Dir
 $link.Description = "Screenshots, without accounts"
 $link.Save()
+
+# redeye:// links, for launchers. A copy installed under another name (a test) leaves them alone.
+if ($Name -eq "Redeye") {
+    New-Item -Path "$linkKey\shell\open\command" -Force | Out-Null
+    Set-ItemProperty -Path $linkKey -Name "(default)" -Value "URL:Redeye"
+    Set-ItemProperty -Path $linkKey -Name "URL Protocol" -Value ""
+    Set-ItemProperty -Path "$linkKey\shell\open\command" -Name "(default)" -Value "`"$(Join-Path $Dir 'RedeyeApp.exe')`" `"%1`""
+}
 
 $version = ((& (Join-Path $Dir "redeye.exe") version) -replace "^redeye\s+", "").Trim()
 $size = [int](((Get-ChildItem $Dir -File | Measure-Object Length -Sum).Sum) / 1KB)

@@ -57,8 +57,7 @@ With no tray host Redeye still runs; start `redeye app` again to open Settings.
   opening at login when the tray item is hidden.
 - "Choose…" asks the desktop portal for a folder (`xdg-desktop-portal`), and falls back to
   `zenity` or `kdialog`.
-- Mark Up opens the shot in `satty` or `swappy` when one is installed, otherwise in the default
-  image viewer.
+- Mark Up opens Redeye's own editor.
 - Messages ("640 x 400 px, copied") are low-urgency desktop notifications.
 - Settings and the walkthrough are fixed-size windows with the app id `org.arenzana.redeye`;
   tiling compositors float them. Esc closes, Tab moves, Space or Enter presses.
@@ -115,8 +114,8 @@ What each asks for (from what the binary links, `readelf -d`):
 
 | | Needs | Optional |
 |---|---|---|
-| Arch | `glibc wayland libxkbcommon cairo pango glib2 systemd-libs` | `xdg-desktop-portal zenity satty swappy wl-clipboard noto-fonts-cjk tesseract` |
-| Debian, Ubuntu | `libc6 (>= 2.38) libwayland-client0 libwayland-cursor0 libxkbcommon0 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libglib2.0-0 libsystemd0` | recommends `xdg-desktop-portal`; suggests `satty` or `swappy`, `zenity`, `wl-clipboard`, `tesseract-ocr`, `fonts-noto-cjk` |
+| Arch | `glibc wayland libxkbcommon cairo pango glib2 systemd-libs` | `xdg-desktop-portal zenity wl-clipboard noto-fonts-cjk tesseract` |
+| Debian, Ubuntu | `libc6 (>= 2.38) libwayland-client0 libwayland-cursor0 libxkbcommon0 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libglib2.0-0 libsystemd0` | recommends `xdg-desktop-portal`; suggests `zenity`, `wl-clipboard`, `tesseract-ocr`, `fonts-noto-cjk` |
 | Fedora, openSUSE | the libraries themselves (`libwayland-client.so.0()(64bit)` and so on, plus `GLIBC_2.38`), because the two name their packages differently | recommends `xdg-desktop-portal`; suggests `zenity`, `wl-clipboard`, `tesseract` |
 | Tarball | the same libraries, already on a Wayland desktop; `libcurl` and `tar` for updating itself | |
 

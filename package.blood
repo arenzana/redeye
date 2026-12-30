@@ -1,6 +1,6 @@
 Package {
     name: "redeye"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "redeye.main"
     deps: [Dep { name: "image", source: .Blood }]
     // The icon and version details Windows shows for redeye.exe.
@@ -19,13 +19,13 @@ Package {
             frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreText", "Foundation", "QuartzCore", "ScreenCaptureKit", "Security", "ServiceManagement"]
         }
         linux: Link {
-            c_sources: ["platform/linux/host_linux.c", "platform/linux/ui_linux.c", "platform/linux/protocols_linux.c", "platform/common/strings.c", "platform/common/canvas_script.c"]
+            c_sources: ["platform/linux/host_linux.c", "platform/linux/ui_linux.c", "platform/linux/canvas_linux.c", "platform/linux/scroll_linux.c", "platform/linux/protocols_linux.c", "platform/common/strings.c", "platform/common/canvas_script.c"]
             include_dirs: ["platform/linux"]
             c_flags: ["-std=gnu17", "-I/usr/include/cairo", "-I/usr/include/pango-1.0", "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include", "-I/usr/include/harfbuzz", "-I/usr/include/freetype2"]
             libs: ["wayland-client", "wayland-cursor", "xkbcommon", "cairo", "pangocairo-1.0", "pango-1.0", "gobject-2.0", "glib-2.0", "systemd", "m"]
         }
         windows: Link {
-            c_sources: ["platform/windows/host_win.c", "platform/windows/ui_win.c", "platform/common/strings.c", "platform/common/canvas_script.c"]
+            c_sources: ["platform/windows/host_win.c", "platform/windows/ui_win.c", "platform/windows/canvas_win.c", "platform/windows/scroll_win.c", "platform/common/strings.c", "platform/common/canvas_script.c"]
             include_dirs: ["platform/windows"]
             c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
             libs: ["user32", "gdi32", "shell32", "ole32", "uuid", "dwmapi", "advapi32", "shlwapi", "uxtheme", "gdiplus"]

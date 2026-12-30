@@ -13,6 +13,7 @@ The `.xml` files are protocol definitions; the `.h` and `-protocol.c` files besi
 | `wlr-foreign-toplevel-management-unstable-v1.xml` | wlr-protocols (`unstable/`); here only because the Hyprland export protocol refers to its handle type | MIT-style (HPND), see the file |
 | `xdg-shell.xml` | wayland-protocols (`stable/xdg-shell`) | MIT, see the file |
 | `xdg-output-unstable-v1.xml` | wayland-protocols (`unstable/xdg-output`) | MIT, see the file |
+| `xdg-decoration-unstable-v1.xml` | wayland-protocols (`unstable/xdg-decoration`) | MIT, see the file |
 | `viewporter.xml` | wayland-protocols (`stable/viewporter`) | MIT, see the file |
 
 The wlr files were fetched on 30 Dec 2026; the others are copied from the build machine's

@@ -14,7 +14,8 @@ P=platform/linux/protocols
 if [ "${1:-}" = "--protocols" ]; then
     WP=$(pkg-config --variable=pkgdatadir wayland-protocols)
     cp "$WP/stable/xdg-shell/xdg-shell.xml" "$WP/stable/viewporter/viewporter.xml" \
-       "$WP/unstable/xdg-output/xdg-output-unstable-v1.xml" "$P/"
+       "$WP/unstable/xdg-output/xdg-output-unstable-v1.xml" \
+       "$WP/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" "$P/"
     for xml in "$P"/*.xml; do
         base=$(basename "$xml" .xml)
         wayland-scanner client-header "$xml" "$P/$base.h"

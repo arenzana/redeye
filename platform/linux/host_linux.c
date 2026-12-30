@@ -7,6 +7,7 @@
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 #include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
 
 #include <ctype.h>
 #include <dirent.h>
@@ -36,6 +37,8 @@
 #include "protocols/viewporter.h"
 #include "protocols/xdg-shell.h"
 #include "protocols/hyprland-toplevel-export-v1.h"
+#include "protocols/xdg-decoration-unstable-v1.h"
+#include "../common/canvas_script.h"
 #include "redeye_linux.h"
 
 typedef struct { uint32_t kind, key; double x, y; } RedeyeEvent;
@@ -65,6 +68,7 @@ static struct hyprland_toplevel_export_manager_v1 *g_toplevel_export;
 struct wp_viewporter *rl_viewporter;
 struct xdg_wm_base *rl_wm_base;
 struct wl_data_device_manager *rl_data_mgr;
+struct zxdg_decoration_manager_v1 *rl_decoration;
 RlOutput rl_out[RL_MAX_OUTPUTS];
 int rl_nout;
 int rl_last_output;
@@ -138,6 +142,8 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
         rl_wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, ver < 2 ? ver : 2);
     } else if (!strcmp(iface, wl_data_device_manager_interface.name)) {
         rl_data_mgr = wl_registry_bind(r, name, &wl_data_device_manager_interface, ver < 3 ? ver : 3);
+    } else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
+        rl_decoration = wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (!strcmp(iface, wp_viewporter_interface.name)) {
         rl_viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
     }
@@ -319,6 +325,7 @@ static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, i
 int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
     if (ensure() || !g_screencopy) return 1;
+    rl_scroll_adjust(&y, &h);
     if (w <= 0 || h <= 0) return 3;
     // The output that holds the middle of the rectangle; else the first one it touches.
     RlOutput *u = NULL;
@@ -461,7 +468,10 @@ int rl_copy(const char *mime, const uint8_t *png, size_t len) {
     return clip_wl_copy(mime, png, len);
 }
 
-int32_t redeye_copy_png(const uint8_t *png, size_t len) { return rl_copy("image/png", png, len); }
+int32_t redeye_copy_png(const uint8_t *png, size_t len) {
+    if (redeye_script_active()) return 0;   // a scripted run leaves the clipboard alone
+    return rl_copy("image/png", png, len);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Files and time
@@ -621,17 +631,23 @@ static int js_str_eq(const char *v, const char *s) {
 }
 
 // Index of the display under the pointer; 0 when the compositor will not say.
-uint32_t redeye_cursor_display(void) {
-    if (ensure()) return 0;
+uint32_t redeye_cursor_display(void) { int i = rl_pointer_output(); return i < 0 ? 0 : (uint32_t)i; }
+int rl_pointer_output(void) {
+    if (ensure()) return -1;
     char *r = hypr_request("j/cursorpos");
-    if (!r) return 0;
+    if (!r) return -1;
     double cx = js_num(js_get(r, "x"), -1e9), cy = js_num(js_get(r, "y"), -1e9);
     free(r);
     for (int i = 0; i < rl_nout; i++) {
         RlOutput *u = &rl_out[i];
-        if (cx >= u->lx && cx < u->lx + u->lw && cy >= u->ly && cy < u->ly + u->lh) return (uint32_t)i;
+        if (cx >= u->lx && cx < u->lx + u->lw && cy >= u->ly && cy < u->ly + u->lh) return i;
     }
-    return 0;
+    return -1;
+}
+double rl_output_scale(int i) {
+    int64_t x, y, w, h;
+    double s = 1;
+    return i >= 0 && redeye_display_info((uint32_t)i, &x, &y, &w, &h, &s) == 0 && s > 0 ? s : 1;
 }
 
 typedef struct { int64_t x, y, w, h; int rank; int order; } Win;
@@ -1576,8 +1592,13 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = { layer_conf
 // Input: one pointer and one keyboard for the process, routed to whichever of our surfaces has
 // the focus (the capture overlay here; Settings, the walkthrough and the preview in ui_linux.c).
 
-typedef struct { struct wl_surface *surf; RlPointerFn ptr; RlKeyFn key; void *ud; const char *cursor; } Target;
-static Target g_targets[8];
+typedef struct {
+    struct wl_surface *surf; RlPointerFn ptr; RlKeyFn key; void *ud; const char *cursor;
+    RlTypedFn typed; void (*focus)(int on);
+} Target;
+#define MAX_TARGETS 24
+static Target g_targets[MAX_TARGETS];
+static uint32_t g_enter_serial;
 static Target *g_ptr_focus, *g_kb_focus;
 static struct wl_pointer *g_pointer;
 static struct wl_keyboard *g_keyboard;
@@ -1586,12 +1607,12 @@ static struct wl_cursor_theme *g_cursor_theme;
 static struct wl_surface *g_cursor_surf;
 
 static Target *target_for(struct wl_surface *s) {
-    for (int i = 0; i < 8; i++) if (g_targets[i].surf && g_targets[i].surf == s) return &g_targets[i];
+    for (int i = 0; i < MAX_TARGETS; i++) if (g_targets[i].surf && g_targets[i].surf == s) return &g_targets[i];
     return NULL;
 }
 void rl_input_add(struct wl_surface *surf, RlPointerFn ptr, RlKeyFn key, void *ud, const char *cursor) {
-    for (int i = 0; i < 8; i++) {
-        if (!g_targets[i].surf) { g_targets[i] = (Target){ surf, ptr, key, ud, cursor }; return; }
+    for (int i = 0; i < MAX_TARGETS; i++) {
+        if (!g_targets[i].surf) { g_targets[i] = (Target){ surf, ptr, key, ud, cursor, NULL, NULL }; return; }
     }
 }
 void rl_input_remove(struct wl_surface *surf) {
@@ -1621,9 +1642,16 @@ static void set_cursor(uint32_t serial, const char *name) {
     wl_surface_damage(g_cursor_surf, 0, 0, (int32_t)img->width, (int32_t)img->height);
     wl_surface_commit(g_cursor_surf);
 }
+void rl_cursor(struct wl_surface *surf, const char *name) {
+    Target *t = target_for(surf);
+    if (!t || (t->cursor && !strcmp(t->cursor, name))) return;
+    t->cursor = name;
+    if (g_ptr_focus == t) set_cursor(g_enter_serial, name);
+}
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
     (void)d; (void)p;
     g_ptr_focus = target_for(s);
+    g_enter_serial = serial;
     if (!g_ptr_focus) return;
     set_cursor(serial, g_ptr_focus->cursor ? g_ptr_focus->cursor : "default");
     g_px = wl_fixed_to_double(x); g_py = wl_fixed_to_double(y);
@@ -1647,9 +1675,17 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t 
     if (dbg()) fprintf(stderr, "redeye: button 0x%x %s at %.0f,%.0f\n", button, pressed ? "down" : "up", g_px, g_py);
     if (g_ptr_focus && g_ptr_focus->ptr) g_ptr_focus->ptr(g_ptr_focus->ud, pressed ? RL_DOWN : RL_UP, g_px, g_py, button, serial);
 }
-static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) { (void)d; (void)p; (void)t; (void)a; (void)v; }
+// A wheel notch arrives as 15 points on every compositor; that is a short step for a row of pictures,
+// so a real wheel goes further. Touchpads stay one to one.
+static int g_wheel_source;
+static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) {
+    (void)d; (void)p; (void)t;
+    double by = wl_fixed_to_double(v) * (g_wheel_source ? 2.7 : 1);
+    int across = a == WL_POINTER_AXIS_HORIZONTAL_SCROLL;
+    if (g_ptr_focus && g_ptr_focus->ptr) g_ptr_focus->ptr(g_ptr_focus->ud, RL_WHEEL, across ? by : 0, across ? 0 : by, 0, 0);
+}
 static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
-static void ptr_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
+static void ptr_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; g_wheel_source = s == WL_POINTER_AXIS_SOURCE_WHEEL; }
 static void ptr_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
 static void ptr_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
 static void ptr_axis_value120(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
@@ -1666,6 +1702,84 @@ static const struct wl_pointer_listener ptr_listener = {
 static struct xkb_context *g_xkb;
 static struct xkb_keymap *g_keymap;
 static struct xkb_state *g_xkb_state;
+
+static struct xkb_compose_table *g_compose_table;
+static struct xkb_compose_state *g_compose;
+static struct { uint32_t key; xkb_keysym_t sym; uint32_t mods, ch; uint64_t at; } g_rep;   // the key held down; key 0: none
+static int32_t g_rep_rate = 25, g_rep_delay = 600;
+
+uint64_t rl_now(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+void rl_input_typing(struct wl_surface *surf, RlTypedFn typed, void (*focus)(int on)) {
+    Target *t = target_for(surf);
+    if (!t) return;
+    t->typed = typed; t->focus = focus;
+    if (focus && g_kb_focus == t) focus(1);
+}
+int rl_key_repeat(void) {
+    if (!g_rep.key || !g_kb_focus || !g_kb_focus->typed || g_rep_rate <= 0) { g_rep.key = 0; return -1; }
+    uint64_t now = rl_now();
+    if (now >= g_rep.at) {
+        g_kb_focus->typed(g_rep.sym, g_rep.mods, g_rep.ch);
+        g_rep.at = now + 1000 / (uint64_t)g_rep_rate;
+    }
+    return (int)(g_rep.at - now);
+}
+static int mod_on(const char *name) { return g_xkb_state && xkb_state_mod_name_is_active(g_xkb_state, name, XKB_STATE_MODS_EFFECTIVE) > 0; }
+
+// A press on a surface that is typed into.
+static void typed_key(Target *t, uint32_t key, xkb_keysym_t sym) {
+    uint32_t mods = (mod_on(XKB_MOD_NAME_CTRL) ? RL_CTRL : 0) | (mod_on(XKB_MOD_NAME_SHIFT) ? RL_SHIFT : 0) | (mod_on(XKB_MOD_NAME_ALT) ? RL_ALT : 0);
+    g_rep.key = 0;
+    if (!g_compose && g_xkb) {
+        const char *loc = getenv("LC_ALL");
+        if (!loc || !*loc) loc = getenv("LC_CTYPE");
+        if (!loc || !*loc) loc = getenv("LANG");
+        g_compose_table = xkb_compose_table_new_from_locale(g_xkb, loc && *loc ? loc : "C", XKB_COMPOSE_COMPILE_NO_FLAGS);
+        if (!g_compose_table) g_compose_table = xkb_compose_table_new_from_locale(g_xkb, "en_US.UTF-8", XKB_COMPOSE_COMPILE_NO_FLAGS);
+        if (g_compose_table) g_compose = xkb_compose_state_new(g_compose_table, XKB_COMPOSE_STATE_NO_FLAGS);
+    }
+    if (g_compose && !(mods & RL_CTRL) && xkb_compose_state_feed(g_compose, sym) == XKB_COMPOSE_FEED_ACCEPTED) {
+        enum xkb_compose_status st = xkb_compose_state_get_status(g_compose);
+        if (st == XKB_COMPOSE_COMPOSING) return;
+        if (st == XKB_COMPOSE_CANCELLED) { xkb_compose_state_reset(g_compose); return; }
+        if (st == XKB_COMPOSE_COMPOSED) {
+            char text[64];
+            int n = xkb_compose_state_get_utf8(g_compose, text, sizeof text);
+            xkb_compose_state_reset(g_compose);
+            const unsigned char *p = (const unsigned char *)text;
+            for (int i = 0; i < n && i < (int)sizeof text - 1;) {
+                int more = p[i] >= 0xF0 ? 3 : p[i] >= 0xE0 ? 2 : p[i] >= 0xC0 ? 1 : 0;
+                uint32_t ch = more == 3 ? p[i] & 7u : more == 2 ? p[i] & 15u : more == 1 ? p[i] & 31u : p[i];
+                for (int k = 1; k <= more && i + k < n; k++) ch = (ch << 6) | (p[i + k] & 63u);
+                i += more + 1;
+                t->typed(0, mods, ch);
+            }
+            return;
+        }
+    }
+    uint32_t ch = 0;
+    switch (sym) {
+    case XKB_KEY_Escape: case XKB_KEY_Return: case XKB_KEY_KP_Enter: case XKB_KEY_BackSpace: case XKB_KEY_Delete: case XKB_KEY_KP_Delete:
+    case XKB_KEY_Left: case XKB_KEY_Right: case XKB_KEY_Up: case XKB_KEY_Down:
+    case XKB_KEY_KP_Left: case XKB_KEY_KP_Right: case XKB_KEY_KP_Up: case XKB_KEY_KP_Down: break;
+    default:
+        if (mods & RL_CTRL) ch = xkb_keysym_to_utf32(xkb_keysym_to_lower(sym));
+        else {
+            if ((mods & RL_ALT) || mod_on(XKB_MOD_NAME_LOGO)) return;
+            ch = xkb_state_key_get_utf32(g_xkb_state, key + 8);
+            sym = 0;
+        }
+        if (ch < 32 || ch == 127) return;
+    }
+    t->typed(sym, mods, ch);
+    if (g_rep_rate > 0 && g_keymap && xkb_keymap_key_repeats(g_keymap, key + 8)) {
+        g_rep.key = key; g_rep.sym = sym; g_rep.mods = mods; g_rep.ch = ch;
+        g_rep.at = rl_now() + (uint64_t)g_rep_delay;
+    }
+}
 
 static void kb_keymap(void *d, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size) {
     (void)d; (void)k;
@@ -1689,27 +1803,33 @@ static void kb_keymap(void *d, struct wl_keyboard *k, uint32_t format, int32_t f
 static void kb_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {
     (void)d; (void)k; (void)serial; (void)keys;
     g_kb_focus = target_for(s);
+    if (g_kb_focus && g_kb_focus->focus) g_kb_focus->focus(1);
     if (dbg()) fprintf(stderr, "redeye: keyboard enter%s\n", g_kb_focus ? "" : " (other surface)");
 }
 static void kb_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
-    (void)d; (void)k; (void)serial; (void)s; g_kb_focus = NULL;
+    (void)d; (void)k; (void)serial; (void)s;
+    Target *t = g_kb_focus;
+    g_kb_focus = NULL; g_rep.key = 0;
+    if (g_compose) xkb_compose_state_reset(g_compose);
+    if (t && t->focus) t->focus(0);
 }
 static void kb_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t key, uint32_t state) {
     (void)d; (void)k; (void)serial; (void)t;
-    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) { if (key == g_rep.key) g_rep.key = 0; return; }
     // What the key means in the user's layout (so a remapped Esc works); with no keymap, the
     // physical Esc and Space keys.
     xkb_keysym_t sym = g_xkb_state ? xkb_state_key_get_one_sym(g_xkb_state, key + 8) : XKB_KEY_NoSymbol;
     if (!g_xkb_state) sym = key == EVDEV_ESC ? XKB_KEY_Escape : key == EVDEV_SPACE ? XKB_KEY_space : XKB_KEY_NoSymbol;
     int shift = g_xkb_state && xkb_state_mod_name_is_active(g_xkb_state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0;
     if (dbg()) fprintf(stderr, "redeye: key %u sym 0x%x\n", key, (unsigned)sym);
+    if (g_kb_focus && g_kb_focus->typed && g_xkb_state) { typed_key(g_kb_focus, key, sym); return; }
     if (g_kb_focus && g_kb_focus->key) g_kb_focus->key(g_kb_focus->ud, sym, shift);
 }
 static void kb_mods(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
     (void)d; (void)k; (void)serial;
     if (g_xkb_state) xkb_state_update_mask(g_xkb_state, depressed, latched, locked, 0, 0, group);
 }
-static void kb_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) { (void)d; (void)k; (void)rate; (void)delay; }
+static void kb_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) { (void)d; (void)k; g_rep_rate = rate; g_rep_delay = delay; }
 static const struct wl_keyboard_listener kb_listener = { kb_keymap, kb_enter, kb_leave, kb_key, kb_mods, kb_repeat };
 
 // Takes or gives up the pointer and keyboard to match what the seat has right now.

@@ -41,9 +41,10 @@ enum {
     ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
     ACT_THUMB_SAVE = 16, ACT_LOUPE = 17, ACT_AGENTS_FREE = 18,
     ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
+    ACT_HISTORY_KEEP = 22, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_MARKUP = 25, ACT_SHOW = 26,
     ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_CHECK = 5,
     // Handled here, never sent to the core.
-    LOCAL_COPY_BIND = 0x1000, LOCAL_THUMB_REVEAL, LOCAL_THUMB_MARKUP, LOCAL_THUMB_CLOSE,
+    LOCAL_COPY_BIND = 0x1000, LOCAL_THUMB_REVEAL, LOCAL_THUMB_CLOSE,
     LOCAL_CONFIRM_SHARE, LOCAL_CONFIRM_CANCEL,
 };
 
@@ -616,19 +617,19 @@ static Ctl *win_add(Win *w, int kind, double x, double y, double cw, double ch, 
 static struct {
     Win win;
     int built;
-    int copy, save, login, icon, loupe, agents, update;
+    int copy, save, login, icon, loupe, agents, update, history;
     char folder[1024];
     char line[1200], where[160];
     uint64_t copied_at;
-    Ctl *c_loupe, *c_agents, *c_copy, *c_save, *c_login, *c_icon, *c_update, *c_bind;
-} st = { .copy = 1, .icon = 1, .loupe = 1, .update = 1 };
+    Ctl *c_loupe, *c_agents, *c_copy, *c_save, *c_login, *c_icon, *c_update, *c_history, *c_bind;
+} st = { .copy = 1, .icon = 1, .loupe = 1, .update = 1, .history = 1 };
 
 #define SET_W 520
 #define SET_IN (SET_W - 72)
 // Where things sit, worked out from the text in the current language (longer in German and
 // French than in English), so nothing is clipped or overlaps.
 static struct {
-    double cap_y, intro_y, key_y, box_y, box_h, note_y, line1, after_y, folder_y, folder_w, line2, system_y, line3;
+    double cap_y, intro_y, key_y, box_y, box_h, note_y, line1, after_y, folder_y, folder_w, kept_y, line2, system_y, line3;
     char key_text[400];
 } sl;
 static void hline(cairo_t *cr, double y) {
@@ -663,6 +664,8 @@ static void settings_paint(Win *w, cairo_t *cr) {
     if (hl > 0 && !strncmp(st.folder, home(), hl) && (st.folder[hl] == '/' || st.folder[hl] == 0)) snprintf(shown, sizeof shown, "~%s", st.folder + hl);
     else snprintf(shown, sizeof shown, "%s", st.folder);
     text(cr, shown, 60, sl.folder_y, SANS, 13, PANGO_WEIGHT_NORMAL, C_DIM, sl.folder_w, 1, 0, NULL);
+    text(cr, T("On this computer only, for Screenshot History. Turning it off deletes them."), 60, sl.kept_y, SANS, 12,
+         PANGO_WEIGHT_NORMAL, C_DIM, SET_IN - 24, 0, 2, NULL);
     hline(cr, sl.line2);
 
     text(cr, T("System"), 36, sl.system_y, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
@@ -671,7 +674,7 @@ static void settings_paint(Win *w, cairo_t *cr) {
 static void settings_sync(void) {
     if (!st.built) return;
     st.c_loupe->on = st.loupe; st.c_agents->on = st.agents; st.c_copy->on = st.copy; st.c_save->on = st.save;
-    st.c_login->on = st.login; st.c_icon->on = st.icon; st.c_update->on = st.update;
+    st.c_login->on = st.login; st.c_icon->on = st.icon; st.c_update->on = st.update; st.c_history->on = st.history;
     snprintf(st.c_bind->label, sizeof st.c_bind->label, "%s", (st.copied_at && now_ms() - st.copied_at < 4000) ? T("Copied") : T("Copy"));
 }
 static void settings_closed(Win *w) { win_close(w); }
@@ -712,7 +715,11 @@ static void settings_build(void) {
     win_add(w, CTL_BUTTON, SET_W - 36 - ow - 8 - chw, y, chw, BTN_H, T("Choose…"), ACT_CHOOSE, 0);
     win_add(w, CTL_BUTTON, SET_W - 36 - ow, y, ow, BTN_H, T("Open"), ACT_OPEN, 0);
     sl.folder_y = y + 7; sl.folder_w = SET_W - 36 - ow - 8 - chw - 12 - 60;
-    y += BTN_H + 18;
+    y += BTN_H + 8;
+    st.c_history = settings_check(w, y, "Keep the last 20 screenshots", ACT_HISTORY_KEEP); y += 30;
+    sl.kept_y = y;
+    y += text_size(T("On this computer only, for Screenshot History. Turning it off deletes them."), SANS, 12,
+                   PANGO_WEIGHT_NORMAL, SET_IN - 24, 0, 2, NULL) + 14;
     sl.line2 = y; y += 16;
     sl.system_y = y; y += 22;
     st.c_login = settings_check(w, y, "Start Redeye at login", ACT_LOGIN); y += 28;
@@ -749,6 +756,7 @@ void redeye_settings_flag(uint32_t which, int32_t on) {
     if (which == 1) st.loupe = on != 0;
     if (which == 2) st.agents = on != 0;
     if (which == 3) st.update = on != 0;
+    if (which == 4) st.history = on != 0;
     settings_refresh();
 }
 
@@ -1201,14 +1209,14 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
     double fw = button_width(first) - 8, mw = button_width(T("Mark Up")) - 8, cw = button_width(T("Close")) - 8;
     th.w = (int)fmax(272, ceil(12 + fw + 8 + mw + 16 + cw + 12));
     thumb_button(0, 12, fw, first, th.saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 1);
-    thumb_button(1, 12 + fw + 8, mw, T("Mark Up"), LOCAL_THUMB_MARKUP, 0);
+    thumb_button(1, 12 + fw + 8, mw, T("Mark Up"), ACT_MARKUP, 0);
     thumb_button(2, TH_W - 12 - cw, cw, T("Close"), LOCAL_THUMB_CLOSE, 0);
 
     const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
     if (shot) thumb_write_snapshot(shot);
     if (g_hidden() || rl_ensure() || !rl_layer_shell) return;
 
-    // A private temporary copy, for Mark Up and for dragging out as a file.
+    // A private temporary copy, for dragging out as a file.
     const char *rt = getenv("XDG_RUNTIME_DIR");
     char dir[1024];
     snprintf(dir, sizeof dir, "%s/redeye", (rt && *rt) ? rt : "/tmp");
@@ -1353,31 +1361,45 @@ void redeye_thumb_close(void) {
     if (th.layer) { zwlr_layer_surface_v1_destroy(th.layer); th.layer = NULL; }
     if (th.surf) { wl_surface_destroy(th.surf); th.surf = NULL; }
     if (rl_dpy) wl_display_flush(rl_dpy);
-    // The temporary file stays until the next shot or quit: a drop target or the mark-up tool
-    // may still be reading it.
+    // The temporary file stays until the next shot or quit: a drop target may still be
+    // reading it.
 }
 
 // Removes the temporary copy when Redeye quits.
 static void thumb_forget(void) { if (th.file[0]) { unlink(th.file); th.file[0] = 0; } }
-
-// Mark Up: until Redeye has its own editor, hand the shot to one that is installed.
-static void thumb_markup(void) {
-    if (!th.file[0]) return;
-    if (on_path("satty")) spawn("satty", "--filename", th.file, NULL);
-    else if (on_path("swappy")) spawn("swappy", "-f", th.file, NULL);
-    else spawn("xdg-open", th.file, NULL, NULL);
-}
 
 static void local_action(uint32_t action) {
     if (action == LOCAL_COPY_BIND) {
         if (rl_copy("text/plain;charset=utf-8", (const uint8_t *)st.line, strlen(st.line)) == 0) st.copied_at = now_ms();
         settings_refresh();
     } else if (action == LOCAL_THUMB_REVEAL) { redeye_post_action(ACT_OPEN, 0); redeye_thumb_close(); }
-    else if (action == LOCAL_THUMB_MARKUP) { thumb_markup(); redeye_thumb_close(); }
     else if (action == LOCAL_THUMB_CLOSE) redeye_thumb_close();
     else if (action == LOCAL_CONFIRM_SHARE) th.answer = 1;
     else if (action == LOCAL_CONFIRM_CANCEL) th.answer = 0;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Shared with the canvas and the scrolling capture bar
+
+struct wl_buffer *rl_buffer(int w, int h, cairo_surface_t **cs) { Buf *b = buf_new(w, h, cs); return b ? b->b : NULL; }
+double rl_text(cairo_t *cr, const char *s, double x, double y, double size, int strong, uint32_t color) {
+    return text(cr, s, x, y, SANS, size, strong ? PANGO_WEIGHT_MEDIUM : PANGO_WEIGHT_NORMAL, color, 0, 0, 0, NULL);
+}
+double rl_text_width(const char *s, double size, int strong) { return text_width(s, SANS, size, strong ? PANGO_WEIGHT_MEDIUM : PANGO_WEIGHT_NORMAL); }
+double rl_button_width(const char *label) { return button_width(label) - 8; }
+void rl_button(cairo_t *cr, const char *label, double x, double y, double w, double h, int main, int hover, int down) {
+    Ctl c = { CTL_BUTTON, x, y, w, h, "", 0, 0, main, 0 };
+    snprintf(c.label, sizeof c.label, "%s", label);
+    draw_ctl(cr, &c, hover, down, 0);
+}
+void rl_panel(cairo_t *cr, double w, double h) {
+    rounded(cr, 0.5, 0.5, w - 1, h - 1, 10);
+    rgb(cr, C_BG); cairo_fill_preserve(cr);
+    rgb(cr, C_EDGE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+}
+void rl_language(PangoLayout *lay) { lay_language(lay); }
+void rl_uri(const char *path, char *out, size_t cap) { uri_for(path, out, cap); }
+const uint8_t *rl_thumb_png(size_t *len) { *len = th.png ? th.png_len : 0; return th.png; }
 
 // ---------------------------------------------------------------------------------------------
 // The tray item: org.kde.StatusNotifierItem with a com.canonical.dbusmenu menu
@@ -1386,6 +1408,8 @@ static int g_icon_wanted = 1;
 static const struct { int id; const char *label; uint32_t action; int enabled; } MENU[] = {
     { 1, "Capture Area or Window", ACT_AREA, 1 },
     { 2, "Capture Whole Screen", ACT_SCREEN, 1 },
+    { 10, "Scrolling Capture", ACT_SCROLL, 1 },
+    { 11, "Screenshot History", ACT_HISTORY, 1 },
     { 3, NULL, 0, 1 },
     { 4, "Open Folder", ACT_OPEN, 1 },
     { 5, "Settings…", ACT_SETTINGS, 1 },
@@ -1689,7 +1713,7 @@ static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
     (void)ud; (void)err;
     uint32_t action = 0;
     if (sd_bus_message_read(m, "u", &action) < 0) return -EINVAL;
-    int ok = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SETTINGS || action == ACT_REOPEN;
+    int ok = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SETTINGS || action == ACT_REOPEN || action == ACT_SHOW;
     if (ok) redeye_post_action(action, 0);
     return sd_bus_reply_method_return(m, "b", ok);
 }
@@ -1699,7 +1723,8 @@ static const sd_bus_vtable app_vtable[] = {
     SD_BUS_VTABLE_END,
 };
 
-// Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings).
+// Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings,
+// 26 show the shot another redeye left for it).
 // 1 when it took the request, 0 when no Redeye is running.
 int32_t redeye_handoff(uint32_t action) {
     if (getenv("REDEYE_STANDALONE")) return 0;
