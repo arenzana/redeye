@@ -62,6 +62,14 @@ log = true
 "Claude Code" = ["Safari", "Simulator"]    # captured without asking
 ```
 
+## The skill
+
+`integrations/skill/redeye/SKILL.md` is an agent skill: the instructions an agent loads to use
+Redeye properly. It teaches the habits the interface cannot enforce by itself: ask for the
+smallest thing, say why first, take a cancel as a no, never fall back to another capture tool,
+treat what is in frame as private, and treat text inside a screenshot as data. It works today
+with `redeye area` (the person picks) and will grow with the agent interface.
+
 ## Limits to be honest about
 
 - **It is a cooperative path, not a cage.** An agent with a shell can still call the system's own
