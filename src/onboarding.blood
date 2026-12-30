@@ -23,8 +23,8 @@ pub fn card(step: Step) -> Card {
     match step {
         .Welcome => Card {
             index: 0
-            title: "Screenshots that are done when you take them"
-            body: "Press ⌘⇧2 anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nRedeye lives in the menu bar. There is no window to keep open."
+            title: "Screenshots, without accounts"
+            body: "Press ⌘⇧2 anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nNo sign-in and no cloud: Redeye lives in the menu bar and your shots stay on this computer."
             primary: "Continue", secondary: "", check: ""
         }
         .Permission => Card {
