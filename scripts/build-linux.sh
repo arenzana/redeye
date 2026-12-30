@@ -21,7 +21,7 @@ if [ "${1:-}" = "--protocols" ]; then
     done
 fi
 
-for pkg in wayland-client wayland-cursor xkbcommon cairo pangocairo; do
+for pkg in wayland-client wayland-cursor xkbcommon cairo pangocairo libsystemd; do
     pkg-config --exists "$pkg" || { echo "build-linux.sh: missing development files for $pkg" >&2; exit 1; }
 done
 

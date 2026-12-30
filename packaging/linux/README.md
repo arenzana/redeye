@@ -13,7 +13,8 @@ curl -fsSL https://blood-lang.org/install.sh | sh     # Blood, into ~/.blood
 ```
 
 Needs a C compiler (clang) and the development files for `wayland-client`, `wayland-cursor`,
-`xkbcommon`, `cairo` and `pango`. On Arch: `pacman -S wayland libxkbcommon cairo pango clang`.
+`xkbcommon`, `cairo`, `pango` and `libsystemd` (for D-Bus: the tray item, notifications and the
+folder picker). On Arch: `pacman -S wayland libxkbcommon cairo pango systemd-libs clang`.
 The include paths in `package.blood` are the Arch ones; other distributions may need the paths
 from `pkg-config --cflags pangocairo` there.
 
@@ -25,15 +26,42 @@ from `pkg-config --cflags pangocairo` there.
 | `redeye capture` | A display or a rectangle, in logical points |
 | Clipboard | PNG, served by a small background process until something else is copied; falls back to `wl-copy` |
 | `--save`, `--out` | Same as the other systems (`~/Pictures/Redeye`) |
-| `redeye app` | Not yet: there is no tray item or settings window on Linux. It exits with code 1 |
+| `redeye app` | The tray app: a tray item with a menu, Settings, the first-run walkthrough, and a corner preview after each shot (Save, Mark Up, Close, or drag it out as a file) |
+| Agent requests | `redeye area --agent ... --want ... --reason ...` shows the request card next to the pointer |
 
 Which display the pointer is on and the list of windows come from Hyprland's IPC socket. On other
 compositors Redeye uses the first display and a click does not pick a window.
 
+## The tray app
+
+`redeye app` stays running and shows the Redeye mark in the tray. It needs a tray host that
+speaks StatusNotifierItem: Omarchy's bar, waybar with its `tray` module, and most other bars.
+With no tray host Redeye still runs; start `redeye app` again to open Settings.
+
+- The menu: Capture Area or Window, Capture Whole Screen, Open Folder, Settings, Quit Redeye.
+- One Redeye per session. Starting it a second time opens Settings in the one already running.
+- A key bound to `redeye area` or `redeye capture` (no other arguments) hands the capture to the
+  running app, so your settings apply and the corner preview shows. With no app running, the
+  same commands work on their own. `REDEYE_STANDALONE=1` forces that.
+- "Start Redeye at login" writes `~/.config/autostart/redeye.desktop` (an XDG autostart entry,
+  which uwsm, systemd-managed sessions and most desktops run). On a bare Hyprland or Sway
+  without XDG autostart, start it from the compositor config instead:
+  `exec-once = env REDEYE_LOGIN=1 /usr/bin/redeye app` (Hyprland classic),
+  `o.launch_on_start("env REDEYE_LOGIN=1 /usr/bin/redeye app")` (Omarchy, `autostart.lua`),
+  `exec env REDEYE_LOGIN=1 /usr/bin/redeye app` (Sway). `REDEYE_LOGIN=1` keeps Settings from
+  opening at login when the tray item is hidden.
+- "Choose…" asks the desktop portal for a folder (`xdg-desktop-portal`), and falls back to
+  `zenity` or `kdialog`.
+- Mark Up opens the shot in `satty` or `swappy` when one is installed, otherwise in the default
+  image viewer.
+- Messages ("640 x 400 px, copied") are low-urgency desktop notifications.
+- Settings and the walkthrough are fixed-size windows with the app id `org.arenzana.redeye`;
+  tiling compositors float them. Esc closes, Tab moves, Space or Enter presses.
+
 ## A key for it
 
 Global shortcuts belong to the compositor on Wayland, so bind one to `redeye area` there. Use the
-full path to the binary.
+full path to the binary. Settings shows the exact line for your compositor, with a Copy button.
 
 Omarchy (`~/.config/hypr/bindings.lua`):
 
