@@ -2,9 +2,9 @@ namespace redeye
 
 /// What the user can change. The first five live in ~/.config/redeye/config.toml, a plain TOML
 /// file meant to be kept in dotfiles. `onboard` is this machine's state and is stored apart.
-pub struct Settings { copy: bool, save: bool, folder: str, onboard: str, shortcut: str, icon: bool, magnifier: bool, agents_free: bool, never: str, language: str }
+pub struct Settings { copy: bool, save: bool, folder: str, onboard: str, shortcut: str, icon: bool, magnifier: bool, agents_free: bool, never: str }
 
-pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, folder: "", onboard: "", shortcut: "", icon: true, magnifier: true, agents_free: false, never: DEFAULT_NEVER, language: "" } }
+pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, folder: "", onboard: "", shortcut: "", icon: true, magnifier: true, agents_free: false, never: DEFAULT_NEVER } }
 
 /// Apps agents never get, one per line, unless the config file says otherwise.
 pub const DEFAULT_NEVER: str = "1Password\nBitwarden\nKeychain Access\nPasswords"
@@ -35,7 +35,7 @@ pub fn listed(names: str, app: str) -> bool {
 }
 
 /// The file Redeye writes when there is none yet.
-pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# Language: \"\" follows the system. Or \"en\", \"es\", \"fr\", \"de\", \"zh\".\nlanguage = \"\"\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Agents normally ask: you see who wants a screenshot and why, and you pick what they get.\n# true skips all of that: an agent request takes the whole screen at once. It is still logged.\nagents_capture_without_asking = false\n\n# Apps that agents never get: left out of window lists, refused by name, and removed from\n# the picture when an agent asks you to pick. Use the names shown in the menu bar.\nagents_never = [\"1Password\", \"Bitwarden\", \"Keychain Access\", \"Passwords\"]\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
+pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Agents normally ask: you see who wants a screenshot and why, and you pick what they get.\n# true skips all of that: an agent request takes the whole screen at once. It is still logged.\nagents_capture_without_asking = false\n\n# Apps that agents never get: left out of window lists, refused by name, and removed from\n# the picture when an agent asks you to pick. Use the names shown in the menu bar.\nagents_never = [\"1Password\", \"Bitwarden\", \"Keychain Access\", \"Passwords\"]\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
 
 /// The value of a TOML line's right-hand side: a "basic" or 'literal' string without its quotes,
 /// or a bare word (true, false) with any trailing comment removed.
@@ -81,7 +81,6 @@ pub fn parse_settings(text: str) -> Settings {
         else if k == "menu_bar_icon" { s.icon = v != "false" }
         else if k == "magnifier" { s.magnifier = v != "false" }
         else if k == "agents_capture_without_asking" { s.agents_free = v == "true" }
-        else if k == "language" { s.language = v }
         else if k == "agents_never" { s.never = toml_list(t[at + 1..t.len()]) }
     }
     s
@@ -132,7 +131,7 @@ pub fn abbreviate_home(path: str, home: str) -> str {
 }
 
 test "settings survive a round trip through the file" {
-    let s = Settings { copy: false, save: true, folder: "~/Dropbox/Shots \"2026\"", onboard: "", shortcut: "cmd+shift+s", icon: false, magnifier: false, agents_free: true, never: "", language: "" }
+    let s = Settings { copy: false, save: true, folder: "~/Dropbox/Shots \"2026\"", onboard: "", shortcut: "cmd+shift+s", icon: false, magnifier: false, agents_free: true, never: "" }
     let back = parse_settings(s.write_into(""))
     assert back.copy == false && back.save == true && back.icon == false && back.magnifier == false && back.agents_free == true
     assert back.folder == "~/Dropbox/Shots \"2026\""

@@ -90,7 +90,7 @@ or a click seems to be ignored.
 ## Language
 
 Redeye speaks English, Spanish (Spain), French, German and Chinese (Simplified). It follows
-`language` in `config.toml` when set, else `LC_ALL`, `LC_MESSAGES` or `LANG`, else English.
+`LC_ALL`, `LC_MESSAGES` or `LANG`, else English. There is no setting to pick one.
 `REDEYE_LANG=es|fr|de|zh|en` overrides both, which is handy for a quick look.
 
 Everything Redeye draws is translated: the tray menu and tooltip, Settings, the welcome guide,

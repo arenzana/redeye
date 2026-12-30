@@ -59,7 +59,6 @@ shortcut = "cmd+shift+s"      # modifiers and a key joined by +; empty = the def
 copy = true                   # put every shot on the clipboard
 save = true                   # also write every shot to a file
 folder = "~/Dropbox/Screenshots"   # empty = ~/Pictures/Redeye
-language = ""                 # "" follows the system; or "en", "es", "fr", "de", "zh"
 magnifier = true              # false: only the crosshair pointer while picking
 agents_capture_without_asking = false   # true: agent requests take the whole screen, no card, no picking
 agents_never = ["1Password", "Bitwarden", "Keychain Access", "Passwords"]   # apps agents never get
@@ -91,7 +90,7 @@ The menu bar icon can be hidden; opening Redeye again from a launcher brings Set
 ### Languages
 
 English, Spanish (Spain), French, German and Chinese (Simplified). Redeye follows the system
-language; `language = "es"` in the config file picks one. Translations live in one table,
+language when it is one of these, and uses English otherwise. Translations live in one table,
 `scripts/strings.py`; a new language is one more column there.
 
 <img src="docs/assets/settings-es.png" alt="Settings in Spanish" width="520">

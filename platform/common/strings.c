@@ -143,8 +143,8 @@ static void system_language(char *out, size_t cap) {
 #endif
 }
 
-// Chooses the language: the `language` setting when it names one Redeye speaks, else the
-// system's, else English. REDEYE_LANG overrides both (for testing).
+// Chooses the language: the system's when Redeye speaks it, else English. `code` is unused
+// by the app (there is no setting). REDEYE_LANG overrides (for testing).
 void redeye_lang_init(const uint8_t *code, size_t n) {
     char buf[64] = {0};
     const char *env = getenv("REDEYE_LANG");
