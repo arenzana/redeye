@@ -67,6 +67,21 @@ wchar_t *rd_wide(const uint8_t *p, size_t len) {
     return w;
 }
 
+// The words for `english` in the current language (platform/common/strings.c), as UTF-16.
+// Each answer is converted once and kept: callers pass string literals, and the language is
+// chosen once, when the program starts.
+const wchar_t *rd_tr(const char *english) {
+    static struct { const char *text; wchar_t *wide; } kept[256];
+    static int count;
+    const char *t = redeye_tr(english);
+    if (!t) t = english;
+    for (int i = 0; i < count; i++) if (kept[i].text == t) return kept[i].wide;
+    wchar_t *w = rd_wide((const uint8_t *)t, strlen(t));
+    if (!w) return L"";
+    if (count < 256) { kept[count].text = t; kept[count].wide = w; count++; }
+    return w;
+}
+
 // Lets Windows deliver queued messages for `ms` milliseconds.
 void rd_pump(DWORD ms) {
     DWORD end = GetTickCount() + ms;
@@ -519,7 +534,7 @@ static void ov_render(int64_t x, int64_t y, int64_t w, int64_t h, double cx, dou
         int loupe_right = m.x + ov_px(22) + 17 * (ov_px(8) < 4 ? 4 : ov_px(8)) + 4 <= g_ov.w;
         rd_request_draw(dc, g_ov.w, g_ov.h, m.x, m.y, loupe_right, g_ov.s);
     }
-    ov_label(dc, L"Drag an area     Click a window     Space  whole screen     Esc or right click  cancel",
+    ov_label(dc, T("Drag an area     Click a window     Space  whole screen     Esc or right click  cancel"),
              g_ov.font, g_ov.w / 2, g_ov.h - ov_px(64), 1);
     InvalidateRect(g_ov.wnd, NULL, FALSE);
     UpdateWindow(g_ov.wnd);

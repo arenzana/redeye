@@ -97,6 +97,26 @@ ROWS = [
   "⌘⇧2 可在任意位置截图。按 Esc 或点击右键取消。\n\n其余设置都在菜单栏图标中：截图保存在哪里，以及是否复制。"),
  ("Try a Capture", "Probar una captura", "Essayer une capture", "Aufnahme ausprobieren", "试一次截图"),
  ("Done", "Hecho", "Terminé", "Fertig", "完成"),
+ # Linux (Wayland): the key belongs to the compositor and Redeye sits in the tray
+ ("Press your Redeye key anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nNo sign-in and no cloud: Redeye lives in the tray and your shots stay on this computer.",
+  "Pulsa tu tecla de Redeye en cualquier parte. La pantalla se congela: arrastra un área, haz clic en una ventana o pulsa Espacio para toda la pantalla. La captura queda en el portapapeles al instante.\n\nSin registro y sin nube: Redeye vive en la bandeja del sistema y tus capturas se quedan en este ordenador.",
+  "Appuyez sur votre touche Redeye n’importe où. L’écran se fige : faites glisser une zone, cliquez sur une fenêtre ou appuyez sur Espace pour tout l’écran. La capture est aussitôt dans le presse-papiers.\n\nNi inscription ni cloud : Redeye vit dans la zone de notification et vos captures restent sur cet ordinateur.",
+  "Drücke deine Redeye-Taste, egal wo. Der Bildschirm friert ein: Ziehe einen Bereich auf, klicke ein Fenster an oder drücke die Leertaste für den ganzen Bildschirm. Das Bildschirmfoto liegt sofort in der Zwischenablage.\n\nKeine Anmeldung, keine Cloud: Redeye sitzt im Infobereich und deine Bildschirmfotos bleiben auf diesem Computer.",
+  "在任意位置按下你的 Redeye 快捷键，屏幕会定格：拖动选择区域、点击窗口，或按空格截取整个屏幕。截图会立即复制到剪贴板。\n\n无需登录，也没有云端：Redeye 常驻系统托盘，截图只保存在这台电脑上。"),
+ ("Your Redeye key captures from anywhere. Esc or a right click cancels.\n\nThe tray item has the rest: where shots are saved, and whether they are copied.",
+  "Tu tecla de Redeye captura desde cualquier parte. Esc o un clic derecho cancelan.\n\nEl resto está en el icono de la bandeja del sistema: dónde se guardan las capturas y si se copian.",
+  "Votre touche Redeye capture depuis n’importe où. Échap ou un clic droit annule.\n\nLe reste se trouve dans l’icône de la zone de notification : où les captures sont enregistrées et si elles sont copiées.",
+  "Deine Redeye-Taste nimmt von überall auf. Esc oder ein Rechtsklick bricht ab.\n\nAlles Weitere findest du im Symbol im Infobereich: wo Bildschirmfotos gesichert und ob sie kopiert werden.",
+  "你的 Redeye 快捷键可在任意位置截图。按 Esc 或点击右键取消。\n\n其余设置都在系统托盘图标中：截图保存在哪里，以及是否复制。"),
+ ("For a key, add this line to %s:", "Para asignar una tecla, añade esta línea a %s:", "Pour une touche, ajoutez cette ligne à %s :", "Für eine Taste füge diese Zeile in %s ein:", "要设置快捷键，请将这一行添加到 %s："),
+ ("Your compositor owns global keys. For a key, add this line to %s:", "Las teclas globales las gestiona tu compositor. Para asignar una, añade esta línea a %s:", "Les touches globales appartiennent à votre compositeur. Pour en définir une, ajoutez cette ligne à %s :", "Globale Tasten gehören deinem Compositor. Für eine Taste füge diese Zeile in %s ein:", "全局快捷键由你的合成器管理。要设置快捷键，请将这一行添加到 %s："),
+ ("your compositor's config, as the command for a key", "la configuración de tu compositor, como orden de una tecla", "la configuration de votre compositeur, comme commande d’une touche", "die Konfiguration deines Compositors, als Befehl für eine Taste", "合成器的配置中，作为某个按键的命令"),
+ ("Copy", "Copiar", "Copier", "Kopieren", "复制"),
+ ("Copied", "Copiado", "Copié", "Kopiert", "已复制"),
+ ("Show Redeye in the tray", "Mostrar Redeye en la bandeja del sistema", "Afficher Redeye dans la zone de notification", "Redeye im Infobereich anzeigen", "在系统托盘中显示 Redeye"),
+ ("%d of 2", "%d de 2", "%d sur 2", "%d von 2", "第 %d 步，共 2 步"),
+ ("Screen recording is not allowed", "La grabación de pantalla no está permitida", "L’enregistrement de l’écran n’est pas autorisé", "Bildschirmaufnahme ist nicht erlaubt", "未允许屏幕录制"),
+ ("Capture failed", "No se ha podido capturar", "La capture a échoué", "Aufnahme fehlgeschlagen", "截图失败"),
  # Short messages
  ("Allow screen recording, then try again", "Permite la grabación de pantalla y vuelve a intentarlo", "Autorisez l’enregistrement de l’écran, puis réessayez", "Erlaube die Bildschirmaufnahme und versuche es erneut", "请先允许屏幕录制，然后重试"),
  ("Start at login needs the app bundle", "Abrir al iniciar sesión necesita la app instalada", "L’ouverture à la session nécessite l’app installée", "Der Start bei der Anmeldung benötigt die installierte App", "登录时启动需要已安装的应用"),
@@ -104,6 +124,16 @@ ROWS = [
  ("That shortcut is taken", "Ese atajo ya está en uso", "Ce raccourci est déjà utilisé", "Dieser Kurzbefehl ist bereits vergeben", "该快捷键已被占用"),
  (", copied", ", copiado", ", copié", ", kopiert", "，已复制"),
  (", saved", ", guardado", ", enregistré", ", gesichert", "，已保存"),
+ # Windows wording
+ ("Start Redeye when I sign in", "Abrir Redeye al iniciar sesión", "Ouvrir Redeye à l’ouverture de session", "Redeye bei der Anmeldung starten", "登录时启动 Redeye"),
+ ("Show the Redeye icon by the clock", "Mostrar el icono de Redeye junto al reloj", "Afficher l’icône Redeye près de l’horloge", "Redeye-Symbol neben der Uhr anzeigen", "在时钟旁显示 Redeye 图标"),
+ ("Capture shortcut", "Atajo de captura", "Raccourci de capture", "Kurzbefehl für Aufnahmen", "截图快捷键"),
+ ("Press the new shortcut…", "Pulsa el nuevo atajo…", "Appuyez sur le nouveau raccourci…", "Neuen Kurzbefehl drücken …", "按下新的快捷键…"),
+ ("Ctrl+", "Ctrl+", "Ctrl+", "Strg+", "Ctrl+"),
+ ("Shift+", "Mayús+", "Maj+", "Umschalt+", "Shift+"),
+ ("Press {keys} anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nNo sign-in and no cloud: Redeye lives in the notification area, by the clock, and your shots stay on this computer.", "Pulsa {keys} en cualquier parte. La pantalla se congela: arrastra un área, haz clic en una ventana o pulsa Espacio para toda la pantalla. La captura queda en el portapapeles al instante.\n\nSin registro y sin nube: Redeye vive en el área de notificación, junto al reloj, y tus capturas se quedan en este ordenador.", "Appuyez sur {keys} n’importe où. L’écran se fige : faites glisser une zone, cliquez sur une fenêtre ou appuyez sur Espace pour tout l’écran. La capture est aussitôt dans le presse-papiers.\n\nNi inscription ni cloud : Redeye vit dans la zone de notification, près de l’horloge, et vos captures restent sur cet ordinateur.", "Drücke {keys}, egal wo. Der Bildschirm friert ein: Ziehe einen Bereich auf, klicke ein Fenster an oder drücke die Leertaste für den ganzen Bildschirm. Das Bildschirmfoto liegt sofort in der Zwischenablage.\n\nKeine Anmeldung, keine Cloud: Redeye sitzt im Infobereich neben der Uhr und deine Bildschirmfotos bleiben auf diesem Computer.", "在任意位置按下 {keys}，屏幕会定格：拖动选择区域、点击窗口，或按空格截取整个屏幕。截图会立即复制到剪贴板。\n\n无需登录，也没有云端：Redeye 常驻时钟旁的通知区域，截图只保存在这台电脑上。"),
+ ("{keys} captures from anywhere. Esc or a right click cancels.\n\nThe Redeye icon by the clock has the rest: where shots are saved, and whether they are copied.", "{keys} captura desde cualquier parte. Esc o un clic derecho cancelan.\n\nEl resto está en el icono de Redeye junto al reloj: dónde se guardan las capturas y si se copian.", "{keys} capture depuis n’importe où. Échap ou un clic droit annule.\n\nLe reste se trouve dans l’icône Redeye près de l’horloge : où les captures sont enregistrées et si elles sont copiées.", "{keys} nimmt von überall auf. Esc oder ein Rechtsklick bricht ab.\n\nAlles Weitere findest du im Redeye-Symbol neben der Uhr: wo Bildschirmfotos gesichert und ob sie kopiert werden.", "{keys} 可在任意位置截图。按 Esc 或点击右键取消。\n\n其余设置都在时钟旁的 Redeye 图标中：截图保存在哪里，以及是否复制。"),
+ ("Could not save to ", "No se pudo guardar en ", "Impossible d’enregistrer dans ", "Sichern nicht möglich in ", "无法保存到 "),
 ]
 
 def c(s): return json.dumps(s, ensure_ascii=False)

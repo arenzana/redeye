@@ -1041,15 +1041,29 @@ static void ov_push(uint32_t kind, uint32_t key, double x, double y) {
 }
 
 // A dark rounded label. `anchor` 1: x is the left edge; 2: x is the center. Kept on screen.
+// The text in the current language (platform/common/strings.c); English is the key.
+#define T(english) redeye_tr(english)
+// Chinese is drawn with the Simplified Chinese shapes of whatever CJK font the system has.
+static void lay_language(PangoLayout *lay) {
+    if (!strcmp(redeye_lang(), "zh")) pango_context_set_language(pango_layout_get_context(lay), pango_language_from_string("zh-cn"));
+}
 static void chip(cairo_t *cr, const char *text, double x, double y, const char *font, double size, double pad_x, double pad_y,
                  double radius, double r, double g, double b, int anchor) {
     PangoLayout *lay = pango_cairo_create_layout(cr);
+    lay_language(lay);
     PangoFontDescription *fd = pango_font_description_from_string(font);
     pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
     pango_layout_set_font_description(lay, fd);
     pango_layout_set_text(lay, text, -1);
     int tw, th;
     pango_layout_get_pixel_size(lay, &tw, &th);
+    // A long line (the hints in German or French on a small display) is set smaller to fit.
+    while (tw + pad_x * 2 > ov.lw - 8 && size > 8) {
+        size -= 0.5;
+        pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
+        pango_layout_set_font_description(lay, fd);
+        pango_layout_get_pixel_size(lay, &tw, &th);
+    }
     double bw = tw + pad_x * 2, bh = th + pad_y * 2;
     if (anchor == 2) x -= bw / 2;
     if (x + bw > ov.lw - 4) x = ov.lw - 4 - bw;
@@ -1126,7 +1140,7 @@ static void caller_chain(char *out, size_t cap) {
         }
         pid = (pid_t)ppid;
     }
-    if (!out[0]) snprintf(out, cap, "unknown");
+    if (!out[0]) snprintf(out, cap, "%s", T("unknown"));
 }
 static void caller_folder(char *out, size_t cap) {
     char buf[4096];
@@ -1157,6 +1171,7 @@ static void rq_color(cairo_t *cr, uint32_t c) {
 static double rq_text(cairo_t *cr, int draw, const char *str, double x, double y, double w, const char *family, double size,
                       PangoWeight weight, uint32_t color, int max_lines, int middle) {
     PangoLayout *lay = pango_cairo_create_layout(cr);
+    lay_language(lay);
     PangoFontDescription *fd = pango_font_description_new();
     pango_font_description_set_family(fd, family);
     pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
@@ -1187,30 +1202,50 @@ static double rq_card(cairo_t *cr, double ox, double oy, int draw) {
     const char *sans = "Inter, sans-serif", *mono = "JetBrains Mono, JetBrainsMono Nerd Font, monospace";
     double inner = RQ_W - 2 * RQ_PAD, x = ox + RQ_PAD, y = oy + RQ_PAD;
     char buf[700];
-    y += rq_text(cr, draw, "SCREENSHOT REQUEST", x, y, inner, sans, 10, PANGO_WEIGHT_SEMIBOLD, red, 1, 1) + 6;
-    snprintf(buf, sizeof buf, "%s wants to see", rq_agent[0] ? rq_agent : "A program");
-    y += rq_text(cr, draw, buf, x, y, inner, sans, 13, PANGO_WEIGHT_NORMAL, soft, 1, 1) + 3;
-    y += rq_text(cr, draw, rq_want[0] ? rq_want : "part of your screen (it did not say what)", x, y, inner, sans, 15,
+    y += rq_text(cr, draw, T("SCREENSHOT REQUEST"), x, y, inner, sans, 10, PANGO_WEIGHT_SEMIBOLD, red, 1, 1) + 6;
+    // The sentence is shared with the Mac, whose placeholder for the name is %@.
+    const char *wants = T("%@ wants to see"), *slot = strstr(wants, "%@");
+    const char *who = rq_agent[0] ? rq_agent : T("A program");
+    if (slot) snprintf(buf, sizeof buf, "%.*s%s%s", (int)(slot - wants), wants, who, slot + 2);
+    else snprintf(buf, sizeof buf, "%s", wants);
+    y += rq_text(cr, draw, buf, x, y, inner, sans, 13, PANGO_WEIGHT_NORMAL, soft, 2, 0) + 3;
+    y += rq_text(cr, draw, rq_want[0] ? rq_want : T("part of your screen (it did not say what)"), x, y, inner, sans, 15,
                  PANGO_WEIGHT_SEMIBOLD, white, 3, 0) + 12;
-    y += rq_text(cr, draw, "Why", x, y, inner, sans, 11, PANGO_WEIGHT_MEDIUM, dim, 1, 1) + 3;
-    y += rq_text(cr, draw, rq_reason[0] ? rq_reason : "No reason given", x, y, inner, sans, 13, PANGO_WEIGHT_NORMAL,
+    y += rq_text(cr, draw, T("Why"), x, y, inner, sans, 11, PANGO_WEIGHT_MEDIUM, dim, 1, 1) + 3;
+    y += rq_text(cr, draw, rq_reason[0] ? rq_reason : T("No reason given"), x, y, inner, sans, 13, PANGO_WEIGHT_NORMAL,
                  rq_reason[0] ? white : soft, 4, 0) + 12;
     if (draw) { rq_color(cr, line); cairo_rectangle(cr, x, y, inner, 1); cairo_fill(cr); }
     y += 11;
     char chain[600], folder[4100];
     caller_chain(chain, sizeof chain);
     caller_folder(folder, sizeof folder);
-    const char *rows[3][2] = { { "Started by", chain }, { "Folder", folder }, { "Session", rq_session[0] ? rq_session : "not given" } };
+    const char *rows[3][2] = { { T("Started by"), chain }, { T("Folder"), folder }, { T("Session"), rq_session[0] ? rq_session : T("not given") } };
+    // The label column is as wide as the longest label in this language.
+    double col = 0;
     for (int i = 0; i < 3; i++) {
-        rq_text(cr, draw, rows[i][0], x, y, 74, sans, 11, PANGO_WEIGHT_NORMAL, dim, 1, 1);
-        y += rq_text(cr, draw, rows[i][1], x + 78, y, inner - 78, mono, 11, PANGO_WEIGHT_NORMAL, soft, 1, 1) + 5;
+        PangoLayout *lay = pango_cairo_create_layout(cr);
+        lay_language(lay);
+        PangoFontDescription *fd = pango_font_description_from_string(sans);
+        pango_font_description_set_absolute_size(fd, 11 * PANGO_SCALE);
+        pango_layout_set_font_description(lay, fd);
+        pango_layout_set_text(lay, rows[i][0], -1);
+        int lw, lh;
+        pango_layout_get_pixel_size(lay, &lw, &lh);
+        if (lw > col) col = lw;
+        pango_font_description_free(fd);
+        g_object_unref(lay);
+    }
+    col = col < 62 ? 74 : (col > inner / 2 ? inner / 2 : col + 12);
+    for (int i = 0; i < 3; i++) {
+        rq_text(cr, draw, rows[i][0], x, y, col, sans, 11, PANGO_WEIGHT_NORMAL, dim, 1, 1);
+        y += rq_text(cr, draw, rows[i][1], x + col + 4, y, inner - col - 4, mono, 11, PANGO_WEIGHT_NORMAL, soft, 1, 1) + 5;
     }
     y += 3;
-    y += rq_text(cr, draw, "Agent, request and session are what it says. Started by and folder are what Redeye sees.", x, y, inner,
-                 sans, 10, PANGO_WEIGHT_NORMAL, dim, 2, 0) + 12;
+    y += rq_text(cr, draw, T("Agent, request and session are what it says. Started by and folder are what Redeye sees."), x, y, inner,
+                 sans, 10, PANGO_WEIGHT_NORMAL, dim, 3, 0) + 12;
     if (draw) { rq_color(cr, line); cairo_rectangle(cr, x, y, inner, 1); cairo_fill(cr); }
     y += 10;
-    y += rq_text(cr, draw, rq_footer ? rq_footer : "Drag or click to share only that.  Esc to refuse.", x, y, inner, sans, 12, PANGO_WEIGHT_MEDIUM, white, 1, 1) + RQ_PAD;
+    y += rq_text(cr, draw, rq_footer ? rq_footer : T("Drag or click to share only that.  Esc to refuse."), x, y, inner, sans, 12, PANGO_WEIGHT_MEDIUM, white, 2, 0) + RQ_PAD;
     return y - oy;
 }
 static void rq_box(cairo_t *cr, double x, double y, double h) {
@@ -1347,7 +1382,7 @@ static void ov_paint(cairo_t *cr) {
     }
 
     // Key hints.
-    chip(cr, "Drag an area     Click a window     Space  whole screen     Esc or right click  cancel",
+    chip(cr, T("Drag an area     Click a window     Space  whole screen     Esc or right click  cancel"),
          ov.lw / 2.0, ov.lh - 28 - 38, "sans", 13, 18, 10, 8, 0.835, 0.843, 0.863, 2);
 }
 

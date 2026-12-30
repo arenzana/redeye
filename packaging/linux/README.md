@@ -86,3 +86,18 @@ bindsym $mod+Shift+2 exec /usr/bin/redeye area
 
 `REDEYE_DEBUG=1` prints the input and surface events the overlay receives, which helps when a key
 or a click seems to be ignored.
+
+## Language
+
+Redeye speaks English, Spanish (Spain), French, German and Chinese (Simplified). It follows
+`language` in `config.toml` when set, else `LC_ALL`, `LC_MESSAGES` or `LANG`, else English.
+`REDEYE_LANG=es|fr|de|zh|en` overrides both, which is handy for a quick look.
+
+Everything Redeye draws is translated: the tray menu and tooltip, Settings, the welcome guide,
+the corner preview, the agent request card and its confirm step, the picker hints and the
+notifications. Windows size themselves from the text, so longer languages are not clipped.
+
+Chinese needs a CJK font that fontconfig can find (for example `noto-fonts-cjk` on Arch);
+pango falls back to it by itself. Without one the text shows as empty boxes.
+
+The text lives in one table, `scripts/strings.py`, which writes `platform/common/strings.c`.

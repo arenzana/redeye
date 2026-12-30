@@ -1,6 +1,6 @@
 # Redeye for agents
 
-Status, 30 Dec 2026. Built on macOS: `redeye agent pick`, `windows`, `capture --window / --app`, JSON answers, the request card, the Share with Agent step, the never list, the log, and the setting that turns asking off. Not built: the MCP server, per-agent allow lists, text instead of pixels, routing through the running app. Windows and Linux: in progress.
+Status, 30 Dec 2026. Built on macOS, Windows and Linux: `redeye agent pick`, `windows`, `capture --window / --app`, JSON answers, the request card, the Share with Agent step, the never list, the log, and the setting that turns asking off. Not built: the MCP server, per-agent allow lists, text instead of pixels, routing through the running app.
 
 ## Why
 
@@ -88,8 +88,7 @@ anything that captures.
 ## Built: the request card
 
 `redeye agent pick` (and `redeye area` with the same flags) freezes the screen and shows a
-card next to the pointer while the person picks (macOS; Windows and Linux log the request but do
-not draw the card yet):
+card next to the pointer while the person picks:
 
 <img src="assets/agent-request.png" alt="The request card" width="350">
 

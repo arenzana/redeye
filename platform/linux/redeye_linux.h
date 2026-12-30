@@ -52,6 +52,10 @@ int rl_request_active(void);
 int rl_request_seen(void);
 double rl_request_card(struct _cairo *cr, double x, double y, int draw, const char *footer);
 
+// The text in the current language, and its two-letter code (platform/common/strings.c).
+const char *redeye_tr(const char *english);
+const char *redeye_lang(void);
+
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 
 #endif

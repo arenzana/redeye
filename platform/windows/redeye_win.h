@@ -18,6 +18,11 @@
 
 void rd_init(void);
 wchar_t *rd_wide(const uint8_t *p, size_t len);
+// The text for `english` (a string literal) in the current language, as UTF-16. Never NULL;
+// the pointer stays valid for the life of the program.
+const wchar_t *rd_tr(const char *english);
+#define T(s) rd_tr(s)
+const char *redeye_tr(const char *english);
 void rd_pump(DWORD ms);
 void rd_bring_front(HWND w);
 int rd_monitor_rect(uint32_t index, RECT *out);

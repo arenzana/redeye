@@ -118,7 +118,7 @@ int rd_request_active(void) { return g_rq.active; }
 static void rq_chain(wchar_t *out, size_t cap) {
     out[0] = 0;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) { lstrcpynW(out, L"unknown", (int)cap); return; }
+    if (snap == INVALID_HANDLE_VALUE) { lstrcpynW(out, T("unknown"), (int)cap); return; }
     DWORD pid = GetCurrentProcessId();
     wchar_t last[MAX_PATH] = L"";
     int count = 0;
@@ -147,7 +147,7 @@ static void rq_chain(wchar_t *out, size_t cap) {
         pid = parent;
     }
     CloseHandle(snap);
-    if (!count) lstrcpynW(out, L"unknown", (int)cap);
+    if (!count) lstrcpynW(out, T("unknown"), (int)cap);
 }
 
 // The folder the request runs in, with ~ for the user's profile folder.
@@ -222,6 +222,14 @@ static int card_text(HDC dc, HFONT f, COLORREF c, const wchar_t *t, int x, int y
     return h;
 }
 
+static int card_width_of(HDC dc, HFONT f, const wchar_t *t) {
+    HGDIOBJ old = SelectObject(dc, f);
+    SIZE sz = {0};
+    GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+    SelectObject(dc, old);
+    return sz.cx;
+}
+
 static int card_width(double s) { return (int)(340 * s + 0.5); }
 
 // Lays the card out at (ox, oy); draws it when `draw` is set. Returns its height.
@@ -231,16 +239,20 @@ static int card_layout(HDC dc, int ox, int oy, double s, int draw) {
     const COLORREF white = RGB(255, 255, 255), soft = RGB(0xB8, 0xBD, 0xC7), dim = RGB(0x80, 0x85, 0x91);
     int pad = P(16), w = card_width(s), inner = w - 2 * pad, x = ox + pad, y = oy + pad;
 
-    y += card_text(dc, g_cf.eyebrow, C_RED, L"SCREENSHOT REQUEST", x, y, inner, P(16), 0, draw) + P(6);
+    y += card_text(dc, g_cf.eyebrow, C_RED, T("SCREENSHOT REQUEST"), x, y, inner, P(16), 0, draw) + P(6);
     wchar_t line[200];
-    _snwprintf(line, 200, L"%ls wants to see", g_rq.agent[0] ? g_rq.agent : L"A program");
+    // "%@ wants to see" is the key the Mac uses; the name goes where the %@ is.
+    const wchar_t *wants = T("%@ wants to see"), *who = g_rq.agent[0] ? g_rq.agent : T("A program");
+    const wchar_t *mark = wcsstr(wants, L"%@");
+    if (mark) _snwprintf(line, 200, L"%.*ls%ls%ls", (int)(mark - wants), wants, who, mark + 2);
+    else _snwprintf(line, 200, L"%ls %ls", who, wants);
     line[199] = 0;
     y += card_text(dc, g_cf.who, soft, line, x, y, inner, P(20), 0, draw) + P(3);
-    y += card_text(dc, g_cf.want, white, g_rq.want[0] ? g_rq.want : L"part of your screen (it did not say what)",
+    y += card_text(dc, g_cf.want, white, g_rq.want[0] ? g_rq.want : T("part of your screen (it did not say what)"),
                    x, y, inner, P(64), 1, draw) + P(12);
 
-    y += card_text(dc, g_cf.label, dim, L"Why", x, y, inner, P(16), 0, draw) + P(3);
-    y += card_text(dc, g_cf.body, g_rq.reason[0] ? white : soft, g_rq.reason[0] ? g_rq.reason : L"No reason given",
+    y += card_text(dc, g_cf.label, dim, T("Why"), x, y, inner, P(16), 0, draw) + P(3);
+    y += card_text(dc, g_cf.body, g_rq.reason[0] ? white : soft, g_rq.reason[0] ? g_rq.reason : T("No reason given"),
                    x, y, inner, P(72), 1, draw) + P(12);
 
     if (draw) fill(dc, x, y, inner, 1, RGB(0x2A, 0x2D, 0x33));
@@ -250,20 +262,28 @@ static int card_layout(HDC dc, int ox, int oy, double s, int draw) {
     rq_chain(chain, 512);
     rq_folder(dir, MAX_PATH * 2);
     const wchar_t *rows[3][2] = {
-        { L"Started by", chain }, { L"Folder", dir }, { L"Session", g_rq.session[0] ? g_rq.session : L"not given" },
+        { T("Started by"), chain }, { T("Folder"), dir }, { T("Session"), g_rq.session[0] ? g_rq.session : T("not given") },
     };
+    // The label column is as wide as the longest label in this language.
+    int col = P(66);
     for (int i = 0; i < 3; i++) {
-        card_text(dc, g_cf.label, dim, rows[i][0], x, y, P(74), P(16), 0, draw);
-        y += card_text(dc, g_cf.mono, soft, rows[i][1], x + P(78), y, inner - P(78), P(16), 0, draw) + P(5);
+        int lw = card_width_of(dc, g_cf.label, rows[i][0]);
+        if (lw > col) col = lw;
+    }
+    if (col > inner / 2) col = inner / 2;
+    col += P(12);
+    for (int i = 0; i < 3; i++) {
+        card_text(dc, g_cf.label, dim, rows[i][0], x, y, col - P(4), P(16), 0, draw);
+        y += card_text(dc, g_cf.mono, soft, rows[i][1], x + col, y, inner - col, P(16), 0, draw) + P(5);
     }
     y += P(3);
-    y += card_text(dc, g_cf.note, dim, L"Agent, request and session are what it says. Started by and folder are what Redeye sees.",
-                   x, y, inner, P(32), 1, draw) + P(12);
+    y += card_text(dc, g_cf.note, dim, T("Agent, request and session are what it says. Started by and folder are what Redeye sees."),
+                   x, y, inner, P(56), 1, draw) + P(12);
 
     if (draw) fill(dc, x, y, inner, 1, RGB(0x2A, 0x2D, 0x33));
     y += P(10);
-    y += card_text(dc, g_cf.foot, white, g_rq.footer ? g_rq.footer : L"Drag or click to share only that.  Esc to refuse.",
-                   x, y, inner, P(18), 0, draw) + pad;
+    y += card_text(dc, g_cf.foot, white, g_rq.footer ? g_rq.footer : T("Drag or click to share only that.  Esc to refuse."),
+                   x, y, inner, P(54), 1, draw) + pad;
     #undef P
     return y - oy;
 }
@@ -595,15 +615,27 @@ static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
         }
     }
 
+    // As wide as its buttons need in this language, never under 272.
+    {
+        const wchar_t *labels[3] = { NULL, NULL, NULL };
+        int nl = 0;
+        if (confirm) { labels[nl++] = T("Share with Agent"); labels[nl++] = T("Cancel"); }
+        else { labels[nl++] = saved ? T("Show in Folder") : T("Save"); labels[nl++] = T("Mark Up"); labels[nl++] = T("Close"); }
+        HDC dc = GetDC(NULL);
+        int need = tpx(24) + (nl - 1) * tpx(8) + tpx(12);       // margins, gaps, and air before the right-hand button
+        for (int i = 0; i < nl; i++) need += card_width_of(dc, g_cf.btn, labels[i]) + tpx(24);
+        ReleaseDC(NULL, dc);
+        if (need > g_th.w) g_th.w = need;
+    }
     int left = tpx(12), right = g_th.w - tpx(12);
     if (confirm) {
-        thumb_add(TB_SHARE, L"Share with Agent", 1, &left, &right, 0);
-        thumb_add(TB_CANCEL, L"Cancel", 0, &left, &right, 1);
+        thumb_add(TB_SHARE, T("Share with Agent"), 1, &left, &right, 0);
+        thumb_add(TB_CANCEL, T("Cancel"), 0, &left, &right, 1);
     } else {
-        if (saved) thumb_add(TB_REVEAL, L"Show in Folder", 1, &left, &right, 0);
-        else thumb_add(TB_SAVE, L"Save", 1, &left, &right, 0);
-        thumb_add(TB_MARKUP, L"Mark Up", 0, &left, &right, 0);
-        thumb_add(TB_CLOSE, L"Close", 0, &left, &right, 1);
+        if (saved) thumb_add(TB_REVEAL, T("Show in Folder"), 1, &left, &right, 0);
+        else thumb_add(TB_SAVE, T("Save"), 1, &left, &right, 0);
+        thumb_add(TB_MARKUP, T("Mark Up"), 0, &left, &right, 0);
+        thumb_add(TB_CLOSE, T("Close"), 0, &left, &right, 1);
     }
 
     static int registered;
@@ -631,7 +663,7 @@ static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
     // No picker came first (a window was asked for by name): the request card goes above, so
     // who is asking and why is on screen with the two choices.
     if (confirm && g_rq.active && !g_rq.seen) {
-        g_rq.footer = L"Nothing is shared until you choose below.";
+        g_rq.footer = T("Nothing is shared until you choose below.");
         HDC dc = GetDC(NULL);
         int ch = card_layout(dc, 0, 0, g_th.s, 0);
         ReleaseDC(NULL, dc);

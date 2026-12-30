@@ -46,9 +46,9 @@ static char g_hk_pending[96];      // what it recorded, in stored form ("ctrl+sh
 static void shortcut_display(wchar_t *out, size_t cap) {
     out[0] = 0;
     if (g_hk_mods & MOD_WIN) wcsncat(out, L"Win+", cap - wcslen(out) - 1);
-    if (g_hk_mods & MOD_CONTROL) wcsncat(out, L"Ctrl+", cap - wcslen(out) - 1);
+    if (g_hk_mods & MOD_CONTROL) wcsncat(out, T("Ctrl+"), cap - wcslen(out) - 1);     // "Strg+" on a German keyboard
     if (g_hk_mods & MOD_ALT) wcsncat(out, L"Alt+", cap - wcslen(out) - 1);
-    if (g_hk_mods & MOD_SHIFT) wcsncat(out, L"Shift+", cap - wcslen(out) - 1);
+    if (g_hk_mods & MOD_SHIFT) wcsncat(out, T("Shift+"), cap - wcslen(out) - 1);
     wcsncat(out, g_hk_label, cap - wcslen(out) - 1);
 }
 
@@ -149,7 +149,7 @@ static HICON g_app_icon, g_mark_icon;
 
 static struct {
     uint32_t index;
-    wchar_t title[256], body[1024], primary[64], secondary[64], check[96];
+    wchar_t title[256], body[1536], primary[96], secondary[96], check[128];
     int check_on;
 } g_card;
 
@@ -260,15 +260,45 @@ static void place(HWND parent, int id, int x, int y, int w, int h) {
     SetWindowPos(GetDlgItem(parent, id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+// Sets a panel's client size (in pixels), keeping its top-left corner.
+static void panel_resize(HWND w, int cw, int ch) {
+    RECT c; GetClientRect(w, &c);
+    if (c.right == cw && c.bottom == ch) return;
+    RECT r = { 0, 0, cw, ch };
+    AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(w, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(w, GWL_EXSTYLE));
+    SetWindowPos(w, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static int text_height(HWND w, HFONT f, const wchar_t *t, int width) {
+    HDC dc = GetDC(w);
+    HGDIOBJ old = SelectObject(dc, f);
+    RECT r = { 0, 0, width, 0 };
+    DrawTextW(dc, t, -1, &r, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+    SelectObject(dc, old);
+    ReleaseDC(w, dc);
+    return r.bottom;
+}
+
+// The card's window is as tall as its words need in this language, and the check box moves to
+// its own line above the buttons when the three do not fit side by side.
 static void layout_onboard(HWND w) {
     RECT c; GetClientRect(w, &c);
-    int m = px(44), bh = px(36), by = c.bottom - px(32) - bh;
+    int m = px(44), bh = px(36), wide = c.right - 2 * m;
     int pw = text_width(w, g_f_ui, g_card.primary) + px(36);
+    int sw = g_card.secondary[0] ? text_width(w, g_f_ui, g_card.secondary) + px(36) : 0;
+    int cw = g_card.check[0] ? text_width(w, g_f_body, g_card.check) + px(34) : 0;
+    int own_line = cw && cw + px(16) + sw + (sw ? px(10) : 0) + pw > wide;
+    int text_bottom = px(126) + px(22) + text_height(w, g_f_title, g_card.title, wide) + px(14)
+                      + text_height(w, g_f_body, g_card.body, wide);
+    int need = text_bottom + px(28) + (own_line ? px(22) + px(14) : 0) + bh + px(32);
+    if (need < px(460)) need = px(460);
+    panel_resize(w, c.right, need);
+    GetClientRect(w, &c);
+    int by = c.bottom - px(32) - bh;
     place(w, ID_PRIMARY, c.right - m - pw, by, pw, bh);
-    int sw = text_width(w, g_f_ui, g_card.secondary) + px(36);
     place(w, ID_SECONDARY, c.right - m - pw - px(10) - sw, by, sw, bh);
-    int cw = text_width(w, g_f_body, g_card.check) + px(34);
-    place(w, ID_CHECK, m, by + (bh - px(22)) / 2, cw, px(22));
+    if (own_line) place(w, ID_CHECK, m, by - px(14) - px(22), cw, px(22));
+    else place(w, ID_CHECK, m, by + (bh - px(22)) / 2, cw, px(22));
 }
 
 // The settings window, top to bottom (unscaled): three sections with a hairline between them.
@@ -279,20 +309,44 @@ enum {
     SET_HEAD3 = 366, SET_LOGIN = 390, SET_ICON = 420, SET_LINE3 = 458, SET_GUIDE = 476,
 };
 
+// The shortcut button holds the shortcut or the prompt to press a new one, whichever is wider.
+static int shortcut_button_width(HWND w) {
+    wchar_t keys[64];
+    shortcut_display(keys, 64);
+    int a = text_width(w, g_f_ui, keys) + px(28), b = text_width(w, g_f_ui, T("Press the new shortcut\u2026")) + px(28);
+    int bw = a > b ? a : b;
+    return bw < px(170) ? px(170) : bw;
+}
+
 static void layout_settings(HWND w) {
     RECT c; GetClientRect(w, &c);
-    int m = px(SET_M), wide = c.right - 2 * m;
-    place(w, ID_SHORTCUT, c.right - m - px(170), px(SET_SHORTCUT), px(170), px(32));
+    int m = px(SET_M);
+    // As wide as the longest line needs in this language, never under SET_W.
+    int need = px(SET_W);
+    const int checks[] = { ID_LOUPE, ID_AGENTS, ID_COPY, ID_SAVE, ID_LOGIN, ID_ICON };
+    for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
+        wchar_t t[160];
+        GetDlgItemTextW(w, checks[i], t, 160);
+        int tw = text_width(w, g_f_body, t) + px(30) + 2 * m;
+        if (tw > need) need = tw;
+    }
+    int sbw = shortcut_button_width(w);
+    int row = text_width(w, g_f_body, T("Capture shortcut")) + px(20) + sbw + 2 * m;
+    if (row > need) need = row;
+    panel_resize(w, need, c.bottom);
+    GetClientRect(w, &c);
+    int wide = c.right - 2 * m;
+    place(w, ID_SHORTCUT, c.right - m - sbw, px(SET_SHORTCUT), sbw, px(32));
     place(w, ID_LOUPE, m, px(SET_LOUPE), wide, px(24));
     place(w, ID_AGENTS, m, px(SET_AGENTS), wide, px(24));
     place(w, ID_COPY, m, px(SET_COPY), wide, px(24));
     place(w, ID_SAVE, m, px(SET_SAVE), wide, px(24));
-    int ow = text_width(w, g_f_ui, L"Open") + px(32), cw = text_width(w, g_f_ui, L"Choose\x2026") + px(32);
+    int ow = text_width(w, g_f_ui, T("Open")) + px(32), cw = text_width(w, g_f_ui, T("Choose\u2026")) + px(32);
     place(w, ID_OPENDIR, c.right - m - ow, px(SET_FOLDER), ow, px(32));
     place(w, ID_CHOOSE, c.right - m - ow - px(8) - cw, px(SET_FOLDER), cw, px(32));
     place(w, ID_LOGIN, m, px(SET_LOGIN), wide, px(24));
     place(w, ID_ICON, m, px(SET_ICON), wide, px(24));
-    int gw = text_width(w, g_f_ui, L"Show Welcome Guide") + px(32);
+    int gw = text_width(w, g_f_ui, T("Show Welcome Guide")) + px(32);
     place(w, ID_GUIDE, m, px(SET_GUIDE), gw, px(32));
 }
 
@@ -305,7 +359,7 @@ static void paint_onboard(HWND w, HDC dc) {
     for (int i = 0; i < 3; i++) fill(dc, m + i * px(38), sy, px(32), px(3), (uint32_t)i == g_card.index ? C_RED : C_LINE);
     SetBkMode(dc, TRANSPARENT);
     wchar_t count[32];
-    wsprintfW(count, L"%u of 3", g_card.index + 1);
+    wsprintfW(count, T("%u of 3"), g_card.index + 1);
     HGDIOBJ old = SelectObject(dc, g_f_small);
     SetTextColor(dc, C_MUTED);
     TextOutW(dc, m + px(120), sy - px(7), count, (int)wcslen(count));
@@ -313,7 +367,7 @@ static void paint_onboard(HWND w, HDC dc) {
     SelectObject(dc, g_f_title);
     SetTextColor(dc, RGB(255, 255, 255));
     int th = DrawTextW(dc, g_card.title, -1, &t, DT_WORDBREAK | DT_NOPREFIX);
-    RECT b = { m, t.top + th + px(14), c.right - m, c.bottom - px(80) };
+    RECT b = { m, t.top + th + px(14), c.right - m, c.bottom };
     SelectObject(dc, g_f_body);
     SetTextColor(dc, C_TEXT);
     DrawTextW(dc, g_card.body, -1, &b, DT_WORDBREAK | DT_NOPREFIX);
@@ -327,20 +381,22 @@ static void paint_settings(HWND w, HDC dc) {
     SetBkMode(dc, TRANSPARENT);
     HGDIOBJ old = SelectObject(dc, g_f_head);
     SetTextColor(dc, RGB(255, 255, 255));
-    TextOutW(dc, m, px(26), L"Settings", 8);
+    const wchar_t *title = T("Settings"), *h1 = T("Capture"), *h2 = T("After capture"), *h3 = T("System");
+    TextOutW(dc, m, px(26), title, (int)wcslen(title));
     SelectObject(dc, g_f_small);
     SetTextColor(dc, C_MUTED);
-    TextOutW(dc, m, px(SET_HEAD1), L"Capture", 7);
-    TextOutW(dc, m, px(SET_HEAD2), L"After capture", 13);
-    TextOutW(dc, m, px(SET_HEAD3), L"System", 6);
+    TextOutW(dc, m, px(SET_HEAD1), h1, (int)wcslen(h1));
+    TextOutW(dc, m, px(SET_HEAD2), h2, (int)wcslen(h2));
+    TextOutW(dc, m, px(SET_HEAD3), h3, (int)wcslen(h3));
     const int lines[3] = { SET_LINE1, SET_LINE2, SET_LINE3 };
     for (int i = 0; i < 3; i++) fill(dc, m, px(lines[i]), c.right - 2 * m, 1, RGB(0x2A, 0x2D, 0x33));
-    RECT n = { m, px(SET_SHORTCUT), c.right - m - px(180), px(SET_SHORTCUT) + px(32) };
+    RECT n = { m, px(SET_SHORTCUT), c.right - m - shortcut_button_width(w) - px(10), px(SET_SHORTCUT) + px(32) };
     SelectObject(dc, g_f_body);
     SetTextColor(dc, RGB(255, 255, 255));
-    DrawTextW(dc, L"Capture shortcut", -1, &n, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    DrawTextW(dc, T("Capture shortcut"), -1, &n, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     // The folder sits under "Also save a file every time", aligned with its label.
-    RECT f = { m + px(20), px(SET_FOLDER), c.right - m - px(190), px(SET_FOLDER) + px(32) };
+    int folder_buttons = text_width(w, g_f_ui, T("Open")) + text_width(w, g_f_ui, T("Choose\u2026")) + px(64) + px(8);
+    RECT f = { m + px(20), px(SET_FOLDER), c.right - m - folder_buttons - px(12), px(SET_FOLDER) + px(32) };
     SelectObject(dc, g_f_small);
     SetTextColor(dc, C_MUTED);
     wchar_t path[MAX_PATH * 2];
@@ -392,7 +448,7 @@ static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_GUIDE: redeye_post_action(ACT_GUIDE, 0); break;
         case ID_SHORTCUT:
             g_recording = !g_recording;
-            SetDlgItemTextW(w, ID_SHORTCUT, g_recording ? L"Press the new shortcut\x2026" : L"");
+            SetDlgItemTextW(w, ID_SHORTCUT, g_recording ? T("Press the new shortcut\u2026") : L"");
             if (!g_recording) settings_refresh();
             break;
         }
@@ -460,6 +516,7 @@ static void settings_refresh(void) {
         wchar_t t[64];
         shortcut_display(t, 64);
         SetDlgItemTextW(g_settings, ID_SHORTCUT, t);
+        layout_settings(g_settings);       // a longer shortcut widens its button
     }
     InvalidateRect(g_settings, NULL, TRUE);
 }
@@ -481,20 +538,20 @@ static void settings_snapshot(void) {
 // Shows the settings window. 0 when it is showing.
 int32_t redeye_settings_open(void) {
     if (!g_settings) {
-        g_settings = panel_create(PANEL_SETTINGS, L"Redeye Settings", SET_W, SET_H);
+        g_settings = panel_create(PANEL_SETTINGS, T("Redeye Settings"), SET_W, SET_H);
         if (!g_settings) return 1;
         add_button(g_settings, ID_SHORTCUT, L"");
-        HWND loupe = add_check(g_settings, ID_LOUPE, L"Show the magnifier while picking");
-        HWND agents = add_check(g_settings, ID_AGENTS, L"Let agents capture without asking");
-        add_check(g_settings, ID_COPY, L"Copy to clipboard");
-        add_check(g_settings, ID_SAVE, L"Also save a file every time");
-        add_button(g_settings, ID_CHOOSE, L"Choose\x2026");
-        add_button(g_settings, ID_OPENDIR, L"Open");
-        add_check(g_settings, ID_LOGIN, L"Start Redeye when I sign in");
-        add_check(g_settings, ID_ICON, L"Show the Redeye icon by the clock");
-        add_button(g_settings, ID_GUIDE, L"Show Welcome Guide");
-        add_tip(g_settings, loupe, L"Off: only the crosshair pointer");
-        add_tip(g_settings, agents, L"Agent requests take the whole screen at once: no card, no picking. Still logged.");
+        HWND loupe = add_check(g_settings, ID_LOUPE, T("Show the magnifier while picking"));
+        HWND agents = add_check(g_settings, ID_AGENTS, T("Let agents capture without asking"));
+        add_check(g_settings, ID_COPY, T("Copy to clipboard"));
+        add_check(g_settings, ID_SAVE, T("Also save a file every time"));
+        add_button(g_settings, ID_CHOOSE, T("Choose\u2026"));
+        add_button(g_settings, ID_OPENDIR, T("Open"));
+        add_check(g_settings, ID_LOGIN, T("Start Redeye when I sign in"));
+        add_check(g_settings, ID_ICON, T("Show the Redeye icon by the clock"));
+        add_button(g_settings, ID_GUIDE, T("Show Welcome Guide"));
+        add_tip(g_settings, loupe, T("Off: only the crosshair pointer"));
+        add_tip(g_settings, agents, T("Agent requests take the whole screen at once: no card, no picking. Still logged."));
         layout_settings(g_settings);
         settings_refresh();
     }
@@ -518,40 +575,54 @@ void redeye_settings_close(void) {
 // The walkthrough
 // ---------------------------------------------------------------------------------------------
 
-// The core's cards are written for the Mac. Until it carries words per system, the few
-// Mac-specific phrases are swapped here.
-static void localize(wchar_t *t, size_t cap) {
-    wchar_t keys[64];
-    shortcut_display(keys, 64);
-    const wchar_t *swap[][2] = {
-        { L"\x2318\x21E7" L"2", keys },
-        { L"\x2318\x21E7" L"2", keys },
-        { L"Redeye lives in the menu bar", L"Redeye lives in the notification area, by the clock," },
-        { L"The menu bar item has the rest", L"The Redeye icon by the clock has the rest" },
-        { L"leaves this Mac", L"leaves this PC" },
-        { L"Start Redeye at login", L"Start Redeye when I sign in" },
-    };
-    for (size_t i = 0; i < sizeof(swap) / sizeof(swap[0]); i++) {
-        wchar_t *at = wcsstr(t, swap[i][0]);
-        if (!at) continue;
-        size_t from = wcslen(swap[i][0]), to = wcslen(swap[i][1]), rest = wcslen(at + from);
-        if ((size_t)(at - t) + to + rest + 1 > cap) continue;
-        memmove(at + to, at + from, (rest + 1) * sizeof(wchar_t));
-        memcpy(at, swap[i][1], to * sizeof(wchar_t));
+// Replaces every `from` in `t` (which holds `cap` characters) with `to`.
+static void wreplace(wchar_t *t, size_t cap, const wchar_t *from, const wchar_t *to) {
+    size_t nf = wcslen(from), nt = wcslen(to);
+    wchar_t *at = t;
+    while ((at = wcsstr(at, from)) != NULL) {
+        size_t rest = wcslen(at + nf);
+        if ((size_t)(at - t) + nt + rest + 1 > cap) return;
+        memmove(at + nt, at + nf, (rest + 1) * sizeof(wchar_t));
+        memcpy(at, to, nt * sizeof(wchar_t));
+        at += nt;
     }
 }
 
+// The core's cards are written for the Mac. Where Windows says it differently, the whole
+// sentence has its own row in scripts/strings.py, with {keys} where the shortcut goes, so each
+// language words it properly instead of having translated text patched.
+static const char *windows_wording(const char *mac) {
+    static const char *const map[][2] = {
+        { "Press \u2318\u21E7" "2 anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nNo sign-in and no cloud: Redeye lives in the menu bar and your shots stay on this computer.",
+          "Press {keys} anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nNo sign-in and no cloud: Redeye lives in the notification area, by the clock, and your shots stay on this computer." },
+        { "\u2318\u21E7" "2 captures from anywhere. Esc or a right click cancels.\n\nThe menu bar item has the rest: where shots are saved, and whether they are copied.",
+          "{keys} captures from anywhere. Esc or a right click cancels.\n\nThe Redeye icon by the clock has the rest: where shots are saved, and whether they are copied." },
+        { "Start Redeye at login", "Start Redeye when I sign in" },
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) if (!strcmp(mac, map[i][0])) return map[i][1];
+    return mac;
+}
+
+// Text from the core (English, UTF-8) as what this window shows: Windows wording, in the
+// current language, with the shortcut filled in.
 static void take(wchar_t *dst, size_t cap, const uint8_t *p, size_t len) {
-    wchar_t *w = rd_wide(p, len);
+    char english[2048];
     dst[0] = 0;
-    if (w) { lstrcpynW(dst, w, (int)cap - 32); free(w); }
-    localize(dst, cap);
+    if (len >= sizeof(english)) len = sizeof(english) - 1;
+    memcpy(english, p, len);
+    english[len] = 0;
+    const char *t = redeye_tr(windows_wording(english));
+    MultiByteToWideChar(CP_UTF8, 0, t, -1, dst, (int)cap - 1);
+    dst[cap - 1] = 0;
+    wchar_t keys[64];
+    shortcut_display(keys, 64);
+    wreplace(dst, cap, L"{keys}", keys);
 }
 
 // Opens the walkthrough window (the card is filled by redeye_onboard_show). 0 ok.
 int32_t redeye_onboard_open(void) {
     if (!g_onboard) {
-        g_onboard = panel_create(PANEL_ONBOARD, L"Welcome to Redeye", 560, 460);
+        g_onboard = panel_create(PANEL_ONBOARD, T("Welcome to Redeye"), 560, 460);
         if (!g_onboard) return 1;
         add_button(g_onboard, ID_PRIMARY, L"");
         add_button(g_onboard, ID_SECONDARY, L"");
@@ -572,10 +643,10 @@ void redeye_onboard_show(uint32_t index, const uint8_t *title, size_t title_len,
     if (!g_onboard) return;
     g_card.index = index;
     take(g_card.title, 256, title, title_len);
-    take(g_card.body, 1024, body, body_len);
-    take(g_card.primary, 64, primary, primary_len);
-    take(g_card.secondary, 64, secondary, secondary_len);
-    take(g_card.check, 96, check, check_len);
+    take(g_card.body, 1536, body, body_len);
+    take(g_card.primary, 96, primary, primary_len);
+    take(g_card.secondary, 96, secondary, secondary_len);
+    take(g_card.check, 128, check, check_len);
     g_card.check_on = check_on;
     SetDlgItemTextW(g_onboard, ID_PRIMARY, g_card.primary);
     SetDlgItemTextW(g_onboard, ID_SECONDARY, g_card.secondary);
@@ -682,19 +753,21 @@ static void tray_remove(void) {
 
 static void tray_menu(void) {
     HMENU m = CreatePopupMenu();
-    wchar_t keys[64], area[128];
+    wchar_t keys[64], area[192];
     shortcut_display(keys, 64);
-    wsprintfW(area, g_hk_on ? L"Capture Area or Window\t%s" : L"Capture Area or Window", keys);
+    if (g_hk_on) _snwprintf(area, 192, L"%ls\t%ls", T("Capture Area or Window"), keys);
+    else _snwprintf(area, 192, L"%ls", T("Capture Area or Window"));
+    area[191] = 0;
     AppendMenuW(m, MF_STRING, ACT_AREA, area);
-    AppendMenuW(m, MF_STRING, ACT_SCREEN, L"Capture Whole Screen");
+    AppendMenuW(m, MF_STRING, ACT_SCREEN, T("Capture Whole Screen"));
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, ACT_OPEN, L"Open Folder");
-    AppendMenuW(m, MF_STRING, ACT_SETTINGS, L"Settings\x2026");
+    AppendMenuW(m, MF_STRING, ACT_OPEN, T("Open Folder"));
+    AppendMenuW(m, MF_STRING, ACT_SETTINGS, T("Settings\u2026"));
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     wchar_t about[64];
     wsprintfW(about, L"Redeye %s", g_version);
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, about);
-    AppendMenuW(m, MF_STRING, ACT_QUIT, L"Quit Redeye");
+    AppendMenuW(m, MF_STRING, ACT_QUIT, T("Quit Redeye"));
     POINT p; GetCursorPos(&p);
     SetForegroundWindow(g_msg);            // or the menu will not close when clicking elsewhere
     UINT pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, p.x, p.y, 0, g_msg, NULL);
@@ -947,15 +1020,41 @@ uint32_t redeye_menu_event(void) {
 // Tells the user what just happened ("640 x 400 px, copied") with a notification from the icon.
 void redeye_menu_flash(const uint8_t *text, size_t len) {
     if (!g_tray) return;
-    wchar_t *t = rd_wide(text, len);
-    if (!t) return;
+    // The core speaks English: a whole message is looked up as it is; a capture report
+    // ("640 x 400 px, copied, saved") and the messages that end in a reason or a path get their
+    // fixed parts translated.
+    char english[512];
+    if (len >= sizeof(english)) len = sizeof(english) - 1;
+    memcpy(english, text, len);
+    english[len] = 0;
+    const char *whole = redeye_tr(english);
+    wchar_t t[768];
+    t[0] = 0;
+    MultiByteToWideChar(CP_UTF8, 0, whole, -1, t, 767);
+    t[767] = 0;
+    if (whole == english) {
+        wreplace(t, 768, L", copied", T(", copied"));
+        wreplace(t, 768, L", saved", T(", saved"));
+        const char *const heads[] = { "Capture failed", "Could not save to " };
+        for (size_t i = 0; i < sizeof(heads) / sizeof(heads[0]); i++) {
+            wchar_t head[64];
+            MultiByteToWideChar(CP_UTF8, 0, heads[i], -1, head, 64);
+            size_t n = wcslen(head);
+            if (wcsncmp(t, head, n)) continue;
+            const wchar_t *to = rd_tr(heads[i]);
+            size_t nt = wcslen(to), rest = wcslen(t + n);
+            if (nt + rest + 1 > 768) break;
+            memmove(t + nt, t + n, (rest + 1) * sizeof(wchar_t));
+            memcpy(t, to, nt * sizeof(wchar_t));
+            break;
+        }
+    }
     NOTIFYICONDATAW n = g_nid;
     n.uFlags = NIF_INFO | NIF_SHOWTIP;
     n.dwInfoFlags = NIIF_NONE | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
     lstrcpynW(n.szInfoTitle, L"Redeye", 64);
     lstrcpynW(n.szInfo, t, 256);
     Shell_NotifyIconW(NIM_MODIFY, &n);
-    free(t);
 }
 
 // Lets the menu finish closing before a capture, so it is not in the shot.
@@ -970,8 +1069,8 @@ int64_t redeye_choose_folder(uint8_t *out, size_t cap) {
     DWORD opts = 0;
     IFileOpenDialog_GetOptions(d, &opts);
     IFileOpenDialog_SetOptions(d, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    IFileOpenDialog_SetTitle(d, L"Where should Redeye save screenshots?");
-    IFileOpenDialog_SetOkButtonLabel(d, L"Save Here");
+    IFileOpenDialog_SetTitle(d, T("Where should Redeye save screenshots?"));
+    IFileOpenDialog_SetOkButtonLabel(d, T("Save Here"));
     // Owned by the settings window when it is open, so it opens in front of it; otherwise by a
     // window we bring forward first, because dialogs of a tray program open behind other windows.
     HWND owner = g_settings ? g_settings : g_msg;

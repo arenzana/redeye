@@ -56,6 +56,12 @@ enum {
 #define MONO "JetBrains Mono, JetBrainsMono Nerd Font, monospace"
 
 static char g_version[32] = "";
+// The text in the current language (platform/common/strings.c); English is the key.
+#define T(english) redeye_tr(english)
+// Chinese is drawn with the Simplified Chinese shapes of whatever CJK font the system has.
+static void lay_language(PangoLayout *lay) {
+    if (!strcmp(redeye_lang(), "zh")) pango_context_set_language(pango_layout_get_context(lay), pango_language_from_string("zh-cn"));
+}
 static int g_hidden(void) { return getenv("REDEYE_ONBOARD_HIDDEN") != NULL; }
 
 // ---------------------------------------------------------------------------------------------
@@ -154,7 +160,7 @@ static void bind_line(char *line, size_t n, char *where, size_t wn) {
         snprintf(where, wn, "~/.config/sway/config");
     } else {
         snprintf(line, n, "%s area", exe_path());
-        snprintf(where, wn, "your compositor's config, as the command for a key");
+        snprintf(where, wn, "%s", T("your compositor's config, as the command for a key"));
     }
 }
 
@@ -241,6 +247,7 @@ static void rounded(cairo_t *cr, double x, double y, double w, double h, double 
 static double text(cairo_t *cr, const char *s, double x, double y, const char *family, double size, PangoWeight weight,
                    uint32_t color, double wrap, int ellipsize, double spacing, double *out_w) {
     PangoLayout *lay = pango_cairo_create_layout(cr);
+    lay_language(lay);
     PangoFontDescription *fd = pango_font_description_new();
     pango_font_description_set_family(fd, family);
     pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
@@ -268,12 +275,18 @@ static double text(cairo_t *cr, const char *s, double x, double y, const char *f
     if (out_w) *out_w = tw;
     return th;
 }
-static double text_width(const char *s, const char *family, double size, PangoWeight weight) {
+// Measures without drawing: the height of text laid out as text() would, and its width.
+static double text_size(const char *s, const char *family, double size, PangoWeight weight, double wrap, int ellipsize,
+                        double spacing, double *out_w) {
     cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
     cairo_t *cr = cairo_create(cs);
-    double w = 0;
-    text(cr, s, 0, 0, family, size, weight, 0xFF000000u, 0, 0, 0, &w);
+    double h = text(cr, s, 0, 0, family, size, weight, 0xFF000000u, wrap, ellipsize, spacing, out_w);
     cairo_destroy(cr); cairo_surface_destroy(cs);
+    return h;
+}
+static double text_width(const char *s, const char *family, double size, PangoWeight weight) {
+    double w = 0;
+    text_size(s, family, size, weight, 0, 0, 0, &w);
     return w;
 }
 // The mark: two capture corners and a red dot, in a square of side `size` at x,y.
@@ -415,6 +428,14 @@ struct Win {
     const char *title;
 };
 
+// REDEYE_DEBUG: where each control sits, by its action code (the layout follows the language).
+static void win_debug(Win *w) {
+    if (!rl_debug()) return;
+    for (int i = 0; i < w->nctl; i++)
+        if (!w->ctl[i].hidden)
+            fprintf(stderr, "redeye: ctl %u %.0f %.0f %.0f %.0f in %dx%d\n", w->ctl[i].action, w->ctl[i].x, w->ctl[i].y,
+                    w->ctl[i].w, w->ctl[i].h, w->w, w->h);
+}
 static void win_render(Win *w, cairo_t *cr) {
     rgb(cr, C_BG);
     cairo_paint(cr);
@@ -594,70 +615,106 @@ static struct {
 } st = { .copy = 1, .icon = 1, .loupe = 1 };
 
 #define SET_W 520
-#define SET_H 654
+#define SET_IN (SET_W - 72)
+// Where things sit, worked out from the text in the current language (longer in German and
+// French than in English), so nothing is clipped or overlaps.
+static struct {
+    double cap_y, intro_y, key_y, box_y, box_h, note_y, line1, after_y, folder_y, folder_w, line2, system_y, line3;
+    char key_text[400];
+} sl;
 static void hline(cairo_t *cr, double y) {
     rgb(cr, C_LINE);
-    cairo_rectangle(cr, 36, y, SET_W - 72, 1);
+    cairo_rectangle(cr, 36, y, SET_IN, 1);
     cairo_fill(cr);
 }
 static void settings_paint(Win *w, cairo_t *cr) {
     (void)w;
-    text(cr, "Settings", 36, 36, SANS, 22, PANGO_WEIGHT_SEMIBOLD, C_TEXT, 0, 0, 0, NULL);
+    text(cr, T("Settings"), 36, 36, SANS, 22, PANGO_WEIGHT_SEMIBOLD, C_TEXT, 0, 0, 0, NULL);
     char about[64];
     snprintf(about, sizeof about, g_version[0] ? "Redeye %s" : "Redeye", g_version);
     double aw = text_width(about, SANS, 12, PANGO_WEIGHT_MEDIUM);
     text(cr, about, SET_W - 36 - aw, 46, SANS, 12, PANGO_WEIGHT_MEDIUM, C_DIM, 0, 0, 0, NULL);
 
-    text(cr, "Capture", 36, 88, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
-    text(cr, "Capture an area, a window or the whole screen", 36, 112, SANS, 14, PANGO_WEIGHT_NORMAL, C_TEXT, 0, 0, 0, NULL);
-    char cap[256];
-    snprintf(cap, sizeof cap, "Your compositor owns global keys. For a key, add this line to %s:", st.where);
-    text(cr, cap, 36, 138, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, SET_W - 72, 0, 2, NULL);
-    rounded(cr, 36.5, 178.5, SET_W - 72 - 80 - 1, 49, 6);
+    text(cr, T("Capture"), 36, sl.cap_y, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    text(cr, T("Capture an area, a window or the whole screen"), 36, sl.intro_y, SANS, 14, PANGO_WEIGHT_NORMAL, C_TEXT, SET_IN, 0, 2, NULL);
+    text(cr, sl.key_text, 36, sl.key_y, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, SET_IN, 0, 2, NULL);
+    double bw = st.c_bind->x - 8 - 36;
+    rounded(cr, 36.5, sl.box_y + 0.5, bw - 1, sl.box_h - 1, 6);
     rgb(cr, C_WELL); cairo_fill_preserve(cr);
     rgb(cr, C_LINE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
-    double lh = text(cr, st.line, 0, 0, MONO, 11.5, PANGO_WEIGHT_NORMAL, 0xFF000000u, SET_W - 72 - 80 - 22, 2, 2, NULL);
-    text(cr, st.line, 46, 178 + (50 - lh) / 2, MONO, 11.5, PANGO_WEIGHT_NORMAL, C_SOFT, SET_W - 72 - 80 - 22, 2, 2, NULL);
-    text(cr, "Agent requests take the whole screen at once: no card, no picking. Still logged.", 60, 298, SANS, 12,
-         PANGO_WEIGHT_NORMAL, C_DIM, SET_W - 96, 0, 2, NULL);
-    hline(cr, 344);
+    double lh = text_size(st.line, MONO, 11.5, PANGO_WEIGHT_NORMAL, bw - 20, 2, 2, NULL);
+    text(cr, st.line, 46, sl.box_y + (sl.box_h - lh) / 2, MONO, 11.5, PANGO_WEIGHT_NORMAL, C_SOFT, bw - 20, 2, 2, NULL);
+    text(cr, T("Agent requests take the whole screen at once: no card, no picking. Still logged."), 60, sl.note_y, SANS, 12,
+         PANGO_WEIGHT_NORMAL, C_DIM, SET_IN - 24, 0, 2, NULL);
+    hline(cr, sl.line1);
 
-    text(cr, "After capture", 36, 360, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    text(cr, T("After capture"), 36, sl.after_y, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
     char shown[1024];
     size_t hl = strlen(home());
     if (hl > 0 && !strncmp(st.folder, home(), hl) && (st.folder[hl] == '/' || st.folder[hl] == 0)) snprintf(shown, sizeof shown, "~%s", st.folder + hl);
     else snprintf(shown, sizeof shown, "%s", st.folder);
-    text(cr, shown, 60, 451, SANS, 13, PANGO_WEIGHT_NORMAL, C_DIM, 230, 1, 0, NULL);
-    hline(cr, 494);
+    text(cr, shown, 60, sl.folder_y, SANS, 13, PANGO_WEIGHT_NORMAL, C_DIM, sl.folder_w, 1, 0, NULL);
+    hline(cr, sl.line2);
 
-    text(cr, "System", 36, 510, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
-    hline(cr, 594);
+    text(cr, T("System"), 36, sl.system_y, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    hline(cr, sl.line3);
 }
 static void settings_sync(void) {
     if (!st.built) return;
     st.c_loupe->on = st.loupe; st.c_agents->on = st.agents; st.c_copy->on = st.copy; st.c_save->on = st.save;
     st.c_login->on = st.login; st.c_icon->on = st.icon;
-    snprintf(st.c_bind->label, sizeof st.c_bind->label, "%s", (st.copied_at && now_ms() - st.copied_at < 4000) ? "Copied" : "Copy");
+    snprintf(st.c_bind->label, sizeof st.c_bind->label, "%s", (st.copied_at && now_ms() - st.copied_at < 4000) ? T("Copied") : T("Copy"));
 }
 static void settings_closed(Win *w) { win_close(w); }
+static Ctl *settings_check(Win *w, double y, const char *english, uint32_t action) {
+    const char *label = T(english);
+    double lw = ceil(text_width(label, SANS, 14, PANGO_WEIGHT_NORMAL)) + 30;
+    return win_add(w, CTL_CHECK, 36, y, lw > SET_IN ? SET_IN : lw, 28, label, action, 0);
+}
 static void settings_build(void) {
     if (st.built) return;
     Win *w = &st.win;
-    w->w = SET_W; w->h = SET_H; w->title = "Redeye Settings";
+    w->w = SET_W; w->title = T("Redeye Settings");
     w->paint = settings_paint; w->closed = settings_closed;
     bind_line(st.line, sizeof st.line, st.where, sizeof st.where);
-    st.c_bind = win_add(w, CTL_BUTTON, SET_W - 36 - 72, 187, 72, BTN_H, "Copy", LOCAL_COPY_BIND, 0);
-    st.c_loupe = win_add(w, CTL_CHECK, 36, 240, 320, 28, "Show the magnifier while picking", ACT_LOUPE, 0);
-    st.c_agents = win_add(w, CTL_CHECK, 36, 268, 320, 28, "Let agents capture without asking", ACT_AGENTS_FREE, 0);
-    st.c_copy = win_add(w, CTL_CHECK, 36, 382, 300, 28, "Copy to clipboard", ACT_COPY, 0);
-    st.c_save = win_add(w, CTL_CHECK, 36, 412, 300, 28, "Also save a file every time", ACT_SAVE, 0);
-    double ow = button_width("Open"), cw = button_width("Choose…");
-    win_add(w, CTL_BUTTON, SET_W - 36 - ow - 8 - cw, 444, cw, BTN_H, "Choose…", ACT_CHOOSE, 0);
-    win_add(w, CTL_BUTTON, SET_W - 36 - ow, 444, ow, BTN_H, "Open", ACT_OPEN, 0);
-    st.c_login = win_add(w, CTL_CHECK, 36, 532, 300, 28, "Start Redeye at login", ACT_LOGIN, 0);
-    st.c_icon = win_add(w, CTL_CHECK, 36, 560, 300, 28, "Show Redeye in the tray", ACT_ICON, 0);
-    win_add(w, CTL_BUTTON, 36, 608, button_width("Show Welcome Guide"), BTN_H, "Show Welcome Guide", ACT_GUIDE, 0);
+    snprintf(sl.key_text, sizeof sl.key_text, T("Your compositor owns global keys. For a key, add this line to %s:"), st.where);
+
+    double y = 88;
+    sl.cap_y = y; y += 24;
+    sl.intro_y = y;
+    y += text_size(T("Capture an area, a window or the whole screen"), SANS, 14, PANGO_WEIGHT_NORMAL, SET_IN, 0, 2, NULL) + 8;
+    sl.key_y = y;
+    y += text_size(sl.key_text, SANS, 12, PANGO_WEIGHT_NORMAL, SET_IN, 0, 2, NULL) + 8;
+    // The Copy button says "Copied" for a moment: wide enough for both words.
+    double cw = fmax(button_width(T("Copy")), button_width(T("Copied")));
+    sl.box_y = y; sl.box_h = 50;
+    st.c_bind = win_add(w, CTL_BUTTON, SET_W - 36 - cw, y + 9, cw, BTN_H, T("Copy"), LOCAL_COPY_BIND, 0);
+    y += sl.box_h + 12;
+    st.c_loupe = settings_check(w, y, "Show the magnifier while picking", ACT_LOUPE); y += 28;
+    st.c_agents = settings_check(w, y, "Let agents capture without asking", ACT_AGENTS_FREE); y += 30;
+    sl.note_y = y;
+    y += text_size(T("Agent requests take the whole screen at once: no card, no picking. Still logged."), SANS, 12,
+                   PANGO_WEIGHT_NORMAL, SET_IN - 24, 0, 2, NULL) + 14;
+    sl.line1 = y; y += 16;
+    sl.after_y = y; y += 22;
+    st.c_copy = settings_check(w, y, "Copy to clipboard", ACT_COPY); y += 30;
+    st.c_save = settings_check(w, y, "Also save a file every time", ACT_SAVE); y += 32;
+    double ow = button_width(T("Open")), chw = button_width(T("Choose…"));
+    win_add(w, CTL_BUTTON, SET_W - 36 - ow - 8 - chw, y, chw, BTN_H, T("Choose…"), ACT_CHOOSE, 0);
+    win_add(w, CTL_BUTTON, SET_W - 36 - ow, y, ow, BTN_H, T("Open"), ACT_OPEN, 0);
+    sl.folder_y = y + 7; sl.folder_w = SET_W - 36 - ow - 8 - chw - 12 - 60;
+    y += BTN_H + 18;
+    sl.line2 = y; y += 16;
+    sl.system_y = y; y += 22;
+    st.c_login = settings_check(w, y, "Start Redeye at login", ACT_LOGIN); y += 28;
+    st.c_icon = settings_check(w, y, "Show Redeye in the tray", ACT_ICON); y += 34;
+    sl.line3 = y; y += 14;
+    const char *guide = T("Show Welcome Guide");
+    win_add(w, CTL_BUTTON, 36, y, button_width(guide), BTN_H, guide, ACT_GUIDE, 0);
+    y += BTN_H + 14;
+    w->h = (int)ceil(y);
     st.built = 1;
+    win_debug(w);
 }
 static void settings_refresh(void) {
     settings_sync();
@@ -706,14 +763,31 @@ static struct {
 } ob;
 
 #define OB_W 560
-#define OB_H 540
-static void swap_text(char *t, size_t cap, const char *from, const char *to) {
-    char *at = strstr(t, from);
-    if (!at) return;
-    size_t fl = strlen(from), tl = strlen(to), rest = strlen(at + fl);
-    if ((size_t)(at - t) + tl + rest + 1 > cap) return;
-    memmove(at + tl, at + fl, rest + 1);
-    memcpy(at, to, tl);
+#define OB_IN (OB_W - 88)
+// The two cards Linux shows, in its own words: the key belongs to the compositor and Redeye
+// sits in the tray. The core sends the Mac's English; these replace it before translation.
+#define MAC_WELCOME "Press \u2318\u21e72 anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nNo sign-in and no cloud: Redeye lives in the menu bar and your shots stay on this computer."
+#define LINUX_WELCOME "Press your Redeye key anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nNo sign-in and no cloud: Redeye lives in the tray and your shots stay on this computer."
+#define MAC_READY "\u2318\u21e72 captures from anywhere. Esc or a right click cancels.\n\nThe menu bar item has the rest: where shots are saved, and whether they are copied."
+#define LINUX_READY "Your Redeye key captures from anywhere. Esc or a right click cancels.\n\nThe tray item has the rest: where shots are saved, and whether they are copied."
+
+// The card's body as shown: translated, and on the last card followed by where the key line goes.
+static void onboard_body(const char *english, int with_line, char *out, size_t cap) {
+    if (!strcmp(english, MAC_WELCOME)) english = LINUX_WELCOME;
+    else if (!strcmp(english, MAC_READY)) english = LINUX_READY;
+    size_t n = (size_t)snprintf(out, cap, "%s", T(english));
+    if (with_line && n + 4 < cap) {
+        n += (size_t)snprintf(out + n, cap - n, "\n\n");
+        snprintf(out + n, cap - n, T("For a key, add this line to %s:"), ob.where);
+    }
+}
+// The height of the text part of a card, from the top of the title to the end of the body
+// (and the key line's box).
+static double onboard_text_height(const char *title, const char *body, int with_line) {
+    double h = text_size(title, SANS, 26, PANGO_WEIGHT_SEMIBOLD, OB_IN, 0, 0, NULL) + 14;
+    h += text_size(body, SANS, 14.5, PANGO_WEIGHT_NORMAL, OB_IN, 0, 4, NULL) + 12;
+    if (with_line) h += 34;
+    return h;
 }
 static void onboard_paint(Win *w, cairo_t *cr) {
     (void)w;
@@ -725,17 +799,17 @@ static void onboard_paint(Win *w, cairo_t *cr) {
         rounded(cr, 44 + i * 38, 132, 32, 3, 1.5);
         cairo_fill(cr);
     }
-    char count[16];
-    snprintf(count, sizeof count, "%d of 2", at + 1);
+    char count[48];
+    snprintf(count, sizeof count, T("%d of 2"), at + 1);
     text(cr, count, 44 + 2 * 38 + 6, 125, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, 0, 0, 0, NULL);
     double y = 156;
-    y += text(cr, ob.title, 44, y, SANS, 26, PANGO_WEIGHT_SEMIBOLD, C_TEXT, OB_W - 88, 0, 0, NULL) + 14;
-    y += text(cr, ob.body, 44, y, SANS, 14.5, PANGO_WEIGHT_NORMAL, C_SOFT, OB_W - 88, 0, 4, NULL) + 12;
+    y += text(cr, ob.title, 44, y, SANS, 26, PANGO_WEIGHT_SEMIBOLD, C_TEXT, OB_IN, 0, 0, NULL) + 14;
+    y += text(cr, ob.body, 44, y, SANS, 14.5, PANGO_WEIGHT_NORMAL, C_SOFT, OB_IN, 0, 4, NULL) + 12;
     if (ob.index != 0) {
-        rounded(cr, 44.5, y + 0.5, OB_W - 88 - 1, 33, 6);
+        rounded(cr, 44.5, y + 0.5, OB_IN - 1, 33, 6);
         rgb(cr, C_WELL); cairo_fill_preserve(cr);
         rgb(cr, C_LINE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
-        text(cr, ob.line, 54, y + 9, MONO, 11.5, PANGO_WEIGHT_NORMAL, C_SOFT, OB_W - 88 - 20, 1, 0, NULL);
+        text(cr, ob.line, 54, y + 9, MONO, 11.5, PANGO_WEIGHT_NORMAL, C_SOFT, OB_IN - 20, 1, 0, NULL);
     }
 }
 static void onboard_used(Win *w, int i) {
@@ -745,48 +819,64 @@ static void onboard_used(Win *w, int i) {
 }
 static void onboard_closed(Win *w) { (void)w; redeye_post_action(ONB_BASE + ONB_CLOSE, 0); }
 
+// Whether the checkbox and the two buttons of the last card fit on one row in this language.
+static int onboard_one_row(void) {
+    double need = ceil(text_width(T("Start Redeye at login"), SANS, 14, PANGO_WEIGHT_NORMAL)) + 30 + 16
+                + button_width(T("Done")) + 8 + 10 + button_width(T("Try a Capture")) + 8;
+    return need <= OB_IN;
+}
 int32_t redeye_onboard_open(void) {
     if (!ob.built) {
         Win *w = &ob.win;
-        w->w = OB_W; w->h = OB_H; w->title = "Welcome to Redeye";
-        w->paint = onboard_paint; w->closed = onboard_closed; w->used = onboard_used;
-        ob.c_check = win_add(w, CTL_CHECK, 44, OB_H - 34 - 30, 260, 28, "", ONB_BASE + ONB_CHECK, 0);
-        ob.c_secondary = win_add(w, CTL_BUTTON, 0, OB_H - 32 - 36, 10, 36, "", ONB_BASE + ONB_SECONDARY, 0);
-        ob.c_primary = win_add(w, CTL_BUTTON, 0, OB_H - 32 - 36, 10, 36, "", ONB_BASE + ONB_PRIMARY, 1);
         bind_line(ob.line, sizeof ob.line, ob.where, sizeof ob.where);
+        // The window is as tall as its tallest card needs in the current language.
+        char body[1600];
+        onboard_body(MAC_WELCOME, 0, body, sizeof body);
+        double tall = onboard_text_height(T("Screenshots, without accounts"), body, 0);
+        onboard_body(MAC_READY, 1, body, sizeof body);
+        double ready = onboard_text_height(T("You are set"), body, 1) + (onboard_one_row() ? 0 : 36);
+        if (ready > tall) tall = ready;
+        double h = 156 + tall + 28 + 36 + 32;
+        w->w = OB_W; w->h = (int)ceil(h < 500 ? 500 : h); w->title = T("Welcome to Redeye");
+        w->paint = onboard_paint; w->closed = onboard_closed; w->used = onboard_used;
+        ob.c_check = win_add(w, CTL_CHECK, 44, w->h - 34 - 30, 260, 28, "", ONB_BASE + ONB_CHECK, 0);
+        ob.c_secondary = win_add(w, CTL_BUTTON, 0, w->h - 32 - 36, 10, 36, "", ONB_BASE + ONB_SECONDARY, 0);
+        ob.c_primary = win_add(w, CTL_BUTTON, 0, w->h - 32 - 36, 10, 36, "", ONB_BASE + ONB_PRIMARY, 1);
         ob.built = 1;
     }
     return win_open(&ob.win);
+}
+static void onboard_label(Ctl *c, const uint8_t *p, size_t n) {
+    char english[160];
+    snprintf(english, sizeof english, "%.*s", (int)n, (const char *)p);
+    snprintf(c->label, sizeof c->label, "%s", n ? T(english) : "");
 }
 void redeye_onboard_show(uint32_t index, const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len,
                          const uint8_t *primary, size_t primary_len, const uint8_t *secondary, size_t secondary_len,
                          const uint8_t *check, size_t check_len, int32_t check_on) {
     if (!ob.built) return;
     ob.index = (int)index;
-    snprintf(ob.title, sizeof ob.title, "%.*s", (int)title_len, (const char *)title);
-    snprintf(ob.body, sizeof ob.body, "%.*s", (int)body_len, (const char *)body);
-    static const char *swaps[][2] = {
-        { "Press \u2318\u21e72 anywhere.", "Press your Redeye key anywhere." },
-        { "\u2318\u21e72 captures from anywhere.", "Your Redeye key captures from anywhere." },
-        { "Redeye lives in the menu bar", "Redeye lives in the tray" },
-        { "The menu bar item has the rest", "The tray item has the rest" },
-        { "on this Mac", "on this computer" },
-    };
-    for (size_t i = 0; i < sizeof swaps / sizeof swaps[0]; i++) swap_text(ob.body, sizeof ob.body, swaps[i][0], swaps[i][1]);
-    if (index != 0) {
-        size_t n = strlen(ob.body);
-        snprintf(ob.body + n, sizeof ob.body - n, "\n\nFor a key, add this line to %s:", ob.where);
-    }
-    snprintf(ob.c_primary->label, sizeof ob.c_primary->label, "%.*s", (int)primary_len, (const char *)primary);
-    snprintf(ob.c_secondary->label, sizeof ob.c_secondary->label, "%.*s", (int)secondary_len, (const char *)secondary);
-    snprintf(ob.c_check->label, sizeof ob.c_check->label, "%.*s", (int)check_len, (const char *)check);
+    char english[1600];
+    snprintf(english, sizeof english, "%.*s", (int)title_len, (const char *)title);
+    snprintf(ob.title, sizeof ob.title, "%s", T(english));
+    snprintf(english, sizeof english, "%.*s", (int)body_len, (const char *)body);
+    onboard_body(english, index != 0, ob.body, sizeof ob.body);
+    onboard_label(ob.c_primary, primary, primary_len);
+    onboard_label(ob.c_secondary, secondary, secondary_len);
+    onboard_label(ob.c_check, check, check_len);
     ob.c_check->hidden = check_len == 0;
     ob.c_check->on = check_on != 0;
     ob.c_secondary->hidden = secondary_len == 0;
     double pw = button_width(ob.c_primary->label) + 8, sw = button_width(ob.c_secondary->label) + 8;
     ob.c_primary->w = pw; ob.c_primary->x = OB_W - 44 - pw;
     ob.c_secondary->w = sw; ob.c_secondary->x = ob.c_primary->x - 10 - sw;
+    // The checkbox shares the buttons' row when there is room, and sits above it when not.
+    double cw = ceil(text_width(ob.c_check->label, SANS, 14, PANGO_WEIGHT_NORMAL)) + 30;
+    double left = (ob.c_secondary->hidden ? ob.c_primary->x : ob.c_secondary->x) - 16;
+    ob.c_check->w = cw > OB_IN ? OB_IN : cw;
+    ob.c_check->y = (44 + cw <= left) ? ob.win.h - 34 - 30 : ob.win.h - 32 - 36 - 36;
     if (ob.win.focus >= 0 && ob.win.ctl[ob.win.focus].hidden) ob.win.focus = -1;
+    win_debug(&ob.win);
     if (ob.win.open) win_draw(&ob.win);
 }
 void redeye_onboard_close(void) { win_close(&ob.win); }
@@ -803,10 +893,11 @@ void redeye_relaunch(void) {}
 // The corner preview: a small layer-shell surface at the bottom left of the display the shot came
 // from. It never takes the keyboard, and it stays until it is closed, used or dragged out.
 
-#define TH_W 272
+#define TH_W (th.w)   // 272, or wider when the buttons need it in this language
 #define TH_H 216
 static struct {
     int open, configured, dirty, saved, output;
+    int w;
     int confirm, answer;         // the agent confirm step: answer -1 waiting, 1 share, 0 cancel
     struct wl_surface *surf;
     struct zwlr_layer_surface_v1 *layer;
@@ -1089,12 +1180,13 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
     th.confirm = 0;
     if (thumb_load(png, len) != 0) return;
     th.saved = saved != 0;
-    const char *first = th.saved ? "Show in Folder" : "Save";
+    const char *first = th.saved ? T("Show in Folder") : T("Save");
     memset(th.ctl, 0, sizeof th.ctl);
-    double fw = button_width(first) - 8, mw = button_width("Mark Up") - 8, cw = button_width("Close") - 8;
+    double fw = button_width(first) - 8, mw = button_width(T("Mark Up")) - 8, cw = button_width(T("Close")) - 8;
+    th.w = (int)fmax(272, ceil(12 + fw + 8 + mw + 16 + cw + 12));
     thumb_button(0, 12, fw, first, th.saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 1);
-    thumb_button(1, 12 + fw + 8, mw, "Mark Up", LOCAL_THUMB_MARKUP, 0);
-    thumb_button(2, TH_W - 12 - cw, cw, "Close", LOCAL_THUMB_CLOSE, 0);
+    thumb_button(1, 12 + fw + 8, mw, T("Mark Up"), LOCAL_THUMB_MARKUP, 0);
+    thumb_button(2, TH_W - 12 - cw, cw, T("Close"), LOCAL_THUMB_CLOSE, 0);
 
     const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
     if (shot) thumb_write_snapshot(shot);
@@ -1120,7 +1212,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
 
 // The request card as its own surface above the preview, for a request that had no picker.
 static struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; int w, h; } card;
-#define CARD_FOOTER "Nothing is shared until you choose below."
+#define CARD_FOOTER T("Nothing is shared until you choose below.")
 static void card_paint(cairo_t *cr) {
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_rgba(cr, 0, 0, 0, 0);
@@ -1169,9 +1261,10 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
     th.confirm = 1; th.answer = -1; th.saved = 0;
     th.file[0] = 0;   // nothing to drag out
     memset(th.ctl, 0, sizeof th.ctl);
-    double sw = button_width("Share with Agent") - 8, cw = button_width("Cancel") - 8;
-    thumb_button(0, 12, sw, "Share with Agent", LOCAL_CONFIRM_SHARE, 1);
-    thumb_button(1, TH_W - 12 - cw, cw, "Cancel", LOCAL_CONFIRM_CANCEL, 0);
+    double sw = button_width(T("Share with Agent")) - 8, cw = button_width(T("Cancel")) - 8;
+    th.w = (int)fmax(272, ceil(12 + sw + 16 + cw + 12));
+    thumb_button(0, 12, sw, T("Share with Agent"), LOCAL_CONFIRM_SHARE, 1);
+    thumb_button(1, TH_W - 12 - cw, cw, T("Cancel"), LOCAL_CONFIRM_CANCEL, 0);
     th.ctl[2].hidden = 1;
     // No picker came first (a window was asked for by name): the request card goes above the
     // preview, so who is asking and why is on screen with the two choices.
@@ -1288,7 +1381,7 @@ static const struct { int id; const char *label; uint32_t action; int enabled; }
 static const char *menu_label(int i) {
     static char about[48];
     if (MENU[i].id == 7) { snprintf(about, sizeof about, "Redeye %s", g_version); return about; }
-    return MENU[i].label;
+    return MENU[i].label ? T(MENU[i].label) : NULL;
 }
 
 // The mark as ARGB32 pixels in network byte order, which is what tray hosts expect.
@@ -1343,7 +1436,7 @@ static int sni_get(sd_bus *bus, const char *path, const char *iface, const char 
         if (r >= 0) r = sd_bus_message_append(reply, "s", "");
         if (r >= 0) r = sd_bus_message_open_container(reply, 'a', "(iiay)");
         if (r >= 0) r = sd_bus_message_close_container(reply);
-        if (r >= 0) r = sd_bus_message_append(reply, "ss", "Redeye", "Screenshots, without accounts");
+        if (r >= 0) r = sd_bus_message_append(reply, "ss", "Redeye", T("Screenshots, without accounts"));
         return r < 0 ? r : sd_bus_message_close_container(reply);
     }
     if (!strcmp(prop, "ItemIsMenu")) return sd_bus_message_append(reply, "b", 1);
@@ -1672,8 +1765,32 @@ static int notify_done(sd_bus_message *m, void *ud, sd_bus_error *err) {
 }
 void redeye_menu_flash(const uint8_t *text_, size_t len) {
     if (!g_bus || len == 0) return;
-    char body[256];
-    snprintf(body, sizeof body, "%.*s", (int)len, (const char *)text_);
+    // The core's message is English: a whole sentence the table knows, or "W x H px" followed
+    // by ", copied" and ", saved", which are translated piece by piece.
+    char english[256], body[400];
+    snprintf(english, sizeof english, "%.*s", (int)len, (const char *)text_);
+    const char *whole = T(english);
+    if (whole != english) snprintf(body, sizeof body, "%s", whole);
+    else {
+        static const char *tails[] = { ", copied", ", saved" };
+        static const char *heads[] = { "Capture failed" };
+        size_t n = 0;
+        const char *p = english;
+        if (!strncmp(p, heads[0], strlen(heads[0])) && p[strlen(heads[0])] == ':') {
+            n += (size_t)snprintf(body, sizeof body, "%s", T(heads[0]));
+            p += strlen(heads[0]);
+        }
+        while (*p && n + 1 < sizeof body) {
+            int did = 0;
+            for (int i = 0; i < 2 && !did; i++) {
+                size_t tl = strlen(tails[i]);
+                if (!strncmp(p, tails[i], tl)) { n += (size_t)snprintf(body + n, sizeof body - n, "%s", T(tails[i])); p += tl; did = 1; }
+            }
+            if (!did) body[n++] = *p++;
+            if (n >= sizeof body) n = sizeof body - 1;
+        }
+        body[n] = 0;
+    }
     sd_bus_message *m = NULL;
     int r = sd_bus_message_new_method_call(g_bus, &m, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                                            "org.freedesktop.Notifications", "Notify");
@@ -1743,7 +1860,7 @@ static int pick_with_portal(void) {
     sd_bus_error err = SD_BUS_ERROR_NULL;
     int r = sd_bus_message_new_method_call(g_bus, &m, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
                                            "org.freedesktop.portal.FileChooser", "OpenFile");
-    if (r >= 0) r = sd_bus_message_append(m, "ss", "", "Where should Redeye save screenshots?");
+    if (r >= 0) r = sd_bus_message_append(m, "ss", "", T("Where should Redeye save screenshots?"));
     if (r >= 0) r = sd_bus_message_append(m, "a{sv}", 3, "handle_token", "s", token, "directory", "b", 1, "modal", "b", 1);
     if (r >= 0) r = sd_bus_call(g_bus, m, 5000000, &err, &reply);
     sd_bus_error_free(&err);
@@ -1759,7 +1876,15 @@ static int pick_with_portal(void) {
 }
 static int pick_with_tool(void) {
     const char *cmd = NULL;
-    if (on_path("zenity")) cmd = "zenity --file-selection --directory --title='Where should Redeye save screenshots?' 2>/dev/null";
+    if (on_path("zenity")) {
+        // The title goes inside single quotes: drop any the translation has.
+        static char zen[400];
+        char title[200];
+        snprintf(title, sizeof title, "%s", T("Where should Redeye save screenshots?"));
+        for (char *q = title; *q; q++) if (*q == '\'') *q = ' ';
+        snprintf(zen, sizeof zen, "zenity --file-selection --directory --title='%s' 2>/dev/null", title);
+        cmd = zen;
+    }
     else if (on_path("kdialog")) cmd = "kdialog --getexistingdirectory \"$HOME\" 2>/dev/null";
     if (!cmd) return -1;
     FILE *p = popen(cmd, "r");
