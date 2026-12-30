@@ -1,5 +1,6 @@
 // The preview that appears in the bottom-left corner after a capture on macOS: the shot, with
-// Save, Mark Up and Close. It can be dragged into another app as a file. It never takes focus.
+// Save, Mark Up and Close. It can be dragged into another app as a file. It never takes focus,
+// and it stays until it is closed, used, dragged out, or replaced by the next shot.
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 
@@ -13,8 +14,6 @@ static NSPanel *g_panel;
 static NSImage *g_image;
 static NSURL *g_file;      // the shot as a temporary PNG, for dragging out and for Mark Up
 static NSData *g_png;
-static NSTimer *g_timer;
-static BOOL g_inside;
 
 void redeye_thumb_close(void);
 
@@ -44,14 +43,6 @@ void redeye_thumb_close(void);
          respectFlipped:YES hints:@{ NSImageHintInterpolation: @(NSImageInterpolationHigh) }];
     [NSGraphicsContext restoreGraphicsState];
 }
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    for (NSTrackingArea *a in self.trackingAreas.copy) [self removeTrackingArea:a];
-    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:self.bounds
-        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways owner:self userInfo:nil]];
-}
-- (void)mouseEntered:(NSEvent *)e { (void)e; g_inside = YES; }
-- (void)mouseExited:(NSEvent *)e { (void)e; g_inside = NO; }
 - (void)mouseDown:(NSEvent *)e { self.downAt = [self convertPoint:e.locationInWindow fromView:nil]; }
 // Drag the preview out to drop the shot into another app as a file.
 - (void)mouseDragged:(NSEvent *)e {
@@ -88,12 +79,6 @@ void redeye_thumb_close(void);
     redeye_thumb_close();
 }
 - (void)close:(id)s { (void)s; redeye_thumb_close(); }
-- (void)tick:(id)s {
-    (void)s;
-    // Stay while the pointer is on it; otherwise go away by itself.
-    if (g_inside) return;
-    redeye_thumb_close();
-}
 @end
 static RedeyeThumbTarget *g_target;
 
@@ -154,7 +139,6 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         for (NSScreen *s in NSScreen.screens) if (NSMouseInRect(NSEvent.mouseLocation, s.frame, NO)) screen = s;
         NSRect vf = screen.visibleFrame;
         [g_panel setFrameOrigin:NSMakePoint(NSMinX(vf) + 20, NSMinY(vf) + 20)];
-        g_inside = NO;
 
         const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
         if (shot) {
@@ -165,8 +149,6 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         }
         if (!getenv("REDEYE_ONBOARD_HIDDEN")) {
             [g_panel orderFrontRegardless];
-            g_timer = [NSTimer timerWithTimeInterval:8.0 target:g_target selector:@selector(tick:) userInfo:nil repeats:YES];
-            [NSRunLoop.mainRunLoop addTimer:g_timer forMode:NSRunLoopCommonModes];
         }
     }
 }
@@ -181,7 +163,6 @@ int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
 }
 
 void redeye_thumb_close(void) {
-    [g_timer invalidate]; g_timer = nil;
     [g_panel orderOut:nil];
     g_panel = nil;
     g_image = nil;

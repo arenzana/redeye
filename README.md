@@ -68,8 +68,8 @@ back to the same step after the restart macOS asks for. "Welcome Guide…" in th
 | ![Welcome](docs/assets/onboarding-welcome.png) | ![Allow screen recording](docs/assets/onboarding-permission.png) |
 | ![Turn on Redeye in System Settings](docs/assets/onboarding-waiting.png) | ![You are set](docs/assets/onboarding-ready.png) |
 
-After a shot, a preview sits in the bottom-left corner for a few seconds: Save, Mark Up, Close,
-or drag it straight into another app. It never takes focus.
+After a shot, a preview sits in the bottom-left corner: Save, Mark Up, Close, or drag it straight
+into another app. It never takes focus, and it stays until you close it, use it or drag it out.
 
 ![Preview](docs/assets/preview.png)
 
