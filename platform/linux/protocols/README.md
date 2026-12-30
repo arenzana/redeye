@@ -9,6 +9,8 @@ The `.xml` files are protocol definitions; the `.h` and `-protocol.c` files besi
 | `wlr-layer-shell-unstable-v1.xml` | https://gitlab.freedesktop.org/wlroots/wlr-protocols (`unstable/`) | MIT-style (HPND), see the file's copyright block |
 | `wlr-screencopy-unstable-v1.xml` | same | MIT, see the file |
 | `wlr-data-control-unstable-v1.xml` | same | MIT-style (HPND), see the file |
+| `hyprland-toplevel-export-v1.xml` | https://github.com/hyprwm/hyprland-protocols (`protocols/`) | BSD 3-Clause, see the file |
+| `wlr-foreign-toplevel-management-unstable-v1.xml` | wlr-protocols (`unstable/`); here only because the Hyprland export protocol refers to its handle type | MIT-style (HPND), see the file |
 | `xdg-shell.xml` | wayland-protocols (`stable/xdg-shell`) | MIT, see the file |
 | `xdg-output-unstable-v1.xml` | wayland-protocols (`unstable/xdg-output`) | MIT, see the file |
 | `viewporter.xml` | wayland-protocols (`stable/viewporter`) | MIT, see the file |

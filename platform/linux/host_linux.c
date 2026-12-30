@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -33,6 +34,7 @@
 #include "protocols/xdg-output-unstable-v1.h"
 #include "protocols/viewporter.h"
 #include "protocols/xdg-shell.h"
+#include "protocols/hyprland-toplevel-export-v1.h"
 #include "redeye_linux.h"
 
 typedef struct { uint32_t kind, key; double x, y; } RedeyeEvent;
@@ -58,6 +60,7 @@ static struct zxdg_output_manager_v1 *g_xdg_mgr;
 struct zwlr_layer_shell_v1 *rl_layer_shell;
 static struct zwlr_screencopy_manager_v1 *g_screencopy;
 static uint32_t g_screencopy_ver;
+static struct hyprland_toplevel_export_manager_v1 *g_toplevel_export;
 struct wp_viewporter *rl_viewporter;
 struct xdg_wm_base *rl_wm_base;
 struct wl_data_device_manager *rl_data_mgr;
@@ -128,6 +131,8 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
     } else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name)) {
         g_screencopy_ver = ver < 3 ? ver : 3;
         g_screencopy = wl_registry_bind(r, name, &zwlr_screencopy_manager_v1_interface, g_screencopy_ver);
+    } else if (!strcmp(iface, hyprland_toplevel_export_manager_v1_interface.name)) {
+        g_toplevel_export = wl_registry_bind(r, name, &hyprland_toplevel_export_manager_v1_interface, 1);
     } else if (!strcmp(iface, xdg_wm_base_interface.name)) {
         rl_wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, ver < 2 ? ver : 2);
     } else if (!strcmp(iface, wl_data_device_manager_interface.name)) {
@@ -208,19 +213,23 @@ typedef struct {
     struct wl_buffer *buffer;
 } Shot;
 
-static void shot_start_copy(Shot *s, struct zwlr_screencopy_frame_v1 *f) {
-    if (s->copied || !s->have_buffer) return;
+// Makes the shm buffer the compositor will copy into. 1 when it was made just now.
+static int shot_make_buffer(Shot *s) {
+    if (s->copied || !s->have_buffer) return 0;
     s->copied = 1;
     s->size = (size_t)s->stride * s->h;
     int fd = shm_file(s->size);
-    if (fd < 0) { s->failed = 1; return; }
+    if (fd < 0) { s->failed = 1; return 0; }
     s->data = mmap(NULL, s->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (s->data == MAP_FAILED) { s->data = NULL; close(fd); s->failed = 1; return; }
+    if (s->data == MAP_FAILED) { s->data = NULL; close(fd); s->failed = 1; return 0; }
     struct wl_shm_pool *pool = wl_shm_create_pool(rl_shm, fd, (int32_t)s->size);
     s->buffer = wl_shm_pool_create_buffer(pool, 0, (int32_t)s->w, (int32_t)s->h, (int32_t)s->stride, s->format);
     wl_shm_pool_destroy(pool);
     close(fd);
-    zwlr_screencopy_frame_v1_copy(f, s->buffer);
+    return 1;
+}
+static void shot_start_copy(Shot *s, struct zwlr_screencopy_frame_v1 *f) {
+    if (shot_make_buffer(s)) zwlr_screencopy_frame_v1_copy(f, s->buffer);
 }
 static void sc_buffer(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t format, uint32_t w, uint32_t h, uint32_t stride) {
     Shot *s = d;
@@ -265,6 +274,41 @@ static int format_known(uint32_t f) {
            f == WL_SHM_FORMAT_XBGR2101010 || f == WL_SHM_FORMAT_ABGR2101010;
 }
 
+// Waits for a capture to finish. 0 ok, 2 timed out (a display that is asleep never answers),
+// 3 failed.
+static int shot_wait(Shot *s) {
+    wl_display_flush(rl_dpy);
+    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
+    while (!s->done && !s->failed) {
+        struct pollfd pfd = { wl_display_get_fd(rl_dpy), POLLIN, 0 };
+        while (wl_display_prepare_read(rl_dpy) != 0) wl_display_dispatch_pending(rl_dpy);
+        wl_display_flush(rl_dpy);
+        int pr = poll(&pfd, 1, 500);
+        if (pr > 0) wl_display_read_events(rl_dpy); else wl_display_cancel_read(rl_dpy);
+        if (wl_display_dispatch_pending(rl_dpy) < 0) { s->failed = 1; break; }
+        struct timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
+        if (t1.tv_sec - t0.tv_sec >= 5) return 2;
+    }
+    return (s->failed || !s->data) ? 3 : 0;
+}
+// Copies pw x ph pixels starting at px,py out of a finished capture as straight RGBA.
+static void shot_rgba(const Shot *s, int64_t px, int64_t py, int64_t pw, int64_t ph, uint8_t *buf) {
+    int invert = (s->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+    for (int64_t row = 0; row < ph; row++) {
+        int64_t sr = py + row;
+        if (invert) sr = (int64_t)s->h - 1 - sr;
+        const uint8_t *src = (const uint8_t *)s->data + (size_t)sr * s->stride + (size_t)px * 4;
+        uint8_t *dst = buf + (size_t)row * (size_t)pw * 4;
+        for (int64_t col = 0; col < pw; col++) px_rgba(s->format, src + col * 4, dst + col * 4);
+    }
+}
+static void shot_free(Shot *s) {
+    if (s->buffer) wl_buffer_destroy(s->buffer);
+    if (s->data) munmap(s->data, s->size);
+    s->buffer = NULL; s->data = NULL;
+}
+static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, int64_t y, int64_t w, int64_t h);
+
 // Captures a rectangle given in global logical points into straight RGBA.
 // 0 ok, 1 unsupported here, 2 timeout, 3 failed, 4 buffer too small.
 int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
@@ -288,20 +332,7 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     Shot s = {0};
     struct zwlr_screencopy_frame_v1 *f = zwlr_screencopy_manager_v1_capture_output(g_screencopy, 0, u->out);
     zwlr_screencopy_frame_v1_add_listener(f, &sc_listener, &s);
-    wl_display_flush(rl_dpy);
-    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
-    int rc = 0;
-    while (!s.done && !s.failed) {
-        struct pollfd pfd = { wl_display_get_fd(rl_dpy), POLLIN, 0 };
-        while (wl_display_prepare_read(rl_dpy) != 0) wl_display_dispatch_pending(rl_dpy);
-        wl_display_flush(rl_dpy);
-        int pr = poll(&pfd, 1, 500);
-        if (pr > 0) wl_display_read_events(rl_dpy); else wl_display_cancel_read(rl_dpy);
-        if (wl_display_dispatch_pending(rl_dpy) < 0) { s.failed = 1; break; }
-        struct timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
-        if (t1.tv_sec - t0.tv_sec >= 5) { rc = 2; break; }
-    }
-    if (rc == 0 && (s.failed || !s.data)) rc = 3;
+    int rc = shot_wait(&s);
     if (rc == 0 && !format_known(s.format)) rc = 1;
     if (rc == 0) {
         double sx = (double)s.w / (double)u->lw, sy = (double)s.h / (double)u->lh;
@@ -314,19 +345,17 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
         if (pw <= 0 || ph <= 0) rc = 3;
         else if ((size_t)pw * (size_t)ph * 4 > len) rc = 4;
         else {
-            int invert = (s.flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
-            for (int64_t row = 0; row < ph; row++) {
-                int64_t sr = py + row;
-                if (invert) sr = (int64_t)s.h - 1 - sr;
-                const uint8_t *src = (const uint8_t *)s.data + (size_t)sr * s.stride + (size_t)px * 4;
-                uint8_t *dst = buf + (size_t)row * (size_t)pw * 4;
-                for (int64_t col = 0; col < pw; col++) px_rgba(s.format, src + col * 4, dst + col * 4);
-            }
-            *out_w = (uint32_t)pw; *out_h = (uint32_t)ph;
+            shot_rgba(&s, px, py, pw, ph, buf);
+            // Apps on the never list are taken out of the picture; when that cannot be done the
+            // capture is refused instead of handed over.
+            if (black_out_excluded(buf, pw, ph, u->lx + (int64_t)((double)px / sx), u->ly + (int64_t)((double)py / sy),
+                                   (int64_t)((double)pw / sx + 0.5), (int64_t)((double)ph / sy + 0.5)) != 0) {
+                memset(buf, 0, (size_t)pw * (size_t)ph * 4);
+                rc = 3;
+            } else { *out_w = (uint32_t)pw; *out_h = (uint32_t)ph; }
         }
     }
-    if (s.buffer) wl_buffer_destroy(s.buffer);
-    if (s.data) munmap(s.data, s.size);
+    shot_free(&s);
     zwlr_screencopy_frame_v1_destroy(f);
     wl_display_flush(rl_dpy);
     return rc;
@@ -659,6 +688,319 @@ int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// What the agent commands need: the windows on screen by app and title, a capture of one window,
+// and captures that leave named apps out of the picture.
+
+typedef struct { uint32_t id; char app[128], title[256]; int64_t x, y, w, h; int rank, order; } AWin;
+#define MAX_AWIN 256
+
+// A JSON string value as plain text. Tabs and line breaks become spaces (the list is
+// tab-separated lines).
+static void js_text(const char *v, char *out, size_t cap) {
+    out[0] = 0;
+    if (!v || *v != '"') return;
+    size_t n = 0;
+    for (const char *p = v + 1; *p && *p != '"' && n + 5 < cap; p++) {
+        unsigned c = (unsigned char)*p;
+        if (c == '\\' && p[1]) {
+            p++;
+            switch (*p) {
+            case 'n': case 't': case 'r': case 'b': case 'f': c = ' '; break;
+            case 'u': {
+                unsigned u = 0;
+                int ok = 1;
+                for (int i = 1; i <= 4; i++) { if (!isxdigit((unsigned char)p[i])) { ok = 0; break; } }
+                if (!ok) { c = '?'; break; }
+                char hex[5] = { p[1], p[2], p[3], p[4], 0 };
+                u = (unsigned)strtoul(hex, NULL, 16);
+                p += 4;
+                // A surrogate pair is one character.
+                if (u >= 0xD800 && u < 0xDC00 && p[1] == '\\' && p[2] == 'u') {
+                    char lo[5] = { p[3], p[4], p[5], p[6], 0 };
+                    unsigned l = (unsigned)strtoul(lo, NULL, 16);
+                    if (l >= 0xDC00 && l < 0xE000) { u = 0x10000 + ((u - 0xD800) << 10) + (l - 0xDC00); p += 6; }
+                }
+                if (u < 0x20) u = ' ';
+                if (u >= 0xD800 && u < 0xE000) u = '?';
+                n += (size_t)g_unichar_to_utf8(u, out + n);
+                continue;
+            }
+            default: c = (unsigned char)*p; break;
+            }
+        }
+        if (c < 0x20) c = ' ';
+        out[n++] = (char)c;
+    }
+    out[n] = 0;
+    if (!g_utf8_validate(out, -1, NULL)) out[0] = 0;
+}
+
+static int awin_cmp(const void *a, const void *b) {
+    const AWin *p = a, *q = b;
+    if (p->rank != q->rank) return p->rank - q->rank;
+    return p->order - q->order;
+}
+
+// Hyprland: the mapped windows on the workspaces that are showing. A window's id is the low 32
+// bits of its address, which is also the handle hyprland-toplevel-export takes.
+static int awin_hyprland(AWin *out, int max) {
+    char *mons = hypr_request("j/monitors");
+    if (!mons) return -1;
+    int shown[64], nshown = 0;
+    const char *mon;
+    for (int i = 0; (mon = js_at(mons, i)) && nshown < 62; i++) {
+        int a = (int)js_num(js_get(js_get(mon, "activeWorkspace"), "id"), 0);
+        int s = (int)js_num(js_get(js_get(mon, "specialWorkspace"), "id"), 0);
+        if (a) shown[nshown++] = a;
+        if (s) shown[nshown++] = s;
+    }
+    char *clients = hypr_request("j/clients");
+    if (!clients) { free(mons); return -1; }
+    int n = 0;
+    const char *c;
+    for (int i = 0; (c = js_at(clients, i)) && n < max; i++) {
+        if (!js_true(js_get(c, "mapped")) || js_true(js_get(c, "hidden"))) continue;
+        int ws = (int)js_num(js_get(js_get(c, "workspace"), "id"), 0);
+        int visible = 0, special = ws < 0;
+        for (int k = 0; k < nshown; k++) if (shown[k] == ws) visible = 1;
+        if (!visible) continue;
+        AWin w = {0};
+        char addr[40];
+        js_text(js_get(c, "address"), addr, sizeof addr);
+        w.id = (uint32_t)(strtoull(addr, NULL, 16) & 0xFFFFFFFFu);
+        if (w.id == 0) continue;
+        js_text(js_get(c, "class"), w.app, sizeof w.app);
+        if (!w.app[0]) js_text(js_get(c, "initialClass"), w.app, sizeof w.app);
+        js_text(js_get(c, "title"), w.title, sizeof w.title);
+        const char *at = js_get(c, "at"), *size = js_get(c, "size");
+        w.x = (int64_t)js_num(js_at(at, 0), 0); w.y = (int64_t)js_num(js_at(at, 1), 0);
+        w.w = (int64_t)js_num(js_at(size, 0), 0); w.h = (int64_t)js_num(js_at(size, 1), 0);
+        if (w.w < 40 || w.h < 40) continue;
+        w.rank = special ? 0 : (js_true(js_get(c, "floating")) ? 1 : 2);
+        w.order = (int)js_num(js_get(c, "focusHistoryID"), 1000);
+        out[n++] = w;
+    }
+    free(clients);
+    free(mons);
+    return n;
+}
+
+// Sway: the window tree over its IPC socket.
+static char *sway_tree(void) {
+    const char *path = getenv("SWAYSOCK");
+    if (!path || !*path) return NULL;
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    if (strlen(path) >= sizeof a.sun_path) return NULL;
+    strcpy(a.sun_path, path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return NULL;
+    struct timeval tv = { 2, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    char *body = NULL;
+    uint8_t head[14] = "i3-ipc";
+    uint32_t zero = 0, type = 4;   // GET_TREE
+    memcpy(head + 6, &zero, 4); memcpy(head + 10, &type, 4);
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0 && write(fd, head, 14) == 14) {
+        size_t got = 0;
+        while (got < 14) { ssize_t r = read(fd, head + got, 14 - got); if (r <= 0) break; got += (size_t)r; }
+        uint32_t len = 0;
+        if (got == 14 && !memcmp(head, "i3-ipc", 6)) memcpy(&len, head + 6, 4);
+        if (len > 0 && len < (64u << 20) && (body = malloc((size_t)len + 1))) {
+            size_t at = 0;
+            while (at < len) { ssize_t r = read(fd, body + at, len - at); if (r <= 0) break; at += (size_t)r; }
+            if (at != len) { free(body); body = NULL; } else body[len] = 0;
+        }
+    }
+    close(fd);
+    return body;
+}
+static void awin_sway_walk(const char *node, AWin *out, int max, int *n, int depth) {
+    if (!node || depth > 24) return;
+    const char *pid = js_get(node, "pid");
+    if (pid && *pid != 'n' && js_true(js_get(node, "visible")) && *n < max) {
+        AWin w = {0};
+        w.id = (uint32_t)js_num(js_get(node, "id"), 0);
+        js_text(js_get(node, "app_id"), w.app, sizeof w.app);
+        if (!w.app[0]) js_text(js_get(js_get(node, "window_properties"), "class"), w.app, sizeof w.app);
+        js_text(js_get(node, "name"), w.title, sizeof w.title);
+        const char *r = js_get(node, "rect");
+        w.x = (int64_t)js_num(js_get(r, "x"), 0); w.y = (int64_t)js_num(js_get(r, "y"), 0);
+        w.w = (int64_t)js_num(js_get(r, "width"), 0); w.h = (int64_t)js_num(js_get(r, "height"), 0);
+        w.rank = js_str_eq(js_get(node, "type"), "floating_con") ? 1 : 2;
+        w.order = js_true(js_get(node, "focused")) ? 0 : 1 + *n;
+        if (w.id && w.w >= 40 && w.h >= 40) out[(*n)++] = w;
+    }
+    const char *lists[2] = { js_get(node, "floating_nodes"), js_get(node, "nodes") };
+    for (int k = 0; k < 2; k++) {
+        const char *child;
+        for (int i = 0; lists[k] && (child = js_at(lists[k], i)); i++) awin_sway_walk(child, out, max, n, depth + 1);
+    }
+}
+
+// Ordinary windows on screen, front to back, in global points. -1 when this compositor does not
+// tell us about windows.
+static int all_windows(AWin *out, int max) {
+    int n = -1;
+    char *tree = sway_tree();
+    if (tree) {
+        n = 0;
+        awin_sway_walk(tree, out, max, &n, 0);
+        free(tree);
+    } else n = awin_hyprland(out, max);
+    // Only what is on a display: a scrolling layout keeps windows beside the screen.
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        int on = 0;
+        for (int k = 0; k < rl_nout && !on; k++) {
+            RlOutput *u = &rl_out[k];
+            int64_t x0 = out[i].x > u->lx ? out[i].x : u->lx, x1 = out[i].x + out[i].w < u->lx + u->lw ? out[i].x + out[i].w : u->lx + u->lw;
+            int64_t y0 = out[i].y > u->ly ? out[i].y : u->ly, y1 = out[i].y + out[i].h < u->ly + u->lh ? out[i].y + out[i].h : u->ly + u->lh;
+            on = x1 - x0 >= 40 && y1 - y0 >= 40;
+        }
+        if (on) out[kept++] = out[i];
+    }
+    if (n > 0) n = kept;
+    if (n > 1) qsort(out, (size_t)n, sizeof out[0], awin_cmp);
+    return n;
+}
+
+// Apps never to capture, as given by the core (one name per line).
+static char g_excl[64][128];
+static int g_nexcl;
+void redeye_grab_exclude(const uint8_t *names, size_t n) {
+    g_nexcl = 0;
+    size_t at = 0;
+    while (at < n && g_nexcl < 64) {
+        size_t end = at;
+        while (end < n && names[end] != '\n') end++;
+        size_t a = at, b = end;
+        while (a < b && isspace(names[a])) a++;
+        while (b > a && isspace(names[b - 1])) b--;
+        if (b > a && b - a < sizeof g_excl[0]) { memcpy(g_excl[g_nexcl], names + a, b - a); g_excl[g_nexcl][b - a] = 0; g_nexcl++; }
+        at = end + 1;
+    }
+}
+// Names are compared without regard to case: "1password" and "1Password" are the same app.
+static int excluded_app(const char *app) {
+    for (int i = 0; i < g_nexcl; i++) if (!strcasecmp(g_excl[i], app)) return 1;
+    return 0;
+}
+
+// Blacks out the windows of excluded apps in a capture of the rectangle x,y,w,h (global points)
+// held in buf as pw x ph RGBA. 0 ok; 1 when exclusions are set but the windows cannot be listed,
+// in which case nothing may be handed over.
+static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, int64_t y, int64_t w, int64_t h) {
+    if (g_nexcl == 0) return 0;
+    static AWin wins[MAX_AWIN];
+    int n = all_windows(wins, MAX_AWIN);
+    if (n < 0) return 1;
+    double sx = (double)pw / (double)w, sy = (double)ph / (double)h;
+    for (int i = 0; i < n; i++) {
+        if (!excluded_app(wins[i].app)) continue;
+        // A little wider than the window, for its border and rounding.
+        int64_t x0 = (int64_t)floor((double)(wins[i].x - 4 - x) * sx), y0 = (int64_t)floor((double)(wins[i].y - 4 - y) * sy);
+        int64_t x1 = (int64_t)ceil((double)(wins[i].x + wins[i].w + 4 - x) * sx), y1 = (int64_t)ceil((double)(wins[i].y + wins[i].h + 4 - y) * sy);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > pw) x1 = pw;
+        if (y1 > ph) y1 = ph;
+        for (int64_t row = y0; row < y1; row++) {
+            uint8_t *p = buf + ((size_t)row * (size_t)pw + (size_t)x0) * 4;
+            for (int64_t col = x0; col < x1; col++, p += 4) { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255; }
+        }
+    }
+    return 0;
+}
+
+// id \t app \t title \t x \t y \t w \t h, one window per line, front to back. Returns the
+// length, or -1 when it does not fit.
+int64_t redeye_window_list(uint8_t *out, size_t cap) {
+    if (ensure()) return 0;
+    static AWin wins[MAX_AWIN];
+    int n = all_windows(wins, MAX_AWIN);
+    size_t at = 0;
+    for (int i = 0; i < n; i++) {
+        char line[512];
+        int len = snprintf(line, sizeof line, "%u\t%s\t%s\t%ld\t%ld\t%ld\t%ld\n", wins[i].id, wins[i].app, wins[i].title,
+                           (long)wins[i].x, (long)wins[i].y, (long)wins[i].w, (long)wins[i].h);
+        if (len <= 0 || (size_t)len >= sizeof line) continue;
+        if (at + (size_t)len > cap) return -1;
+        memcpy(out + at, line, (size_t)len);
+        at += (size_t)len;
+    }
+    return (int64_t)at;
+}
+
+static void te_buffer(void *d, struct hyprland_toplevel_export_frame_v1 *f, uint32_t format, uint32_t w, uint32_t h, uint32_t stride) {
+    (void)f;
+    Shot *s = d;
+    if (!s->have_buffer) { s->format = format; s->w = w; s->h = h; s->stride = stride; s->have_buffer = 1; }
+}
+static void te_damage(void *d, struct hyprland_toplevel_export_frame_v1 *f, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    (void)d; (void)f; (void)x; (void)y; (void)w; (void)h;
+}
+static void te_flags(void *d, struct hyprland_toplevel_export_frame_v1 *f, uint32_t flags) { (void)f; ((Shot *)d)->flags = flags; }
+static void te_ready(void *d, struct hyprland_toplevel_export_frame_v1 *f, uint32_t hi, uint32_t lo, uint32_t ns) {
+    (void)f; (void)hi; (void)lo; (void)ns; ((Shot *)d)->done = 1;
+}
+static void te_failed(void *d, struct hyprland_toplevel_export_frame_v1 *f) { (void)f; ((Shot *)d)->failed = 1; }
+static void te_dmabuf(void *d, struct hyprland_toplevel_export_frame_v1 *f, uint32_t format, uint32_t w, uint32_t h) {
+    (void)d; (void)f; (void)format; (void)w; (void)h;
+}
+static void te_buffer_done(void *d, struct hyprland_toplevel_export_frame_v1 *f) {
+    Shot *s = d;
+    if (shot_make_buffer(s)) hyprland_toplevel_export_frame_v1_copy(f, s->buffer, 1);
+}
+static const struct hyprland_toplevel_export_frame_v1_listener te_listener = {
+    te_buffer, te_damage, te_flags, te_ready, te_failed, te_dmabuf, te_buffer_done,
+};
+
+// One window by its id. 0 ok, 5 no such window (or one that is never captured); otherwise the
+// codes of redeye_grab.
+//
+// On Hyprland the compositor hands over the window on its own (hyprland-toplevel-export):
+// nothing in front of it is in the picture. Not while the session is locked, though. Elsewhere Wayland has no way to capture one window
+// with wlr-screencopy, so the window's rectangle is taken from its display, and whatever is in
+// front of the window there is in the picture too (excluded apps are still blacked out).
+int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_w, uint32_t *out_h) {
+    if (ensure()) return 1;
+    static AWin wins[MAX_AWIN];
+    int n = all_windows(wins, MAX_AWIN);
+    AWin *win = NULL;
+    for (int i = 0; i < n && !win; i++) if (wins[i].id == id) win = &wins[i];
+    if (!win || excluded_app(win->app)) return 5;
+    int64_t mx = win->x + win->w / 2, my = win->y + win->h / 2;
+    for (int i = 0; i < rl_nout; i++) {
+        RlOutput *c = &rl_out[i];
+        if (mx >= c->lx && mx < c->lx + c->lw && my >= c->ly && my < c->ly + c->lh) rl_last_output = i;
+    }
+    // A locked session shows its lock screen, and that is all a capture may give: the export
+    // would hand over the window behind the lock, so it is not used then.
+    int locked = 0;
+    char *lk = hypr_request("j/locked");
+    if (lk) { locked = js_true(js_get(lk, "locked")); free(lk); }
+    if (g_toplevel_export && !locked && !getenv("REDEYE_NO_TOPLEVEL_EXPORT")) {
+        Shot s = {0};
+        struct hyprland_toplevel_export_frame_v1 *f = hyprland_toplevel_export_manager_v1_capture_toplevel(g_toplevel_export, 0, id);
+        hyprland_toplevel_export_frame_v1_add_listener(f, &te_listener, &s);
+        int rc = shot_wait(&s);
+        if (rc == 0 && !format_known(s.format)) rc = 1;
+        if (rc == 0 && (size_t)s.w * (size_t)s.h * 4 > len) rc = 4;
+        if (rc == 0) {
+            shot_rgba(&s, 0, 0, s.w, s.h, buf);
+            *out_w = s.w; *out_h = s.h;
+        }
+        shot_free(&s);
+        hyprland_toplevel_export_frame_v1_destroy(f);
+        wl_display_flush(rl_dpy);
+        if (rc == 0 || rc == 4) return rc;
+        if (dbg()) fprintf(stderr, "redeye: window export gave code %d, taking the window's rectangle instead\n", rc);
+    }
+    return redeye_grab(buf, len, win->x, win->y, win->w, win->h, out_w, out_h);
+}
+
+// ---------------------------------------------------------------------------------------------
 // The overlay: a layer-shell surface over one output, showing the frozen frame
 
 #define LOUPE 132.0
@@ -838,6 +1180,8 @@ static double rq_text(cairo_t *cr, int draw, const char *str, double x, double y
     return th;
 }
 // Lays the card out with its corner at ox,oy; draws it when `draw` is set. Returns the height.
+static const char *rq_footer;   // the last line; NULL for the picker's
+static int rq_seen;             // the picker showed the card in this process
 static double rq_card(cairo_t *cr, double ox, double oy, int draw) {
     const uint32_t white = 0xFFFFFF, soft = 0xB8BDC7, dim = 0x80858F, red = 0xFF5A5F, line = 0x2A2D33;
     const char *sans = "Inter, sans-serif", *mono = "JetBrains Mono, JetBrainsMono Nerd Font, monospace";
@@ -866,20 +1210,10 @@ static double rq_card(cairo_t *cr, double ox, double oy, int draw) {
                  sans, 10, PANGO_WEIGHT_NORMAL, dim, 2, 0) + 12;
     if (draw) { rq_color(cr, line); cairo_rectangle(cr, x, y, inner, 1); cairo_fill(cr); }
     y += 10;
-    y += rq_text(cr, draw, "Drag or click to share only that.  Esc to refuse.", x, y, inner, sans, 12, PANGO_WEIGHT_MEDIUM, white, 1, 1) + RQ_PAD;
+    y += rq_text(cr, draw, rq_footer ? rq_footer : "Drag or click to share only that.  Esc to refuse.", x, y, inner, sans, 12, PANGO_WEIGHT_MEDIUM, white, 1, 1) + RQ_PAD;
     return y - oy;
 }
-// Draws the card beside the pointer: on the side the magnifier is not using, kept on screen.
-static void rq_draw(cairo_t *cr, double bw, double bh, double px, double py, int loupe_right) {
-    if (!rq_active()) return;
-    double h = rq_card(cr, 0, 0, 0);
-    double x = loupe_right ? px - 24 - RQ_W : px + 24;
-    if (x < 8) x = px + 24;
-    if (x + RQ_W > bw - 8) x = px - 24 - RQ_W;
-    if (x < 8) x = 8;
-    double y = py + 24;
-    if (y + h > bh - 8) y = py - 24 - h;
-    if (y < 8) y = 8;
+static void rq_box(cairo_t *cr, double x, double y, double h) {
     double r = 10;
     cairo_new_sub_path(cr);
     cairo_arc(cr, x + RQ_W - r, y + r, r, -1.5708, 0);
@@ -893,6 +1227,31 @@ static void rq_draw(cairo_t *cr, double bw, double bh, double px, double py, int
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
     rq_card(cr, x, y, 1);
+}
+// Draws the card beside the pointer: on the side the magnifier is not using, kept on screen.
+static void rq_draw(cairo_t *cr, double bw, double bh, double px, double py, int loupe_right) {
+    if (!rq_active()) return;
+    double h = rq_card(cr, 0, 0, 0);
+    double x = loupe_right ? px - 24 - RQ_W : px + 24;
+    if (x < 8) x = px + 24;
+    if (x + RQ_W > bw - 8) x = px - 24 - RQ_W;
+    if (x < 8) x = 8;
+    double y = py + 24;
+    if (y + h > bh - 8) y = py - 24 - h;
+    if (y < 8) y = 8;
+    rq_box(cr, x, y, h);
+}
+// For the confirm step (ui_linux.c): whether a request is in progress, whether the picker
+// already showed its card, and the card on its own with another last line.
+int rl_request_active(void) { return rq_active(); }
+int rl_request_seen(void) { return rq_seen; }
+double rl_request_card(cairo_t *cr, double x, double y, int draw, const char *footer) {
+    const char *before = rq_footer;
+    rq_footer = footer;
+    double h = rq_card(cr, 0, 0, 0);
+    if (draw) rq_box(cr, x + 0.5, y + 0.5, h);
+    rq_footer = before;
+    return h;
 }
 // Test aid: the card alone, as a PNG.
 int32_t redeye_request_snapshot(const uint8_t *path, size_t n) {
@@ -1293,6 +1652,7 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     else if (ov.lw > 0) wl_surface_set_buffer_scale(ov.surf, (int32_t)((pw + (uint32_t)ov.lw / 2) / (uint32_t)ov.lw));
 
     rl_input_add(ov.surf, ov_pointer, ov_key, NULL, "crosshair");
+    if (rq_active()) rq_seen = 1;
     rl_last_output = (int)index;
 
     wl_surface_commit(ov.surf);   // the first commit, without a buffer, asks for a configure
@@ -1378,16 +1738,4 @@ void redeye_overlay_close(void) {
     memset(&ov, 0, sizeof ov);
     // Make sure the overlay is gone from the screen before the caller goes on.
     wl_display_roundtrip(rl_dpy);
-}
-
-// ---- Stubs carried from the parent tree (not built on Linux yet) ----
-// No confirm step on this system yet: the pick itself is the consent.
-int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) { (void)png; (void)len; return 1; }
-
-// The agent commands' window list, single-window capture and never-capture list are not built
-// on this system yet.
-void redeye_grab_exclude(const uint8_t *names, size_t n) { (void)names; (void)n; }
-int64_t redeye_window_list(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_w, uint32_t *out_h) {
-    (void)buf; (void)len; (void)id; (void)out_w; (void)out_h; return 1;
 }

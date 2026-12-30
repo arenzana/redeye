@@ -27,7 +27,10 @@ from `pkg-config --cflags pangocairo` there.
 | Clipboard | PNG, served by a small background process until something else is copied; falls back to `wl-copy` |
 | `--save`, `--out` | Same as the other systems (`~/Pictures/Redeye`) |
 | `redeye app` | The tray app: a tray item with a menu, Settings, the first-run walkthrough, and a corner preview after each shot (Save, Mark Up, Close, or drag it out as a file) |
-| Agent requests | `redeye area --agent ... --want ... --reason ...` shows the request card next to the pointer |
+| `redeye agent pick` | The request card next to the pointer while you pick, then the corner preview with only Share with Agent and Cancel |
+| `redeye agent windows` | The windows on screen (Hyprland and Sway), without the apps on the never list |
+| `redeye agent capture` | One window by id or app. On Hyprland the compositor hands over the window on its own (`hyprland-toplevel-export`). On Sway, and on Hyprland while the session is locked, Redeye takes the window's rectangle from the display instead, so whatever is in front of the window is in the picture |
+| Never list | Windows of `agents_never` apps are blacked out of every agent capture and refused by name. App names are the window class or app id (`hyprctl clients`, `swaymsg -t get_tree`), such as `1Password` or `org.keepassxc.KeePassXC` |
 
 Which display the pointer is on and the list of windows come from Hyprland's IPC socket. On other
 compositors Redeye uses the first display and a click does not pick a window.

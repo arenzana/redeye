@@ -45,6 +45,13 @@ void rl_input_remove(struct wl_surface *surf);
 // Puts data on the clipboard under one MIME type, served by a background process. 0 on success.
 int rl_copy(const char *mime, const uint8_t *data, size_t len);
 
+// The agent request card (host_linux.c), for the confirm step.
+#define RL_CARD_W 340
+struct _cairo;
+int rl_request_active(void);
+int rl_request_seen(void);
+double rl_request_card(struct _cairo *cr, double x, double y, int draw, const char *footer);
+
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 
 #endif

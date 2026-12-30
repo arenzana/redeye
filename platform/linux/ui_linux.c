@@ -37,6 +37,7 @@ enum {
     ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_CHECK = 5,
     // Handled here, never sent to the core.
     LOCAL_COPY_BIND = 0x1000, LOCAL_THUMB_REVEAL, LOCAL_THUMB_MARKUP, LOCAL_THUMB_CLOSE,
+    LOCAL_CONFIRM_SHARE, LOCAL_CONFIRM_CANCEL,
 };
 
 #define BUS_NAME "org.arenzana.Redeye"
@@ -593,7 +594,7 @@ static struct {
 } st = { .copy = 1, .icon = 1, .loupe = 1 };
 
 #define SET_W 520
-#define SET_H 668
+#define SET_H 654
 static void hline(cairo_t *cr, double y) {
     rgb(cr, C_LINE);
     cairo_rectangle(cr, 36, y, SET_W - 72, 1);
@@ -619,18 +620,18 @@ static void settings_paint(Win *w, cairo_t *cr) {
     text(cr, st.line, 46, 178 + (50 - lh) / 2, MONO, 11.5, PANGO_WEIGHT_NORMAL, C_SOFT, SET_W - 72 - 80 - 22, 2, 2, NULL);
     text(cr, "Agent requests take the whole screen at once: no card, no picking. Still logged.", 60, 298, SANS, 12,
          PANGO_WEIGHT_NORMAL, C_DIM, SET_W - 96, 0, 2, NULL);
-    hline(cr, 358);
+    hline(cr, 344);
 
-    text(cr, "After capture", 36, 374, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    text(cr, "After capture", 36, 360, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
     char shown[1024];
     size_t hl = strlen(home());
     if (hl > 0 && !strncmp(st.folder, home(), hl) && (st.folder[hl] == '/' || st.folder[hl] == 0)) snprintf(shown, sizeof shown, "~%s", st.folder + hl);
     else snprintf(shown, sizeof shown, "%s", st.folder);
-    text(cr, shown, 60, 465, SANS, 13, PANGO_WEIGHT_NORMAL, C_DIM, 230, 1, 0, NULL);
-    hline(cr, 508);
+    text(cr, shown, 60, 451, SANS, 13, PANGO_WEIGHT_NORMAL, C_DIM, 230, 1, 0, NULL);
+    hline(cr, 494);
 
-    text(cr, "System", 36, 524, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
-    hline(cr, 608);
+    text(cr, "System", 36, 510, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    hline(cr, 594);
 }
 static void settings_sync(void) {
     if (!st.built) return;
@@ -648,14 +649,14 @@ static void settings_build(void) {
     st.c_bind = win_add(w, CTL_BUTTON, SET_W - 36 - 72, 187, 72, BTN_H, "Copy", LOCAL_COPY_BIND, 0);
     st.c_loupe = win_add(w, CTL_CHECK, 36, 240, 320, 28, "Show the magnifier while picking", ACT_LOUPE, 0);
     st.c_agents = win_add(w, CTL_CHECK, 36, 268, 320, 28, "Let agents capture without asking", ACT_AGENTS_FREE, 0);
-    st.c_copy = win_add(w, CTL_CHECK, 36, 396, 300, 28, "Copy to clipboard", ACT_COPY, 0);
-    st.c_save = win_add(w, CTL_CHECK, 36, 426, 300, 28, "Also save a file every time", ACT_SAVE, 0);
+    st.c_copy = win_add(w, CTL_CHECK, 36, 382, 300, 28, "Copy to clipboard", ACT_COPY, 0);
+    st.c_save = win_add(w, CTL_CHECK, 36, 412, 300, 28, "Also save a file every time", ACT_SAVE, 0);
     double ow = button_width("Open"), cw = button_width("Choose…");
-    win_add(w, CTL_BUTTON, SET_W - 36 - ow - 8 - cw, 458, cw, BTN_H, "Choose…", ACT_CHOOSE, 0);
-    win_add(w, CTL_BUTTON, SET_W - 36 - ow, 458, ow, BTN_H, "Open", ACT_OPEN, 0);
-    st.c_login = win_add(w, CTL_CHECK, 36, 546, 300, 28, "Start Redeye at login", ACT_LOGIN, 0);
-    st.c_icon = win_add(w, CTL_CHECK, 36, 574, 300, 28, "Show Redeye in the tray", ACT_ICON, 0);
-    win_add(w, CTL_BUTTON, 36, 622, button_width("Show Welcome Guide"), BTN_H, "Show Welcome Guide", ACT_GUIDE, 0);
+    win_add(w, CTL_BUTTON, SET_W - 36 - ow - 8 - cw, 444, cw, BTN_H, "Choose…", ACT_CHOOSE, 0);
+    win_add(w, CTL_BUTTON, SET_W - 36 - ow, 444, ow, BTN_H, "Open", ACT_OPEN, 0);
+    st.c_login = win_add(w, CTL_CHECK, 36, 532, 300, 28, "Start Redeye at login", ACT_LOGIN, 0);
+    st.c_icon = win_add(w, CTL_CHECK, 36, 560, 300, 28, "Show Redeye in the tray", ACT_ICON, 0);
+    win_add(w, CTL_BUTTON, 36, 608, button_width("Show Welcome Guide"), BTN_H, "Show Welcome Guide", ACT_GUIDE, 0);
     st.built = 1;
 }
 static void settings_refresh(void) {
@@ -806,6 +807,7 @@ void redeye_relaunch(void) {}
 #define TH_H 216
 static struct {
     int open, configured, dirty, saved, output;
+    int confirm, answer;         // the agent confirm step: answer -1 waiting, 1 share, 0 cancel
     struct wl_surface *surf;
     struct zwlr_layer_surface_v1 *layer;
     struct wl_callback *frame_cb;
@@ -897,7 +899,11 @@ static void thumb_layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint
     if (!th.frame_cb) thumb_draw();
 }
 void redeye_thumb_close(void);
-static void thumb_layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; redeye_thumb_close(); }
+static void thumb_layer_closed(void *d, struct zwlr_layer_surface_v1 *l) {
+    (void)d; (void)l;
+    if (th.confirm && th.answer < 0) th.answer = 0;   // taken away by the compositor: not a yes
+    redeye_thumb_close();
+}
 static const struct zwlr_layer_surface_v1_listener thumb_layer_listener = { thumb_layer_configure, thumb_layer_closed };
 
 // Dragging the preview out hands the shot to another app, as a file and as PNG data.
@@ -1021,7 +1027,7 @@ static void thumb_pointer(void *ud, int kind, double x, double y, uint32_t butto
         th.down = at; th.down_x = x; th.down_y = y; th.press_serial = serial;
         double bx, by, bw, bh;
         thumb_image_rect(&bx, &by, &bw, &bh);
-        th.pressed_image = at < 0 && x >= bx && x < bx + bw && y >= by && y < by + bh;
+        th.pressed_image = !th.confirm && at < 0 && x >= bx && x < bx + bw && y >= by && y < by + bh;
     } else if (kind == RL_UP && button == 0x110) {
         int was = th.down;
         th.down = -1; th.pressed_image = 0;
@@ -1031,43 +1037,67 @@ static void thumb_pointer(void *ud, int kind, double x, double y, uint32_t butto
 }
 
 static void thumb_forget(void);
-// Shows the preview for a new shot (replacing any earlier one). `saved` says a file was already
-// written, so the first button offers the folder instead of saving again.
-void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
-    redeye_thumb_close();
+// Takes a copy of the PNG and decodes it for drawing. 0 ok.
+static int thumb_load(const uint8_t *png, size_t len) {
     free(th.png);
     th.png = malloc(len ? len : 1);
-    if (!th.png) return;
+    if (!th.png) return 1;
     memcpy(th.png, png, len);
     th.png_len = len;
     if (th.image) { cairo_surface_destroy(th.image); th.image = NULL; }
     Reader r = { th.png, th.png_len, 0 };
     th.image = cairo_image_surface_create_from_png_stream(png_read, &r);
-    if (cairo_surface_status(th.image) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(th.image); th.image = NULL; return; }
-    th.saved = saved != 0;
+    if (cairo_surface_status(th.image) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(th.image); th.image = NULL; return 1; }
     th.output = rl_last_output >= 0 && rl_last_output < rl_nout ? rl_last_output : 0;
+    th.hover = -1; th.down = -1;
+    return 0;
+}
+static void thumb_button(int i, double x, double w, const char *label, uint32_t action, int main) {
+    th.ctl[i] = (Ctl){ CTL_BUTTON, x, TH_H - 12 - 28, w, 28, "", action, 0, main, 0 };
+    snprintf(th.ctl[i].label, sizeof th.ctl[i].label, "%s", label);
+}
+static void thumb_write_snapshot(const char *path) {
+    cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, TH_W * 2, TH_H * 2);
+    cairo_t *cr = cairo_create(cs);
+    cairo_scale(cr, 2, 2);
+    thumb_render(cr);
+    cairo_destroy(cr);
+    cairo_surface_write_to_png(cs, path);
+    cairo_surface_destroy(cs);
+}
+// Puts the preview on screen: bottom left of the display the shot came from.
+static void thumb_map(void) {
+    th.surf = wl_compositor_create_surface(rl_comp);
+    th.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, th.surf, rl_out[th.output].out,
+                                                     ZWLR_LAYER_SHELL_V1_LAYER_TOP, "redeye-preview");
+    zwlr_layer_surface_v1_add_listener(th.layer, &thumb_layer_listener, NULL);
+    zwlr_layer_surface_v1_set_size(th.layer, TH_W, TH_H);
+    zwlr_layer_surface_v1_set_anchor(th.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+    zwlr_layer_surface_v1_set_margin(th.layer, 0, 0, 20, 20);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(th.layer, 0);   // never takes the keyboard
+    rl_input_add(th.surf, thumb_pointer, NULL, NULL, "default");
+    th.configured = 0; th.dirty = 0; th.frame_cb = NULL;
+    th.open = 1;
+    wl_surface_commit(th.surf);
+    wl_display_flush(rl_dpy);
+}
 
+// Shows the preview for a new shot (replacing any earlier one). `saved` says a file was already
+// written, so the first button offers the folder instead of saving again.
+void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
+    redeye_thumb_close();
+    th.confirm = 0;
+    if (thumb_load(png, len) != 0) return;
+    th.saved = saved != 0;
     const char *first = th.saved ? "Show in Folder" : "Save";
     memset(th.ctl, 0, sizeof th.ctl);
-    double y = TH_H - 12 - 28, fw = button_width(first) - 8, mw = button_width("Mark Up") - 8, cw = button_width("Close") - 8;
-    th.ctl[0] = (Ctl){ CTL_BUTTON, 12, y, fw, 28, "", th.saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 0, 1, 0 };
-    th.ctl[1] = (Ctl){ CTL_BUTTON, 12 + fw + 8, y, mw, 28, "", LOCAL_THUMB_MARKUP, 0, 0, 0 };
-    th.ctl[2] = (Ctl){ CTL_BUTTON, TH_W - 12 - cw, y, cw, 28, "", LOCAL_THUMB_CLOSE, 0, 0, 0 };
-    snprintf(th.ctl[0].label, sizeof th.ctl[0].label, "%s", first);
-    snprintf(th.ctl[1].label, sizeof th.ctl[1].label, "Mark Up");
-    snprintf(th.ctl[2].label, sizeof th.ctl[2].label, "Close");
-    th.hover = -1; th.down = -1;
+    double fw = button_width(first) - 8, mw = button_width("Mark Up") - 8, cw = button_width("Close") - 8;
+    thumb_button(0, 12, fw, first, th.saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 1);
+    thumb_button(1, 12 + fw + 8, mw, "Mark Up", LOCAL_THUMB_MARKUP, 0);
+    thumb_button(2, TH_W - 12 - cw, cw, "Close", LOCAL_THUMB_CLOSE, 0);
 
     const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
-    if (shot) {
-        cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, TH_W * 2, TH_H * 2);
-        cairo_t *cr = cairo_create(cs);
-        cairo_scale(cr, 2, 2);
-        thumb_render(cr);
-        cairo_destroy(cr);
-        cairo_surface_write_to_png(cs, shot);
-        cairo_surface_destroy(cs);
-    }
+    if (shot) thumb_write_snapshot(shot);
     if (g_hidden() || rl_ensure() || !rl_layer_shell) return;
 
     // A private temporary copy, for Mark Up and for dragging out as a file.
@@ -1085,20 +1115,113 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
              tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     int fd = open(th.file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd >= 0) { write_all(fd, th.png, th.png_len); close(fd); } else th.file[0] = 0;
+    thumb_map();
+}
 
-    th.surf = wl_compositor_create_surface(rl_comp);
-    th.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, th.surf, rl_out[th.output].out,
-                                                     ZWLR_LAYER_SHELL_V1_LAYER_TOP, "redeye-preview");
-    zwlr_layer_surface_v1_add_listener(th.layer, &thumb_layer_listener, NULL);
-    zwlr_layer_surface_v1_set_size(th.layer, TH_W, TH_H);
-    zwlr_layer_surface_v1_set_anchor(th.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-    zwlr_layer_surface_v1_set_margin(th.layer, 0, 0, 20, 20);
-    zwlr_layer_surface_v1_set_keyboard_interactivity(th.layer, 0);   // never takes the keyboard
-    rl_input_add(th.surf, thumb_pointer, NULL, NULL, "default");
-    th.configured = 0; th.dirty = 0; th.frame_cb = NULL;
-    th.open = 1;
-    wl_surface_commit(th.surf);
+// The request card as its own surface above the preview, for a request that had no picker.
+static struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; int w, h; } card;
+#define CARD_FOOTER "Nothing is shared until you choose below."
+static void card_paint(cairo_t *cr) {
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    rl_request_card(cr, 0, 0, 1, CARD_FOOTER);
+}
+static void card_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
+    (void)d; (void)w; (void)h;
+    zwlr_layer_surface_v1_ack_configure(l, serial);
+    int scale = draw_scale(th.output);
+    cairo_surface_t *cs = NULL;
+    Buf *b = buf_new(card.w * scale, card.h * scale, &cs);
+    if (!b) return;
+    cairo_t *cr = cairo_create(cs);
+    cairo_scale(cr, scale, scale);
+    card_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(cs);
+    cairo_surface_destroy(cs);
+    wl_surface_set_buffer_scale(card.surf, scale);
+    wl_surface_attach(card.surf, b->b, 0, 0);
+    wl_surface_damage_buffer(card.surf, 0, 0, card.w * scale, card.h * scale);
+    wl_surface_commit(card.surf);
+}
+static void card_close(void) {
+    if (card.layer) { zwlr_layer_surface_v1_destroy(card.layer); card.layer = NULL; }
+    if (card.surf) { wl_surface_destroy(card.surf); card.surf = NULL; }
+}
+static void card_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; card_close(); }
+static const struct zwlr_layer_surface_v1_listener card_listener = { card_configure, card_closed };
+static void card_size(void) {
+    cairo_surface_t *probe = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    cairo_t *pc = cairo_create(probe);
+    card.w = RL_CARD_W + 1;
+    card.h = (int)ceil(rl_request_card(pc, 0, 0, 0, CARD_FOOTER)) + 1;
+    cairo_destroy(pc); cairo_surface_destroy(probe);
+}
+
+// The last step of an agent request: the shot in the corner with two choices and nothing else
+// (no dragging out, no other buttons). Blocks until the person chooses. 1 = share with the
+// agent, 0 = cancel. Runs in the command's own process, not in the tray app.
+int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
+    redeye_thumb_close();
+    if (thumb_load(png, len) != 0) return 0;
+    th.confirm = 1; th.answer = -1; th.saved = 0;
+    th.file[0] = 0;   // nothing to drag out
+    memset(th.ctl, 0, sizeof th.ctl);
+    double sw = button_width("Share with Agent") - 8, cw = button_width("Cancel") - 8;
+    thumb_button(0, 12, sw, "Share with Agent", LOCAL_CONFIRM_SHARE, 1);
+    thumb_button(1, TH_W - 12 - cw, cw, "Cancel", LOCAL_CONFIRM_CANCEL, 0);
+    th.ctl[2].hidden = 1;
+    // No picker came first (a window was asked for by name): the request card goes above the
+    // preview, so who is asking and why is on screen with the two choices.
+    int with_card = rl_request_active() && !rl_request_seen();
+    if (with_card) card_size();
+
+    const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
+    if (shot) {
+        thumb_write_snapshot(shot);
+        if (with_card) {
+            char path[4200];
+            snprintf(path, sizeof path, "%s.card.png", shot);
+            cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, card.w * 2, card.h * 2);
+            cairo_t *cr = cairo_create(cs);
+            cairo_scale(cr, 2, 2);
+            card_paint(cr);
+            cairo_destroy(cr);
+            cairo_surface_write_to_png(cs, path);
+            cairo_surface_destroy(cs);
+        }
+    }
+    // Nobody can answer what is not shown: that is a no.
+    if (g_hidden() || rl_ensure() || !rl_layer_shell) { th.confirm = 0; return 0; }
+
+    thumb_map();
+    if (with_card) {
+        card.surf = wl_compositor_create_surface(rl_comp);
+        card.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, card.surf, rl_out[th.output].out,
+                                                           ZWLR_LAYER_SHELL_V1_LAYER_TOP, "redeye-request");
+        zwlr_layer_surface_v1_add_listener(card.layer, &card_listener, NULL);
+        zwlr_layer_surface_v1_set_size(card.layer, (uint32_t)card.w, (uint32_t)card.h);
+        zwlr_layer_surface_v1_set_anchor(card.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+        zwlr_layer_surface_v1_set_margin(card.layer, 0, 0, 20 + TH_H + 10, 20);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(card.layer, 0);
+        // The card is only to be read: clicks go through it.
+        struct wl_region *none = wl_compositor_create_region(rl_comp);
+        wl_surface_set_input_region(card.surf, none);
+        wl_region_destroy(none);
+        wl_surface_commit(card.surf);
+    }
     wl_display_flush(rl_dpy);
+    while (th.answer < 0) {
+        if (ui_wait(-1) < 0) { th.answer = 0; break; }
+    }
+    int answer = th.answer == 1;
+    card_close();
+    redeye_thumb_close();
+    th.confirm = 0;
+    if (rl_dpy) wl_display_roundtrip(rl_dpy);
+    return answer;
 }
 
 // Writes the previewed shot to `path`. 0 on success.
@@ -1143,6 +1266,8 @@ static void local_action(uint32_t action) {
     } else if (action == LOCAL_THUMB_REVEAL) { redeye_post_action(ACT_OPEN, 0); redeye_thumb_close(); }
     else if (action == LOCAL_THUMB_MARKUP) { thumb_markup(); redeye_thumb_close(); }
     else if (action == LOCAL_THUMB_CLOSE) redeye_thumb_close();
+    else if (action == LOCAL_CONFIRM_SHARE) th.answer = 1;
+    else if (action == LOCAL_CONFIRM_CANCEL) th.answer = 0;
 }
 
 // ---------------------------------------------------------------------------------------------
