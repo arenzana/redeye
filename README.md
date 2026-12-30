@@ -89,7 +89,7 @@ The menu bar icon can be hidden; opening Redeye again from a launcher brings Set
 In the overlay: drag for an area, click for a window, Space for the whole screen, Esc or a right
 click to cancel.
 
-Exit codes: 0 done or cancelled, 1 the capture failed, 2 command not built yet, 64 bad arguments, 77 screen
+Exit codes: 0 done, 1 the capture failed, 2 command not built yet, 3 cancelled by the user, 64 bad arguments, 77 screen
 recording not allowed.
 
 ## Build

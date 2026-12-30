@@ -6,7 +6,7 @@ const USAGE: str = "redeye ${VERSION}
 
   redeye area [--save] [--out FILE] [--no-copy]
         Freeze the screen under the pointer. Drag an area, click a window,
-        Space for the whole screen, Esc to cancel.
+        Space for the whole screen, Esc to cancel (exit code 3).
         For agents: --agent NAME --want WHAT --reason WHY [--session ID]
         shows the person who is asking and why, next to the pointer, and
         logs the request to ~/.local/state/redeye/agent.log.
@@ -268,7 +268,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             BadUsage {} => { std.sys.Stdio.eprintln(USAGE); 64 },
             NoPermission {} => { std.sys.Stdio.eprintln("redeye: screen recording is not allowed. Run: redeye permission"); 77 },
             CaptureFailed { why } => { std.sys.Stdio.eprintln("redeye: the capture failed: ${why}"); 1 },
-            Cancelled {} => { std.sys.Stdio.eprintln("redeye: cancelled"); 0 },
+            // Its own code, so a script or an agent can tell "the person said no" from "done".
+            Cancelled {} => { std.sys.Stdio.eprintln("redeye: cancelled by the user"); 3 },
             NotBuilt {} => { std.sys.Stdio.eprintln("redeye: that command is not built yet (docs/ROADMAP.md)"); 2 },
             std.sys.IoError { .. } => 1,
         }

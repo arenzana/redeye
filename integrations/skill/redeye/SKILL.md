@@ -30,8 +30,8 @@ read the file.
 
 - Say first, in one line, what you want to see and why. The overlay appears on their screen.
 - `--no-copy` leaves their clipboard alone. Always pass it.
-- If the user presses Esc, the command prints `redeye: cancelled`, exits 0, and writes no file.
-  Check that the file exists. A cancel is a "no": do not ask again unless they tell you to, and
+- If the user presses Esc, the command exits with code 3, prints `redeye: cancelled by the user`
+  and writes no file. A cancel is a "no": do not ask again unless they tell you to, and
   do not fall back to another capture tool.
 - Delete the file when you are done with it.
 
@@ -62,9 +62,10 @@ reason to capture more often or more than you need.
 
 | Code | Meaning |
 |---|---|
-| 0 | Done, or cancelled by the user (no file written) |
+| 0 | Done: the file is written |
 | 1 | Capture failed |
 | 2 | That command is not built yet |
+| 3 | The user refused or cancelled. No file is written. Stop; do not retry or work around it |
 | 64 | Wrong usage |
 | 77 | Redeye does not have permission to see the screen |
 
