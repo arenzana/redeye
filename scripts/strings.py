@@ -163,6 +163,7 @@ ROWS = [
  ("Redo", "Rehacer", "Rétablir", "Wiederholen", "重做"),
  ("Close again to discard your marks", "Cierra otra vez para descartar las anotaciones", "Fermez à nouveau pour abandonner vos annotations", "Zum Verwerfen erneut schließen", "再次关闭即放弃标注"),
  ("Press Esc again to discard your marks", "Pulsa Esc otra vez para descartar las anotaciones", "Appuyez encore sur Échap pour abandonner vos annotations", "Zum Verwerfen erneut Esc drücken", "再按一次 Esc 即放弃标注"),
+ ("Scrolling Capture: drag over the part that scrolls", "Captura con desplazamiento: arrastra sobre la parte que se desplaza", "Capture défilante : tracez la zone qui défile", "Scrollaufnahme: Ziehe über den Teil, der scrollt", "滚动截图：拖动选择可滚动的区域"),
  ("Scroll slowly through the area", "Desplázate despacio por el área", "Faites défiler la zone lentement", "Langsam durch den Bereich scrollen", "在区域内缓慢滚动"),
  ("Too fast: scroll back a little", "Demasiado rápido: retrocede un poco", "Trop vite : revenez un peu en arrière", "Zu schnell: etwas zurückscrollen", "太快了：请往回滚动一点"),
 ]

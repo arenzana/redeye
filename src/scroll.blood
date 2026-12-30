@@ -1,0 +1,139 @@
+namespace redeye
+
+// What scrolling capture shows while it runs: a panel beside the area that says what is going on,
+// with the picture so far, and Done and Cancel. Where there is no room for it, a small bar.
+
+const PANEL_W: f64 = 290.0
+const PANEL_H: f64 = 460.0
+const BAR_H: f64 = 48.0
+
+pub const SCROLL_DONE: u32 = 1
+pub const SCROLL_CANCEL: u32 = 2
+
+/// The panel's state: its size in pixels, pixels per point, and what the pointer is on.
+pub struct Side { w: u64, h: u64, k: f64, full: bool, over: u32, pressed: u32, lost: bool, start: u64, buttons: Vec<Button> }
+
+/// The width of the small bar in points, with room for the longest message.
+fn bar_width() -> f64 needs { Host } {
+    let a = label(tr("Scroll slowly through the area"), 13.0, FACE_LABEL).w
+    let b = label(tr("Too fast: scroll back a little"), 13.0, FACE_LABEL).w
+    let t = label(tr("Scrolling Capture"), 13.0, FACE_STRONG).w
+    let d = label(tr("Done"), 13.0, FACE_STRONG).w + label(tr("Cancel"), 13.0, FACE_STRONG).w
+    (if a > b { a } else { b }).to_f64() + t.to_f64() + d.to_f64() + 140.0
+}
+
+fn Side.push_button(mut v: Side, mut s: Surface, id: u32, name: str, x: f64, y: f64, w: f64, main: bool) needs { Host } {
+    let h = 30.0 * v.k
+    let hot = v.over == id
+    let face = if main { if hot { 0xD8444A } else { RED_FILL } } else if hot { 0x3A3E46 } else { EDGE }
+    round_rect(mut s, x, y, w, h, 7.0 * v.k, 0.0, ink(face))
+    let l = label(tr(name), 13.0 * v.k, FACE_STRONG)
+    put(mut s, l, x + (w - l.w.to_f64()) / 2.0, y + (h - l.h.to_f64()) / 2.0, 0xFFFFFF)
+    v.buttons.push(Button { id, x, y, w, h })
+}
+
+/// Which rows of the picture the preview starts at: the top while all of it fits, then so that the
+/// newest rows are at the bottom.
+fn preview_from(rows: f64, room: f64) -> f64 { if rows > room { rows - room } else { 0.0 } }
+
+/// Paints the panel. `rows` is the picture so far, `w` pixels wide.
+fn paint_side(mut v: Side, rows: [u8], w: u64) -> Surface needs { Host } {
+    let s = Surface.new(v.w, v.h, PANEL)
+    let k = v.k
+    let tall = if w > 0 { rows.len / (w * 4) } else { 0 }
+    let ww = v.w.to_f64()
+    let wh = v.h.to_f64()
+    v.buttons.clear()
+    let title = label(tr("Scrolling Capture"), 13.0 * k, FACE_STRONG)
+    let started = v.lost || tall > 0
+    if v.start == 0 { v.start = tall }
+    let note = if v.lost { tr("Too fast: scroll back a little") } else if !v.full && tall > v.start { "${tall} px" } else { tr("Scroll slowly through the area") }
+    let say = label(note, 12.0 * k, FACE_LABEL)
+    let tone = if v.lost { 0xFF8A8E } else { DIM }
+    let size = label("${tall} px", 12.0 * k, FACE_MONO)
+    let sq = 7.0 * k
+    if !v.full {
+        let mid = wh / 2.0
+        fill_rect(mut s, 16.0 * k, mid - sq / 2.0, sq, sq, ink(RED))
+        put(mut s, title, 31.0 * k, mid - title.h.to_f64() / 2.0, 0xFFFFFF)
+        // Once rows arrive the height is the news; until then, and when lost, the message is.
+        put(mut s, say, 45.0 * k + title.w.to_f64(), mid - say.h.to_f64() / 2.0, tone)
+        let bw = label(tr("Cancel"), 13.0 * k, FACE_STRONG).w.to_f64() + 24.0 * k
+        let dw = label(tr("Done"), 13.0 * k, FACE_STRONG).w.to_f64() + 24.0 * k
+        v.push_button(mut s, SCROLL_DONE, "Done", ww - bw - dw - 18.0 * k, 9.0 * k, dw, true)
+        v.push_button(mut s, SCROLL_CANCEL, "Cancel", ww - bw - 10.0 * k, 9.0 * k, bw, false)
+        return s
+    }
+    let pad = 14.0 * k
+    fill_rect(mut s, pad, 18.0 * k, sq, sq, ink(RED))
+    put(mut s, title, pad + 15.0 * k, 21.5 * k - title.h.to_f64() / 2.0, 0xFFFFFF)
+    if started { put(mut s, size, ww - pad - size.w.to_f64(), 21.5 * k - size.h.to_f64() / 2.0, TEXT) }
+    put(mut s, say, pad, 38.0 * k, tone)
+    // The picture so far.
+    let top = 62.0 * k
+    let foot = wh - 58.0 * k
+    let bw = ww - pad * 2.0
+    let bh = foot - top
+    round_rect(mut s, pad, top, bw, bh, 5.0 * k, 0.0, ink(BG))
+    if tall > 0 && bh > 1.0 {
+        let z = lo(bw / w.to_f64(), 1.0)
+        let room = bh / z
+        let from = preview_from(tall.to_f64(), room)
+        let iw = w.to_f64() * z
+        let ih = lo((tall.to_f64() - from) * z, bh)
+        draw_rows(mut s, rows, w, tall, 0.0, from, z, (pad + (bw - iw) / 2.0).floor(), top.floor(), iw, ih)
+    }
+    if v.lost { round_rect(mut s, pad, top, bw, bh, 5.0 * k, 2.0 * k, ink(0xFF8A8E)) }
+    let half = (bw - 8.0 * k) / 2.0
+    v.push_button(mut s, SCROLL_DONE, "Done", pad, wh - 44.0 * k, half, true)
+    v.push_button(mut s, SCROLL_CANCEL, "Cancel", pad + half + 8.0 * k, wh - 44.0 * k, half, false)
+    s
+}
+
+fn show_side(mut v: Side, rows: [u8], w: u64) needs { Host } {
+    let s = paint_side(mut v, rows, w)
+    Host.scroll_present(s.px, s.w.to_u32(), s.h.to_u32())
+}
+
+/// Opens the frame around the area and the panel beside it. None when neither can be shown.
+fn open_side(area: Rect, index: u32) -> Option<Side> needs { Host } {
+    let how = Host.scroll_open(area.x, area.y, area.w, area.h, index, PANEL_W.to_u32(), PANEL_H.to_u32(), bar_width().ceil().to_u32(), BAR_H.to_u32())
+    if how <= 0 { return .None }
+    let w: u32 = 1
+    let h: u32 = 1
+    let k: f64 = 1.0
+    Host.scroll_size(mut w, mut h, mut k)
+    .Some(Side { w: w.to_u64(), h: h.to_u64(), k, full: how == 1, over: 0, pressed: 0, lost: false, start: 0, buttons: Vec.new() })
+}
+
+/// Takes in the pointer and keys for up to `wait_ms`. 0 go on, or SCROLL_DONE or SCROLL_CANCEL.
+/// `dirty` becomes true when the panel has to be painted again.
+fn Side.listen(mut v: Side, wait_ms: u32, mut dirty: bool) -> u32 needs { Host } {
+    let ev = Input { kind: 0, key: 0, mods: 0, ch: 0, x: 0.0, y: 0.0 }
+    let wait = wait_ms
+    let left: u32 = 64
+    while left > 0 {
+        left -= 1
+        Host.scroll_event(mut ev, wait)
+        wait = 0
+        if ev.kind == IN_NONE { return 0 }
+        if ev.kind == IN_CLOSE || (ev.kind == IN_KEY && ev.key == KEY_ESCAPE) { return SCROLL_CANCEL }
+        if ev.kind == IN_KEY || ev.kind == IN_TEXT || ev.kind == IN_WHEEL || ev.kind == IN_SIZE { continue }
+        let at: u32 = 0
+        for b in v.buttons { if ev.x >= b.x && ev.x < b.x + b.w && ev.y >= b.y && ev.y < b.y + b.h { at = b.id } }
+        if at != v.over { v.over = at; dirty = true }
+        if ev.kind == IN_DOWN { v.pressed = at }
+        if ev.kind == IN_UP {
+            let was = v.pressed
+            v.pressed = 0
+            if was != 0 && was == at { return was }
+        }
+    }
+    0
+}
+
+test "the preview follows the newest rows once they no longer fit" {
+    assert preview_from(300.0, 500.0) == 0.0
+    assert preview_from(500.0, 500.0) == 0.0
+    assert preview_from(1800.0, 500.0) == 1300.0
+}

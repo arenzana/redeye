@@ -1,12 +1,11 @@
-// Scrolling capture on Linux: a thin frame around the area and a small bar with Done and Cancel, both
-// layer-shell surfaces. The frame lets clicks and scrolling through. Wayland has no way to leave a
+// Scrolling capture on Linux: a thin frame around the area and a panel beside it that the core paints
+// (src/scroll.blood), both layer-shell surfaces. The frame lets clicks and scrolling through. Wayland has no way to leave a
 // surface out of a screen copy, so both stay outside the area; see `inside` for when they cannot.
 // There is no Esc: Wayland gives keys to the app in front, and taking them would stop the person
 // from scrolling with the keyboard.
 #define _GNU_SOURCE
 #include <cairo.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wayland-client.h>
@@ -14,8 +13,8 @@
 #include "protocols/viewporter.h"
 #include "protocols/wlr-layer-shell-unstable-v1.h"
 #include "redeye_linux.h"
+#include "../common/canvas_script.h"
 
-#define T(english) redeye_tr(english)
 #define BAR_H 48
 #define GAP 12
 #define STRIP (BAR_H + 2 * 8)     // what the bar takes from the area when it has to be inside
@@ -23,17 +22,15 @@
 typedef struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; struct wp_viewport *view; int w, h, configured; } Panel;
 
 static struct {
-    int open, state, out;
+    int open, out, bar_out;
     int64_t x, y, w, h;           // the area, in points of its display
     // No room for the bar around the area, on any display: it sits on the area's bottom edge, and
     // the frames leave that strip out. The last frame, after the bar is gone, takes the area's
     // bottom instead of its top, so what the strip hid is still joined on.
     int inside, last;
     Panel frame, bar;
-    double done_x, done_w, cancel_x, cancel_w;
-    int hover, down;
-    char note[256];
-    int lost;
+    uint8_t *pic;                 // what the core painted last, for a surface that is configured late
+    int pic_w, pic_h;
 } sc;
 
 void rl_scroll_adjust(int64_t *y, int64_t *h) {
@@ -42,12 +39,32 @@ void rl_scroll_adjust(int64_t *y, int64_t *h) {
     *h -= STRIP;
 }
 
-static void bar_paint(cairo_t *cr) {
-    rl_panel(cr, sc.bar.w, BAR_H);
-    rl_text(cr, sc.note, 16, 15, 13, 0, sc.lost ? 0xFF8A8E : 0xE6E8EC);
-    rl_button(cr, T("Done"), sc.done_x, 10, sc.done_w, 28, 1, sc.hover == 1, sc.down == 1);
-    rl_button(cr, T("Cancel"), sc.cancel_x, 10, sc.cancel_w, 28, 0, sc.hover == 2, sc.down == 2);
+static RedeyeInput g_queue[64];
+static int g_head, g_count;
+static double g_scale = 2;
+static int g_fixed_w, g_fixed_h;
+static void push(uint32_t kind, double x, double y) {
+    if (g_count && kind == IN_MOVE && g_queue[(g_head + g_count - 1) % 64].kind == IN_MOVE) g_count--;
+    if (g_count < 64) g_queue[(g_head + g_count++) % 64] = (RedeyeInput){ .kind = kind, .x = x * g_scale, .y = y * g_scale };
 }
+
+static void bar_paint(cairo_t *cr, double s) {
+    rl_panel(cr, sc.bar.w, sc.bar.h);
+    if (!sc.pic) return;
+    cairo_surface_t *im = cairo_image_surface_create_for_data(sc.pic, CAIRO_FORMAT_RGB24, sc.pic_w, sc.pic_h, sc.pic_w * 4);
+    // Inside the panel's rounded edge.
+    double r = 9, w = sc.bar.w - 1, h = sc.bar.h - 1;
+    cairo_new_path(cr);
+    cairo_arc(cr, w - r, 1 + r, r, -M_PI / 2, 0); cairo_arc(cr, w - r, h - r, r, 0, M_PI / 2);
+    cairo_arc(cr, 1 + r, h - r, r, M_PI / 2, M_PI); cairo_arc(cr, 1 + r, 1 + r, r, M_PI, 1.5 * M_PI);
+    cairo_close_path(cr);
+    cairo_clip(cr);
+    cairo_scale(cr, 1 / s, 1 / s);
+    cairo_set_source_surface(cr, im, 0, 0);
+    cairo_paint(cr);
+    cairo_surface_destroy(im);
+}
+void redeye_scroll_close(void);
 static void frame_paint(cairo_t *cr) {
     // Two points wide, and a point clear of the area so that rounding cannot put it in a frame.
     cairo_set_source_rgb(cr, 1, 0x5A / 255.0, 0x5F / 255.0);
@@ -57,7 +74,7 @@ static void frame_paint(cairo_t *cr) {
 }
 static void panel_draw(Panel *p) {
     if (!p->surf || !p->configured) return;
-    double s = rl_output_scale(sc.out);
+    double s = rl_output_scale(p == &sc.bar ? sc.bar_out : sc.out);
     if (!p->view) s = ceil(s - 0.01);
     int w = (int)lround(p->w * s), h = (int)lround(p->h * s);
     cairo_surface_t *cs = NULL;
@@ -65,7 +82,7 @@ static void panel_draw(Panel *p) {
     if (!b) return;
     cairo_t *cr = cairo_create(cs);
     cairo_scale(cr, s, s);
-    if (p == &sc.bar) bar_paint(cr); else frame_paint(cr);
+    if (p == &sc.bar) bar_paint(cr, s); else frame_paint(cr);
     cairo_destroy(cr);
     cairo_surface_flush(cs);
     cairo_surface_destroy(cs);
@@ -82,23 +99,15 @@ static void configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial,
     p->configured = 1;
     panel_draw(p);
 }
-static void closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)l; if (d == &sc.bar && !sc.state) sc.state = 2; }
+static void closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)l; if (d == &sc.bar) push(IN_CLOSE, 0, 0); }
 static const struct zwlr_layer_surface_v1_listener listener = { configure, closed };
 
 static void pointer(void *ud, int kind, double x, double y, uint32_t button, uint32_t serial) {
     (void)ud; (void)serial;
     if (kind == RL_WHEEL) return;
-    int at = 0;
-    if (kind != RL_LEAVE && y >= 10 && y < 38) {
-        if (x >= sc.done_x && x < sc.done_x + sc.done_w) at = 1;
-        if (x >= sc.cancel_x && x < sc.cancel_x + sc.cancel_w) at = 2;
-    }
-    int hover = sc.hover, down = sc.down;
-    sc.hover = at;
-    if (kind == RL_LEAVE) sc.down = 0;
-    if (kind == RL_DOWN && button == 0x110) sc.down = at;
-    if (kind == RL_UP && button == 0x110) { if (sc.down && sc.down == at) sc.state = at; sc.down = 0; }
-    if (hover != sc.hover || down != sc.down) panel_draw(&sc.bar);
+    if (kind == RL_LEAVE) { push(IN_MOVE, -1, -1); return; }
+    if ((kind == RL_DOWN || kind == RL_UP) && button != 0x110) return;
+    push(kind == RL_DOWN ? IN_DOWN : kind == RL_UP ? IN_UP : IN_MOVE, x, y);
 }
 
 static void panel_open(Panel *p, int out, const char *name) {
@@ -119,49 +128,46 @@ static void panel_close(Panel *p) {
 }
 static void settle(int ms) { for (uint64_t end = rl_now() + (uint64_t)ms, t; (t = rl_now()) < end;) if (rl_pump((int)(end - t)) < 0) break; }
 
-// `x`..`h` is the area in points from the display's top left. 0 ok, 1 it cannot be shown here.
-int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t index) {
+// `x`..`h` is the area in points from the display's top left; see src/host.blood for the rest.
+int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t index,
+                           uint32_t fw, uint32_t fh, uint32_t bw, uint32_t bh) {
     memset(&sc, 0, sizeof sc);
-    sc.x = x; sc.y = y; sc.w = w; sc.h = h; sc.out = (int)index;
-    const char *start = T("Scroll slowly through the area"), *lost = T("Too fast: scroll back a little");
-    snprintf(sc.note, sizeof sc.note, "%s", start);
-    double tw = ceil(fmax(rl_text_width(start, 13, 0), rl_text_width(lost, 13, 0)));
-    sc.done_x = 16 + tw + 14; sc.done_w = rl_button_width(T("Done"));
-    sc.cancel_x = sc.done_x + sc.done_w + 8; sc.cancel_w = rl_button_width(T("Cancel"));
-    int bw = (int)ceil(sc.cancel_x + sc.cancel_w + 10);
-    sc.bar.w = bw; sc.bar.h = BAR_H;
-
-    const char *shot = getenv("REDEYE_SCROLL_SNAPSHOT");
-    if (shot) {
-        cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bw * 2, BAR_H * 2);
-        cairo_t *cr = cairo_create(cs);
-        cairo_scale(cr, 2, 2);
-        bar_paint(cr);
-        cairo_destroy(cr);
-        cairo_surface_write_to_png(cs, shot);
-        cairo_surface_destroy(cs);
+    g_head = g_count = 0;
+    sc.x = x; sc.y = y; sc.w = w; sc.h = h; sc.out = sc.bar_out = (int)index;
+    if (redeye_script_active()) {
+        const char *small = getenv("REDEYE_SCROLL_SMALL");
+        g_scale = 2; g_fixed_w = (int)(small ? bw : fw); g_fixed_h = (int)(small ? bh : fh);
+        return small ? 2 : 1;
     }
-    if (getenv("REDEYE_ONBOARD_HIDDEN")) { sc.state = 2; return 0; }
-    if (rl_ensure() || !rl_layer_shell || index >= (uint32_t)rl_nout) return 1;
+    if (rl_ensure() || !rl_layer_shell || index >= (uint32_t)rl_nout) return 0;
 
-    // Under the area, else above it, else beside it, else on another display, else inside it.
+    // The panel cannot be left out of a screen copy, so it never covers the area: beside it, else on
+    // another display. Without either, the small bar: under the area, above it, or on its bottom edge.
     RlOutput *o = &rl_out[index];
-    int64_t bx = x + w / 2 - bw / 2, by = y + h + GAP;
-    int bar_out = (int)index;
-    if (by + BAR_H + 4 > o->lh) by = y - GAP - BAR_H;
-    if (by < 4) {
-        by = y + h - BAR_H - 8;
-        if (by + BAR_H + 4 > o->lh) by = o->lh - BAR_H - 4;
-        if (x + w + GAP + bw + 4 <= o->lw) bx = x + w + GAP;
-        else if (x - GAP - bw >= 4) bx = x - GAP - bw;
-        else if (rl_nout > 1) {
-            bar_out = index == 0 ? 1 : 0;
-            bx = rl_out[bar_out].lw / 2 - bw / 2; by = rl_out[bar_out].lh - BAR_H - 40;
-        } else if (h > STRIP * 3) { sc.inside = 1; by = y + h - BAR_H - 8; }
-        else return 1;
+    int full = 1;
+    int64_t pw = fw, ph = (int64_t)fh < o->lh - 16 ? (int64_t)fh : o->lh - 16, px, py = y;
+    if (x + w + GAP + pw + 4 <= o->lw) px = x + w + GAP;
+    else if (x - GAP - pw >= 4) px = x - GAP - pw;
+    else if (rl_nout > 1) {
+        sc.bar_out = index == 0 ? 1 : 0;
+        if (ph > rl_out[sc.bar_out].lh - 16) ph = rl_out[sc.bar_out].lh - 16;
+        px = rl_out[sc.bar_out].lw / 2 - pw / 2; py = rl_out[sc.bar_out].lh / 2 - ph / 2;
+    } else {
+        full = 0;
+        pw = bw; ph = BAR_H;
+        px = x + w / 2 - pw / 2; py = y + h + GAP;
+        if (py + ph + 4 > o->lh) py = y - GAP - ph;
+        if (py < 4) {
+            if (h <= STRIP * 3) return 0;
+            sc.inside = 1; py = y + h - ph - 8;
+        }
     }
-    if (bx + bw + 4 > rl_out[bar_out].lw) bx = rl_out[bar_out].lw - bw - 4;
-    if (bx < 4) bx = 4;
+    RlOutput *po = &rl_out[sc.bar_out];
+    if (px + pw + 4 > po->lw) px = po->lw - pw - 4;
+    if (px < 4) px = 4;
+    if (py + ph + 8 > po->lh && !sc.inside) py = po->lh - ph - 8;
+    if (py < 4) py = 4;
+    sc.bar.w = (int)pw; sc.bar.h = (int)ph;
 
     panel_open(&sc.frame, (int)index, "redeye-scroll-frame");
     zwlr_layer_surface_v1_set_anchor(sc.frame.layer, 15);
@@ -171,46 +177,72 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     sc.frame.w = o->lw; sc.frame.h = o->lh;
     wl_surface_commit(sc.frame.surf);
 
-    panel_open(&sc.bar, bar_out, "redeye-scroll-bar");
-    zwlr_layer_surface_v1_set_size(sc.bar.layer, (uint32_t)bw, BAR_H);
+    panel_open(&sc.bar, sc.bar_out, "redeye-scroll-panel");
+    zwlr_layer_surface_v1_set_size(sc.bar.layer, (uint32_t)pw, (uint32_t)ph);
     zwlr_layer_surface_v1_set_anchor(sc.bar.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-    zwlr_layer_surface_v1_set_margin(sc.bar.layer, (int32_t)by, 0, 0, (int32_t)bx);
+    zwlr_layer_surface_v1_set_margin(sc.bar.layer, (int32_t)py, 0, 0, (int32_t)px);
     rl_input_add(sc.bar.surf, pointer, NULL, NULL, "default");
     wl_surface_commit(sc.bar.surf);
     sc.open = 1;
     // The picker may still be fading out (Hyprland animates layers): it must not be in the first frame.
     settle(450);
-    return sc.bar.configured ? 0 : 1;
+    if (!sc.bar.configured) { redeye_scroll_close(); return 0; }
+    return full ? 1 : 2;
 }
 
-void redeye_scroll_show(uint32_t height, int32_t lost) {
-    char note[256];
-    if (lost) snprintf(note, sizeof note, "%s", T("Too fast: scroll back a little"));
-    else snprintf(note, sizeof note, "%u px", height);
-    if (!strcmp(note, sc.note) && sc.lost == (lost != 0)) return;
-    memcpy(sc.note, note, sizeof note);
-    sc.lost = lost != 0;
+void redeye_scroll_size(uint32_t *w, uint32_t *h, double *scale) {
+    if (sc.open) {
+        g_scale = rl_output_scale(sc.bar_out);
+        if (!sc.bar.view) g_scale = ceil(g_scale - 0.01);
+    }
+    *w = (uint32_t)lround((sc.open ? sc.bar.w : g_fixed_w) * g_scale);
+    *h = (uint32_t)lround((sc.open ? sc.bar.h : g_fixed_h) * g_scale);
+    *scale = g_scale;
+}
+
+void redeye_scroll_present(const uint8_t *px, size_t len, uint32_t w, uint32_t h) {
+    if ((size_t)w * h * 4 > len || !w || !h) return;
+    redeye_script_picture(px, w, h);
+    if (!sc.open) return;
+    if (!sc.pic || sc.pic_w != (int)w || sc.pic_h != (int)h) {
+        free(sc.pic);
+        sc.pic = malloc((size_t)w * h * 4);
+        sc.pic_w = (int)w; sc.pic_h = (int)h;
+        if (!sc.pic) return;
+    }
+    uint32_t *out = (uint32_t *)(void *)sc.pic;
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++)
+        out[i] = 0xFF000000u | ((uint32_t)px[i * 4] << 16) | ((uint32_t)px[i * 4 + 1] << 8) | px[i * 4 + 2];
     panel_draw(&sc.bar);
 }
 
-int32_t redeye_scroll_poll(uint32_t wait_ms) {
-    uint64_t end = rl_now() + wait_ms, now;
-    if (sc.open) {
-        do {
-            now = rl_now();
-            if (sc.state || rl_pump(now < end ? (int)(end - now) : 0) < 0) break;
-        } while (rl_now() < end);
+void redeye_scroll_event(RedeyeInput *ev, uint32_t wait_ms) {
+    if (!sc.open) { redeye_script_next(ev, g_scale); return; }
+    uint64_t end = rl_now() + wait_ms;
+    for (;;) {
+        if (g_count) break;
+        uint64_t now = rl_now();
+        if (rl_pump(now < end ? (int)(end - now) : 0) < 0) { push(IN_CLOSE, 0, 0); break; }
+        if (g_count || rl_now() >= end) break;
     }
-    if (sc.state == 1 && sc.inside && !sc.last) {
-        panel_close(&sc.bar);
-        wl_display_roundtrip(rl_dpy);
-        settle(450);
-        sc.last = 1;
-    }
-    return sc.state;
+    memset(ev, 0, sizeof *ev);
+    if (!g_count) return;
+    *ev = g_queue[g_head];
+    g_head = (g_head + 1) % 64;
+    g_count--;
+}
+
+// Before the last frame: a bar on the area goes away, so the strip it hid can be taken.
+void redeye_scroll_hide(void) {
+    if (!sc.open || !sc.inside || sc.last) return;
+    panel_close(&sc.bar);
+    wl_display_roundtrip(rl_dpy);
+    settle(450);
+    sc.last = 1;
 }
 
 void redeye_scroll_close(void) {
-    if (sc.open) { panel_close(&sc.bar); panel_close(&sc.frame); wl_display_roundtrip(rl_dpy); }
+    if (sc.open || sc.bar.surf) { panel_close(&sc.bar); panel_close(&sc.frame); wl_display_roundtrip(rl_dpy); }
+    free(sc.pic);
     memset(&sc, 0, sizeof sc);
 }

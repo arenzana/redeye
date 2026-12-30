@@ -14,8 +14,11 @@ https://claude.ai/artifact/4w9i62xtNQi9Nz8VeopPwG
 4. **Settings.** One page: shortcuts, after capture, files, system.
 5. **History.** A bar across the top of the screen: the last 20 shots, newest first, and one line of
    keys. Closes when it loses focus.
-6. **Scrolling capture.** A red frame around the area, and one small bar outside it: height, Done,
-   Cancel.
+6. **Scrolling capture.** The picker says at the top what the pick is for. Then a red frame around the
+   area and a panel beside it, painted by the core: title, height, the picture so far with its newest
+   rows in view, Done and Cancel. Too fast turns the line and the picture's edge light red. The panel is
+   never in the shot; where the system cannot leave it out and there is no room beside the area
+   (Linux with one display), it is a small bar with the title, one line, Done and Cancel.
 
 ## Icon
 

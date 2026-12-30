@@ -506,6 +506,15 @@ static int ov_label(HDC dc, const wchar_t *text, HFONT font, int x, int y, int c
     return w;
 }
 
+// Shown at the top of the next overlay, after room for a red square. Empty for an ordinary shot.
+static wchar_t g_note[200];
+void redeye_overlay_note(const uint8_t *text, size_t n) {
+    wchar_t *t = n ? rd_wide(text, n) : NULL;
+    g_note[0] = 0;
+    if (t) _snwprintf(g_note, 199, L"      %s", t);
+    free(t);
+}
+
 static void ov_render(int64_t x, int64_t y, int64_t w, int64_t h, double cx, double cy,
                       int64_t label_w, int64_t label_h) {
     HDC dc = g_ov.back_dc;
@@ -549,6 +558,11 @@ static void ov_render(int64_t x, int64_t y, int64_t w, int64_t h, double cx, dou
         if (g_ov.script_step > 0 && (cx < 0 || cy < 0)) { m.x = 200; m.y = 200; }
         int loupe_right = m.x + ov_px(22) + 17 * (ov_px(8) < 4 ? 4 : ov_px(8)) + 4 <= g_ov.w;
         rd_request_draw(dc, g_ov.w, g_ov.h, m.x, m.y, loupe_right, g_ov.s);
+    }
+    // What this pick is for, when it is not an ordinary shot.
+    if (g_note[0]) {
+        int nw = ov_label(dc, g_note, g_ov.font, g_ov.w / 2, ov_px(48), 1);
+        ov_fill(dc, g_ov.w / 2 - nw / 2 + ov_px(11), ov_px(48) + ov_px(11), ov_px(7), ov_px(7), RD_RED);
     }
     ov_label(dc, T("Drag an area     Click a window     Space  whole screen     Esc or right click  cancel"),
              g_ov.font, g_ov.w / 2, g_ov.h - ov_px(64), 1);

@@ -119,8 +119,12 @@ the setting off deletes them.
 
 ### Scrolling capture
 
-Drag an area and scroll it yourself at a calm pace; Redeye joins what passes through and shows how
-tall the picture is. Headers and footers that stay put appear once. If you go too fast it says so:
+<img src="docs/assets/scroll.png" alt="The panel beside a scrolling capture" width="290">
+
+The picker says it is a scrolling capture. Drag an area and scroll it yourself at a calm pace; Redeye
+joins what passes through, and a panel beside the area shows the picture as it grows and how tall it
+is. The panel is never in the shot. On Linux, with no room beside the area and no second display, it
+is a small bar without the preview. Headers and footers that stay put appear once. If you go too fast it says so:
 scroll back a little and it picks up again. Done keeps the shot, Cancel or Esc drops it. The limit is
 30,000 pixels.
 

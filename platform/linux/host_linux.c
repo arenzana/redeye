@@ -1184,6 +1184,15 @@ static void ov_push(uint32_t kind, uint32_t key, double x, double y) {
 static void lay_language(PangoLayout *lay) {
     if (!strcmp(redeye_lang(), "zh")) pango_context_set_language(pango_layout_get_context(lay), pango_language_from_string("zh-cn"));
 }
+// Shown at the top of the next overlay. Empty for an ordinary shot.
+static char g_note[256];
+void redeye_overlay_note(const uint8_t *text, size_t n) {
+    if (n >= sizeof g_note) n = 0;
+    memcpy(g_note, text, n);
+    g_note[n] = 0;
+}
+static int chip_markup;     // the text of the next chip is Pango markup
+
 static void chip(cairo_t *cr, const char *text, double x, double y, const char *font, double size, double pad_x, double pad_y,
                  double radius, double r, double g, double b, int anchor) {
     PangoLayout *lay = pango_cairo_create_layout(cr);
@@ -1191,7 +1200,7 @@ static void chip(cairo_t *cr, const char *text, double x, double y, const char *
     PangoFontDescription *fd = pango_font_description_from_string(font);
     pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
     pango_layout_set_font_description(lay, fd);
-    pango_layout_set_text(lay, text, -1);
+    if (chip_markup) pango_layout_set_markup(lay, text, -1); else pango_layout_set_text(lay, text, -1);
     int tw, th;
     pango_layout_get_pixel_size(lay, &tw, &th);
     // A long line (the hints in German or French on a small display) is set smaller to fit.
@@ -1516,6 +1525,15 @@ static void ov_paint(cairo_t *cr) {
         double px = ov.cx >= 0 ? ov.cx : ov.px, py = ov.cx >= 0 ? ov.cy : ov.py;
         if (ov.cx < 0) loupe_right = px + 24 + LOUPE <= ov.lw - 8;
         rq_draw(cr, ov.lw, ov.lh, px, py, loupe_right);
+    }
+
+    // What this pick is for, when it is not an ordinary shot.
+    if (g_note[0]) {
+        char line[300];
+        snprintf(line, sizeof line, "<span foreground=\"#FF5A5F\">\u25A0</span>  %s", g_note);
+        chip_markup = 1;
+        chip(cr, line, ov.lw / 2.0, 48, "sans bold", 15, 18, 11, 9, 1, 1, 1, 2);
+        chip_markup = 0;
     }
 
     // Key hints.

@@ -1,108 +1,62 @@
-// Scrolling capture on Windows: a thin frame around the area and a small bar with Done and Cancel.
-// Clicks and scrolling go through the frame. Both windows stay out of the frames taken meanwhile.
+// Scrolling capture on Windows: a thin frame around the area, which clicks and scrolling go through,
+// and a panel beside it that the core paints (src/scroll.blood). Both stay out of the frames taken
+// meanwhile.
 #include "redeye_win.h"
-
-#include <stdio.h>
+#include "../common/canvas_script.h"
 
 #define S_BG RGB(0x17, 0x19, 0x1C)
 #define S_LINE RGB(0x3A, 0x3E, 0x46)
-#define S_TEXT RGB(0xE6, 0xE8, 0xEC)
-#define S_WARN RGB(0xFF, 0x8A, 0x8E)
 #define S_RED RGB(0xFF, 0x5A, 0x5F)
-#define S_REDFILL RGB(0xC7, 0x35, 0x3A)
 
-static HWND g_frame, g_bar;
-static int g_state;                    // 0 going on, 1 Done, 2 Cancel
-static double g_k = 1;
-static int g_w, g_h, g_lost, g_pressed, g_over;
-static RECT g_btn[2];
-static wchar_t g_note[64];
-static HFONT g_font, g_bold;
+static HWND g_frame, g_side;
+static double g_scale = 2;
+static int g_fixed_w, g_fixed_h;
+static HBITMAP g_pic;
+static uint8_t *g_bits;
+static int g_pw, g_ph;
+static RedeyeInput g_queue[64];
+static int g_head, g_count;
 
-static int sp(double v) { return (int)(v * g_k + 0.5); }
+static void push(uint32_t kind, int x, int y) {
+    if (g_count && kind == IN_MOVE && g_queue[(g_head + g_count - 1) % 64].kind == IN_MOVE) g_count--;
+    if (g_count == 64) return;
+    RedeyeInput in = { .kind = kind, .x = x, .y = y };
+    g_queue[(g_head + g_count++) % 64] = in;
+}
 
 static void s_fill(HDC dc, const RECT *r, COLORREF c) { HBRUSH b = CreateSolidBrush(c); FillRect(dc, r, b); DeleteObject(b); }
 
-static int s_width(HFONT f, const wchar_t *t) {
-    HDC dc = CreateCompatibleDC(NULL);
-    HGDIOBJ old = SelectObject(dc, f);
-    SIZE sz = {0};
-    GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    return sz.cx;
-}
-
-static void bar_draw(HDC dc) {
-    RECT all = { 0, 0, g_w, g_h };
-    s_fill(dc, &all, S_BG);
-    HPEN edge = CreatePen(PS_SOLID, 1, S_LINE);
-    HGDIOBJ op = SelectObject(dc, edge), ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, 0, 0, g_w, g_h);
-    SelectObject(dc, op); SelectObject(dc, ob);
-    DeleteObject(edge);
-    SetBkMode(dc, TRANSPARENT);
-    HGDIOBJ of = SelectObject(dc, g_font);
-    SetTextColor(dc, g_lost ? S_WARN : S_TEXT);
-    RECT t = { sp(16), 0, g_btn[0].left - sp(8), g_h };
-    DrawTextW(dc, g_note, -1, &t, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-    SelectObject(dc, g_bold);
-    SetTextColor(dc, RGB(255, 255, 255));
-    for (int i = 0; i < 2; i++) {
-        int down = g_pressed == i + 1 && g_over == i + 1;
-        COLORREF face = i == 0 ? (down ? RGB(0xA9, 0x2B, 0x30) : S_REDFILL) : (down ? RGB(0x2A, 0x2D, 0x33) : RGB(0x1E, 0x20, 0x24));
-        HBRUSH br = CreateSolidBrush(face);
-        HPEN pen = CreatePen(PS_SOLID, 1, i == 0 ? face : S_LINE);
-        HGDIOBJ o1 = SelectObject(dc, br), o2 = SelectObject(dc, pen);
-        RoundRect(dc, g_btn[i].left, g_btn[i].top, g_btn[i].right, g_btn[i].bottom, sp(10), sp(10));
-        SelectObject(dc, o1); SelectObject(dc, o2);
-        DeleteObject(br); DeleteObject(pen);
-        RECT r = g_btn[i];
-        DrawTextW(dc, i == 0 ? T("Done") : T("Cancel"), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    }
-    SelectObject(dc, of);
-}
-
-static int bar_hit(LPARAM lp) {
-    POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-    return PtInRect(&g_btn[0], p) ? 1 : PtInRect(&g_btn[1], p) ? 2 : 0;
-}
-
-static LRESULT CALLBACK bar_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+static LRESULT CALLBACK side_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;       // the window being scrolled keeps the keyboard
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HDC dc = BeginPaint(w, &ps), mem = CreateCompatibleDC(dc);
-        HBITMAP bmp = CreateCompatibleBitmap(dc, g_w, g_h);
-        HGDIOBJ old = SelectObject(mem, bmp);
-        bar_draw(mem);
-        BitBlt(dc, 0, 0, g_w, g_h, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        DeleteObject(bmp); DeleteDC(mem);
+        HDC dc = BeginPaint(w, &ps);
+        if (g_pic) {
+            HDC mem = CreateCompatibleDC(dc);
+            HGDIOBJ old = SelectObject(mem, g_pic);
+            BitBlt(dc, 0, 0, g_pw, g_ph, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteDC(mem);
+        } else {
+            RECT c; GetClientRect(w, &c);
+            s_fill(dc, &c, S_BG);
+        }
         EndPaint(w, &ps);
         return 0;
     }
-    case WM_LBUTTONDOWN:
-        g_pressed = g_over = bar_hit(lp);
-        if (g_pressed) SetCapture(w);
-        InvalidateRect(w, NULL, FALSE);
-        return 0;
-    case WM_MOUSEMOVE:
-        if (g_pressed && bar_hit(lp) != g_over) { g_over = bar_hit(lp); InvalidateRect(w, NULL, FALSE); }
-        return 0;
-    case WM_LBUTTONUP: {
-        int hit = bar_hit(lp), was = g_pressed;
-        g_pressed = 0;
-        if (was) ReleaseCapture();
-        if (was && hit == was) g_state = hit;
-        InvalidateRect(w, NULL, FALSE);
+    case WM_LBUTTONDOWN: SetCapture(w); push(IN_DOWN, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_LBUTTONUP: ReleaseCapture(); push(IN_UP, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, w, 0 };
+        TrackMouseEvent(&t);
+        push(IN_MOVE, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
     }
-    case WM_CAPTURECHANGED: g_pressed = 0; return 0;
-    case WM_HOTKEY: g_state = 2; return 0;             // Esc
-    case WM_CLOSE: g_state = 2; return 0;
+    case WM_MOUSELEAVE: push(IN_MOVE, -1, -1); return 0;
+    case WM_HOTKEY:                                    // Esc
+    case WM_CLOSE: push(IN_CLOSE, 0, 0); return 0;
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
@@ -121,55 +75,23 @@ static LRESULT CALLBACK frame_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(w, msg, wp, lp);
 }
 
-static void bar_layout(double k) {
-    g_k = k;
-    if (g_font) { DeleteObject(g_font); DeleteObject(g_bold); }
-    g_font = CreateFontW(-sp(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    g_bold = CreateFontW(-sp(13), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    int a = s_width(g_font, T("Scroll slowly through the area")), b = s_width(g_font, T("Too fast: scroll back a little"));
-    int x = sp(16) + (a > b ? a : b) + sp(20);
-    g_h = sp(48);
-    const wchar_t *names[2] = { T("Done"), T("Cancel") };
-    for (int i = 0; i < 2; i++) {
-        int w = s_width(g_bold, names[i]) + sp(24);
-        SetRect(&g_btn[i], x, sp(10), x + w, sp(38));
-        x += w + sp(8);
-    }
-    g_w = x + sp(2);
-}
-
-static void bar_snapshot(void) {
-    wchar_t path[MAX_PATH * 2];
-    DWORD n = GetEnvironmentVariableW(L"REDEYE_SCROLL_SNAPSHOT", path, MAX_PATH * 2);
-    if (!n || n >= MAX_PATH * 2) return;
-    double was = g_k;
-    bar_layout(2);
-    HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateCompatibleBitmap(screen, g_w, g_h);
-    ReleaseDC(NULL, screen);
-    HGDIOBJ old = SelectObject(dc, bmp);
-    bar_draw(dc);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    rd_save_png(bmp, path);
-    DeleteObject(bmp);
-    bar_layout(was);
-}
-
-// `x`..`h` is the area in pixels from the display's top left. 0 ok, 1 it could not open.
-int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t index) {
+// `x`..`h` is the area in pixels from the display's top left, the panel's sizes are in points; see
+// src/host.blood.
+int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t index,
+                           uint32_t fw, uint32_t fh, uint32_t bw, uint32_t bh) {
+    (void)bw; (void)bh;   // the panel may cover the area here, so the small bar is never needed
     rd_init();
+    g_head = g_count = 0;
+    if (redeye_script_active()) { g_fixed_w = (int)fw; g_fixed_h = (int)fh; g_scale = 2; return 1; }
     RECT mon;
-    if (!rd_monitor_rect(index, &mon)) return 1;
-    g_state = g_lost = g_pressed = 0;
-    lstrcpynW(g_note, T("Scroll slowly through the area"), 64);
+    if (!rd_monitor_rect(index, &mon)) return 0;
     HINSTANCE inst = GetModuleHandleW(NULL);
     static int registered;
     if (!registered) {
         WNDCLASSW wc = {0};
         wc.hInstance = inst;
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.lpfnWndProc = bar_proc; wc.lpszClassName = L"RedeyeScrollBar";
+        wc.lpfnWndProc = side_proc; wc.lpszClassName = L"RedeyeScrollPanel";
         RegisterClassW(&wc);
         wc.lpfnWndProc = frame_proc; wc.lpszClassName = L"RedeyeScrollFrame";
         RegisterClassW(&wc);
@@ -177,67 +99,102 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     }
     RECT area = { mon.left + (LONG)x, mon.top + (LONG)y, mon.left + (LONG)(x + w), mon.top + (LONG)(y + h) };
     const DWORD ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    g_bar = CreateWindowExW(ex, L"RedeyeScrollBar", L"Redeye", WS_POPUP, area.left, area.top, 10, 10, NULL, NULL, inst, NULL);
-    if (!g_bar) return 1;
-    UINT dpi = GetDpiForWindow(g_bar);
-    bar_layout((dpi ? dpi : 96) / 96.0);
-    bar_snapshot();
-    wchar_t v[4];
-    if (GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", v, 4)) { g_state = 2; return 0; }
+    g_side = CreateWindowExW(ex, L"RedeyeScrollPanel", L"Redeye", WS_POPUP, area.left, area.top, 10, 10, NULL, NULL, inst, NULL);
+    if (!g_side) return 0;
+    UINT dpi = GetDpiForWindow(g_side);
+    g_scale = (dpi ? dpi : 96) / 96.0;
+#define SP(v) ((int)((v) * g_scale + 0.5))
 
     // The frame is only its edge, all of it outside the area; the middle is not part of the window.
-    int e = sp(3) < 2 ? 2 : sp(3), fw = (int)w + 2 * e, fh = (int)h + 2 * e;
+    int e = SP(3) < 2 ? 2 : SP(3), ow = (int)w + 2 * e, oh = (int)h + 2 * e;
     g_frame = CreateWindowExW(ex | WS_EX_TRANSPARENT | WS_EX_LAYERED, L"RedeyeScrollFrame", L"Redeye", WS_POPUP,
-                              area.left - e, area.top - e, fw, fh, NULL, NULL, inst, NULL);
+                              area.left - e, area.top - e, ow, oh, NULL, NULL, inst, NULL);
     if (g_frame) {
-        HRGN outer = CreateRectRgn(0, 0, fw, fh), inner = CreateRectRgn(e, e, fw - e, fh - e);
+        HRGN outer = CreateRectRgn(0, 0, ow, oh), inner = CreateRectRgn(e, e, ow - e, oh - e);
         CombineRgn(outer, outer, inner, RGN_DIFF);
         DeleteObject(inner);
         SetWindowRgn(g_frame, outer, FALSE);           // the window owns the region now
         SetLayeredWindowAttributes(g_frame, 0, 255, LWA_ALPHA);
         SetWindowDisplayAffinity(g_frame, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
     }
-    // Under the area, else above it, else over its bottom edge (it is left out of the picture).
+    // To the right of the area, else to its left, else over its right edge: it is not in the picture.
     MONITORINFO mi = { sizeof(mi) };
     GetMonitorInfoW(MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST), &mi);
-    int by = area.bottom + sp(12), bx = (area.left + area.right - g_w) / 2;
-    if (by + g_h > mi.rcWork.bottom) by = area.top - g_h - sp(12);
-    if (by < mi.rcWork.top) by = mi.rcWork.bottom - g_h - sp(16);
-    if (bx > mi.rcWork.right - g_w - sp(8)) bx = mi.rcWork.right - g_w - sp(8);
-    if (bx < mi.rcWork.left + sp(8)) bx = mi.rcWork.left + sp(8);
+    int pw = SP(fw), ph = SP(fh), room = mi.rcWork.bottom - mi.rcWork.top - SP(16);
+    if (ph > room) ph = room;
+    int px = area.right + SP(14), py = area.top;
+    if (px + pw + SP(8) > mi.rcWork.right) px = area.left - SP(14) - pw;
+    if (px < mi.rcWork.left + SP(8)) px = (area.right < mi.rcWork.right ? area.right : mi.rcWork.right) - pw - SP(16);
+    if (py + ph + SP(8) > mi.rcWork.bottom) py = mi.rcWork.bottom - ph - SP(8);
+    if (py < mi.rcWork.top + SP(8)) py = mi.rcWork.top + SP(8);
     int round = 2;
     COLORREF line = S_LINE;
-    DwmSetWindowAttribute(g_bar, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof(round));
-    DwmSetWindowAttribute(g_bar, 34 /* DWMWA_BORDER_COLOR */, &line, sizeof(line));
-    SetWindowDisplayAffinity(g_bar, 0x11);
+    DwmSetWindowAttribute(g_side, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof(round));
+    DwmSetWindowAttribute(g_side, 34 /* DWMWA_BORDER_COLOR */, &line, sizeof(line));
+    SetWindowDisplayAffinity(g_side, 0x11);
     // Not ShowWindow: its first call is overridden when the program itself was started hidden.
     if (g_frame) SetWindowPos(g_frame, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    SetWindowPos(g_bar, HWND_TOPMOST, bx, by, g_w, g_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(g_side, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     // The window being scrolled keeps the keyboard, so Esc has to be a global key meanwhile.
-    RegisterHotKey(g_bar, 1, MOD_NOREPEAT, VK_ESCAPE);
+    RegisterHotKey(g_side, 1, MOD_NOREPEAT, VK_ESCAPE);
     rd_pump(30);
-    return 0;
+    return 1;
 }
 
-void redeye_scroll_show(uint32_t height, int32_t lost) {
-    if (lost) lstrcpynW(g_note, T("Too fast: scroll back a little"), 64);
-    else _snwprintf(g_note, 63, L"%u px", height);
-    g_lost = lost != 0;
-    if (g_bar) InvalidateRect(g_bar, NULL, FALSE);
+void redeye_scroll_size(uint32_t *w, uint32_t *h, double *scale) {
+    if (g_side) {
+        RECT c; GetClientRect(g_side, &c);
+        *w = (uint32_t)c.right; *h = (uint32_t)c.bottom;
+    } else { *w = (uint32_t)(g_fixed_w * g_scale); *h = (uint32_t)(g_fixed_h * g_scale); }
+    *scale = g_scale;
 }
 
-int32_t redeye_scroll_poll(uint32_t wait_ms) {
+static void drop_picture(void) { if (g_pic) DeleteObject(g_pic); g_pic = NULL; g_bits = NULL; g_pw = g_ph = 0; }
+
+void redeye_scroll_present(const uint8_t *px, size_t len, uint32_t w, uint32_t h) {
+    if ((size_t)w * h * 4 > len || !w || !h) return;
+    redeye_script_picture(px, w, h);
+    if (!g_side) return;
+    if (!g_pic || g_pw != (int)w || g_ph != (int)h) {
+        drop_picture();
+        BITMAPINFO bi = {0};
+        bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+        bi.bmiHeader.biWidth = (LONG)w; bi.bmiHeader.biHeight = -(LONG)h;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+        void *bits = NULL;
+        g_pic = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (!g_pic) return;
+        g_bits = (uint8_t *)bits; g_pw = (int)w; g_ph = (int)h;
+    }
+    GdiFlush();
+    for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
+        g_bits[i * 4] = px[i * 4 + 2]; g_bits[i * 4 + 1] = px[i * 4 + 1]; g_bits[i * 4 + 2] = px[i * 4]; g_bits[i * 4 + 3] = 255;
+    }
+    InvalidateRect(g_side, NULL, FALSE);
+    UpdateWindow(g_side);
+}
+
+void redeye_scroll_event(RedeyeInput *ev, uint32_t wait_ms) {
+    if (!g_side) { redeye_script_next(ev, g_scale); return; }
     ULONGLONG end = GetTickCount64() + wait_ms;
     for (;;) {
         MSG m;
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
         ULONGLONG now = GetTickCount64();
-        if (g_state || now >= end) return g_state;
+        if (g_count || now >= end) break;
         MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(end - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
+    memset(ev, 0, sizeof(*ev));
+    if (!g_count) return;
+    *ev = g_queue[g_head];
+    g_head = (g_head + 1) % 64;
+    g_count--;
 }
 
+void redeye_scroll_hide(void) {}   // nothing of ours is in the frames
+
 void redeye_scroll_close(void) {
-    if (g_bar) { UnregisterHotKey(g_bar, 1); DestroyWindow(g_bar); g_bar = NULL; }
+    if (g_side) { UnregisterHotKey(g_side, 1); DestroyWindow(g_side); g_side = NULL; }
     if (g_frame) { DestroyWindow(g_frame); g_frame = NULL; }
+    drop_picture();
 }

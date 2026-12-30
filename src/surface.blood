@@ -165,6 +165,11 @@ pub fn stamp_mask(mut s: Surface, mask: [u8], mw: u64, mh: u64, x: f64, y: f64, 
 /// Draws the part of `src` that starts at sx, sy into the box at x, y, `k` target pixels per source
 /// pixel. Averages when shrinking, so text in a small preview stays readable.
 pub fn draw_scaled(mut s: Surface, src: Surface, sx: f64, sy: f64, k: f64, x: f64, y: f64, w: f64, h: f64) {
+    draw_rows(mut s, src.px, src.w, src.h, sx, sy, k, x, y, w, h)
+}
+
+/// The same from bare RGBA rows, `sw` by `sh` pixels.
+fn draw_rows(mut s: Surface, px: [u8], sw: u64, sh: u64, sx: f64, sy: f64, k: f64, x: f64, y: f64, w: f64, h: f64) {
     let x0 = low(x + 0.5, s.w)
     let x1 = low(x + w + 0.5, s.w)
     let y1 = low(y + h + 0.5, s.h)
@@ -182,14 +187,14 @@ pub fn draw_scaled(mut s: Surface, src: Surface, sx: f64, sy: f64, k: f64, x: f6
             let j: u64 = 0
             while j < n {
                 let fy = sy + (yy.to_f64() - y + (j.to_f64() + 0.5) / n.to_f64()) * step
-                let iy = low(fy, src.h - 1)
+                let iy = low(fy, sh - 1)
                 let i: u64 = 0
                 while i < n {
                     let fx = sx + (xx.to_f64() - x + (i.to_f64() + 0.5) / n.to_f64()) * step
-                    let o = (iy * src.w + low(fx, src.w - 1)) * 4
-                    r += src.px[o].to_u32()
-                    g += src.px[o + 1].to_u32()
-                    b += src.px[o + 2].to_u32()
+                    let o = (iy * sw + low(fx, sw - 1)) * 4
+                    r += px[o].to_u32()
+                    g += px[o + 1].to_u32()
+                    b += px[o + 2].to_u32()
                     i += 1
                 }
                 j += 1

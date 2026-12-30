@@ -233,30 +233,38 @@ fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPer
 
 /// Scrolling capture: pick an area, then join what passes through it while the person scrolls.
 fn scroll(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPermission, CaptureFailed, Cancelled } {
+    Host.overlay_note(std.bytes.of_str(tr("Scrolling Capture: drag over the part that scrolls")))
     let p = pick(o)?
     let d = display(p.index) ?? Display { bounds: NO_RECT, scale: 1.0 }
     if p.rect.w < 40 || p.rect.h < 60 { fail CaptureFailed { why: "that area is too small to scroll" } }
-    if Host.scroll_open(p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.index) != 0 { fail CaptureFailed { why: "scrolling capture could not start" } }
+    let side = match open_side(p.rect, p.index) {
+        .Some(v) => v
+        .None => { fail CaptureFailed { why: "scrolling capture could not start" } }
+    }
     let on = Rect { x: d.bounds.x + p.rect.x, y: d.bounds.y + p.rect.y, w: p.rect.w, h: p.rect.h }
     let first = try { grab(on, d.scale)? } catch { CaptureFailed { why } => { Host.scroll_close(); fail CaptureFailed { why } } }
     let w = first.w
     let h = first.h
     let tall = Stitch.new(first.pixels, w.to_u64(), h.to_u64())
-    Host.scroll_show(h, 0)
-    let said: i32 = 0
+    let dirty = true
+    let said: u32 = 0
     loop {
-        said = Host.scroll_poll(60)
-        if said == 2 { break }
+        if dirty { show_side(mut side, tall.rows, tall.w); dirty = false }
+        said = side.listen(60, mut dirty)
+        if said == SCROLL_CANCEL { break }
+        if said == SCROLL_DONE { Host.scroll_hide() }
         let f = grab(on, d.scale) ?? Frame { pixels: Vec.new(), w: 0, h: 0 }
         if f.w == w && f.h == h {
             let got = tall.add(f.pixels)
             if got == Added.Full { break }
-            if got != Added.Nothing { Host.scroll_show(tall.height().to_u32(), if got == Added.Lost { 1 } else { 0 }) }
+            let lost = got == Added.Lost
+            // Back on the last frame counts as found again.
+            if got != Added.Nothing || side.lost { dirty = true; side.lost = lost }
         }
-        if said == 1 { break }
+        if said == SCROLL_DONE { break }
     }
     Host.scroll_close()
-    if said == 2 { fail Cancelled {} }
+    if said == SCROLL_CANCEL { fail Cancelled {} }
     let rows = tall.height().to_u32()
     deliver(Frame { pixels: move tall.rows, w, h: rows }, o)?
 }

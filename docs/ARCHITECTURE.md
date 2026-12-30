@@ -25,7 +25,8 @@ holds no decisions; if a rule appears there, it belongs in the core.
 The editor and the history bar are painted in Blood (`src/surface.blood`, `src/markup.blood`,
 `src/history.blood`). The host supplies an empty native window, input, text as a mask, the clipboard
 and dragging a file out: the `canvas_*` functions. So both behave the same on every system, and a
-change to a tool is made once. The editor, the history bar and scrolling capture each run as their own
+change to a tool is made once. Scrolling capture's panel (`src/scroll.blood`) is painted the same way
+through the `scroll_*` functions; the host decides where it goes. The editor, the history bar and scrolling capture each run as their own
 process, started by the app or a launcher, so the shortcut keeps working while they are open.
 
 For tests and pictures, `REDEYE_CANVAS_SCRIPT` replays input from a file without opening a window and

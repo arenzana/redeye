@@ -13,6 +13,12 @@ typedef struct { uint32_t kind, key; double x, y; } RedeyeEvent;
 enum { EV_NONE = 0, EV_DOWN = 1, EV_DRAG = 2, EV_UP = 3, EV_MOVE = 4, EV_KEY = 5 };
 enum { KEY_ESCAPE = 1, KEY_SPACE = 2 };
 
+static NSString *g_note;
+// Shown at the top of the next overlay. Empty for an ordinary shot.
+void redeye_overlay_note(const uint8_t *text, size_t n) {
+    g_note = n ? [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] : nil;
+}
+
 static const CGFloat kLoupe = 132.0, kZoom = 8.0;
 
 int redeye_request_active(void);
@@ -124,6 +130,19 @@ void redeye_request_mark_seen(void);
         BOOL loupeRight = m.x + 24 + kLoupe <= NSMaxX(b) - 8;
         redeye_request_draw(b, m, loupeRight);
         redeye_request_mark_seen();
+    }
+
+    // What this pick is for, when it is not an ordinary shot.
+    if (g_note.length) {
+        NSDictionary *na = @{ NSFontAttributeName: [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold],
+                              NSForegroundColorAttributeName: NSColor.whiteColor };
+        NSSize ns = [g_note sizeWithAttributes:na];
+        NSRect box = NSMakeRect(NSMidX(b) - (ns.width + 56) / 2, 52, ns.width + 56, ns.height + 22);
+        [[NSColor colorWithSRGBRed:0.063 green:0.067 blue:0.078 alpha:1] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:box xRadius:9 yRadius:9] fill];
+        [red setFill];
+        NSRectFill(NSMakeRect(box.origin.x + 18, NSMidY(box) - 4, 8, 8));
+        [g_note drawAtPoint:NSMakePoint(box.origin.x + 36, box.origin.y + 11) withAttributes:na];
     }
 
     // Key hints.

@@ -75,7 +75,9 @@ pub fn Stitch.add(mut s: Stitch, px: [u8]) -> Added {
     // The shift that lines the moving part up best, keeping an overlap of at least a tenth.
     let keep = if span / 10 > 8 { span / 10 } else { 8 }
     if span <= keep { return Added.Nothing }
-    let best: u32 = 0xFFFFFFFF
+    // Scores are hundredths of a row's difference.
+    let best: u64 = 0xFFFFFFFF
+    let all: u64 = 0
     let shift: u64 = 0
     let dy: u64 = 1
     while dy <= span - keep {
@@ -92,11 +94,14 @@ pub fn Stitch.add(mut s: Stitch, px: [u8]) -> Added {
             if used == 24 && sum > (limit * 4).to_u64() * used { break }
             y += step
         }
-        let score = (sum / used).to_u32()
+        let score = sum * 100 / used
+        all += score
         if score < best { best = score; shift = dy }
         dy += 1
     }
-    if best > SAME * BINS.to_u32() { return Added.Lost }
+    // On a mostly empty page (a terminal, a wide window) even a wrong shift differs little, so the
+    // best one also has to stand out: a sixteenth of what the shifts score on average.
+    if best > (SAME * BINS.to_u32()).to_u64() * 100 || best * 16 > all / (span - keep) { return Added.Lost }
     if s.height() + shift > MAX_TALL { return Added.Full }
     // Drop the old bottom bar, then add the new rows with the bar below them.
     let line = s.w * 4
@@ -151,4 +156,27 @@ test "a jump with no overlap is reported and can be recovered" {
     assert s.add(view_at(400, 48, 100, 0, 0)) == Added.Lost
     assert s.height() == 100
     assert s.add(view_at(50, 48, 100, 0, 0)) == Added.Rows { count: 50 }
+}
+
+/// A mostly empty page: short lines of text at the left, each different, ten rows apart.
+fn sparse_at(at: u64, w: u64, h: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled(w * h * 4, 255u8)
+    for y in 0..h {
+        let line = (at + y) / 10
+        for x in 0..w / 6 {
+            if (at + y) % 10 < 5 && (line * 37 + (line / 7) * 91 + x * (line % 11 + 3)) % 5 < 2 {
+                let i = (y * w + x) * 4
+                px[i] = 0u8
+                px[i + 1] = 0u8
+                px[i + 2] = 0u8
+            }
+        }
+    }
+    px
+}
+
+test "a jump on a mostly empty page is not joined" {
+    let s = Stitch.new(sparse_at(0, 240, 200), 240, 200)
+    assert s.add(sparse_at(1000, 240, 200)) == Added.Lost
+    assert s.add(sparse_at(70, 240, 200)) == Added.Rows { count: 70 }
 }
