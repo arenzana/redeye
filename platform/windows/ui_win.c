@@ -1,0 +1,912 @@
+// Redeye on Windows: the notification-area (tray) icon and its menu, the global shortcut, the
+// settings window and the first-run walkthrough window. It shows state the core gives it and
+// reports which control was used; what each choice does is decided in src/app.blood.
+#include "redeye_win.h"
+
+#include <math.h>
+#include <stdio.h>
+
+enum {
+    ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5,
+    ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11,
+    ACT_SHORTCUT = 12, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
+};
+enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TICK = 4, ONB_CHECK = 5 };
+
+#define WM_TRAY (WM_APP + 1)
+#define C_BG RGB(0x17, 0x19, 0x1C)
+#define C_INK RGB(0x10, 0x11, 0x14)
+#define C_LINE RGB(0x3A, 0x3E, 0x46)
+#define C_TEXT RGB(0xD5, 0xD7, 0xDC)
+#define C_MUTED RGB(0xA9, 0xAD, 0xB6)
+#define C_RED RGB(0xFF, 0x5A, 0x5F)
+#define C_REDFILL RGB(0xC7, 0x35, 0x3A)
+
+static uint32_t g_pending;
+static HWND g_msg;                 // hidden window that owns the tray icon and the shortcut
+static NOTIFYICONDATAW g_nid;
+static int g_tray;
+static int g_icon_wanted = 1;     // the user can hide the tray icon in Settings
+static wchar_t g_version[32];
+static UINT g_taskbar_created;
+
+static struct { int copy, save, login; wchar_t folder[MAX_PATH * 2]; } g_state;
+
+// The global shortcut: a virtual key, RegisterHotKey modifier bits and the key's name.
+static UINT g_hk_vk = '2', g_hk_mods = MOD_CONTROL | MOD_SHIFT;
+static wchar_t g_hk_label[32] = L"2";
+static int g_hk_on;
+static int g_recording;            // the settings window is waiting for a new shortcut
+static char g_hk_pending[96];      // what it recorded, in stored form ("ctrl+shift+2")
+
+// "Ctrl+Shift+2"
+static void shortcut_display(wchar_t *out, size_t cap) {
+    out[0] = 0;
+    if (g_hk_mods & MOD_WIN) wcsncat(out, L"Win+", cap - wcslen(out) - 1);
+    if (g_hk_mods & MOD_CONTROL) wcsncat(out, L"Ctrl+", cap - wcslen(out) - 1);
+    if (g_hk_mods & MOD_ALT) wcsncat(out, L"Alt+", cap - wcslen(out) - 1);
+    if (g_hk_mods & MOD_SHIFT) wcsncat(out, L"Shift+", cap - wcslen(out) - 1);
+    wcsncat(out, g_hk_label, cap - wcslen(out) - 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The mark, drawn in code: two capture corners and a red dot (assets/mark.svg).
+// ---------------------------------------------------------------------------------------------
+
+static double seg_dist(double px, double py, double ax, double ay, double bx, double by) {
+    double vx = bx - ax, vy = by - ay, wx = px - ax, wy = py - ay;
+    double t = (vx * wx + vy * wy) / (vx * vx + vy * vy);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    double dx = px - (ax + t * vx), dy = py - (ay + t * vy);
+    return sqrt(dx * dx + dy * dy);
+}
+
+static double clamp01(double v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+// `tile`: draw the graphite rounded square behind the mark (the app icon). Without it the mark
+// fills the icon (the tray). `ink`: stroke color (white on dark taskbars, graphite on light).
+static HICON make_icon(int size, int tile, COLORREF ink) {
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = size; bi.bmiHeader.biHeight = -size;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    uint8_t *px = NULL;
+    HBITMAP color = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    if (!color) return NULL;
+    // Mark coordinates are in a 96 unit box; the tile version insets it.
+    double unit = tile ? size / 128.0 : size / 76.0;
+    double off = tile ? 16.0 : -10.0;
+    double half = tile ? 3.5 : 4.5, dot = 13.0;
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            double ux = (x + 0.5) / unit - off, uy = (y + 0.5) / unit - off;
+            double r = 0, g = 0, b = 0, a = 0;
+            if (tile) {
+                // Rounded square, radius 22 % of the side.
+                double side = 128.0, rad = 28.0, qx = fabs(ux + off - side / 2) - (side / 2 - rad), qy = fabs(uy + off - side / 2) - (side / 2 - rad);
+                double d = sqrt((qx > 0 ? qx : 0) * (qx > 0 ? qx : 0) + (qy > 0 ? qy : 0) * (qy > 0 ? qy : 0)) + fmin(fmax(qx, qy), 0) - rad;
+                a = clamp01(0.5 - d * unit);
+                r = 0x17; g = 0x19; b = 0x1C;
+            }
+            double d1 = fmin(seg_dist(ux, uy, 22, 44, 22, 22), seg_dist(ux, uy, 22, 22, 44, 22));
+            double d2 = fmin(seg_dist(ux, uy, 74, 52, 74, 74), seg_dist(ux, uy, 74, 74, 52, 74));
+            double ca = clamp01(0.5 - (fmin(d1, d2) - half) * unit);
+            if (ca > 0) {
+                r = r * (1 - ca) + GetRValue(ink) * ca; g = g * (1 - ca) + GetGValue(ink) * ca;
+                b = b * (1 - ca) + GetBValue(ink) * ca; a = a + (1 - a) * ca;
+            }
+            double dd = sqrt((ux - 48) * (ux - 48) + (uy - 48) * (uy - 48)) - dot;
+            double da = clamp01(0.5 - dd * unit);
+            if (da > 0) {
+                r = r * (1 - da) + 0xFF * da; g = g * (1 - da) + 0x5A * da; b = b * (1 - da) + 0x5F * da;
+                a = a + (1 - a) * da;
+            }
+            uint8_t *p = px + ((size_t)y * size + x) * 4;      // premultiplied BGRA
+            p[0] = (uint8_t)(b * a + 0.5); p[1] = (uint8_t)(g * a + 0.5); p[2] = (uint8_t)(r * a + 0.5);
+            p[3] = (uint8_t)(a * 255 + 0.5);
+        }
+    }
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+    ICONINFO ii = { TRUE, 0, 0, mask, color };
+    HICON icon = CreateIconIndirect(&ii);
+    DeleteObject(mask); DeleteObject(color);
+    return icon;
+}
+
+static int taskbar_is_light(void) {
+    DWORD v = 0, n = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &v, &n) != ERROR_SUCCESS) return 0;
+    return v != 0;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The action queue
+// ---------------------------------------------------------------------------------------------
+
+// Queues an action for redeye_menu_event. With `only_if_idle`, drops it when one is waiting.
+void redeye_post_action(uint32_t action, int32_t only_if_idle) {
+    if (only_if_idle && g_pending) return;
+    g_pending = action;
+    if (g_msg) PostMessageW(g_msg, WM_NULL, 0, 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Panels: the settings window and the walkthrough share one dark window style.
+// ---------------------------------------------------------------------------------------------
+
+enum { PANEL_SETTINGS = 1, PANEL_ONBOARD = 2 };
+enum { ID_PRIMARY = 201, ID_SECONDARY = 202, ID_CHECK = 203, ID_COPY = 211, ID_SAVE = 212, ID_CHOOSE = 213, ID_LOGIN = 214, ID_GUIDE = 215, ID_SHORTCUT = 216, ID_ICON = 217 };
+
+static HWND g_settings, g_onboard;
+static HBRUSH g_bg_brush;
+static HFONT g_f_title, g_f_body, g_f_ui, g_f_small, g_f_head;
+static double g_s = 1.0;           // DPI scale of the panels
+static HICON g_app_icon, g_mark_icon;
+
+static struct {
+    uint32_t index;
+    wchar_t title[256], body[1024], primary[64], secondary[64], check[96];
+    int check_on;
+} g_card;
+
+static int px(double v) { return (int)(v * g_s + 0.5); }
+
+static void panel_fonts(HWND anchor) {
+    HMONITOR m = MonitorFromWindow(anchor ? anchor : GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
+    UINT dx = 96, dy = 96;
+    HMODULE shcore = LoadLibraryW(L"shcore.dll");
+    if (shcore) {
+        typedef HRESULT (WINAPI *GetDpi)(HMONITOR, int, UINT *, UINT *);
+        GetDpi f = (GetDpi)(void *)GetProcAddress(shcore, "GetDpiForMonitor");
+        if (f) f(m, 0, &dx, &dy);
+    }
+    double s = dx / 96.0;
+    if (g_f_ui && s == g_s) return;
+    g_s = s;
+    if (g_f_ui) { DeleteObject(g_f_title); DeleteObject(g_f_body); DeleteObject(g_f_ui); DeleteObject(g_f_small); DeleteObject(g_f_head); }
+    g_f_title = CreateFontW(-px(26), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    g_f_head = CreateFontW(-px(20), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    g_f_body = CreateFontW(-px(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    g_f_ui = CreateFontW(-px(14), 0, 0, 0, FW_MEDIUM, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    g_f_small = CreateFontW(-px(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+}
+
+static void fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
+    RECT r = { x, y, x + w, y + h };
+    HBRUSH b = CreateSolidBrush(c);
+    FillRect(dc, &r, b);
+    DeleteObject(b);
+}
+
+static int text_width(HWND w, HFONT f, const wchar_t *t) {
+    HDC dc = GetDC(w);
+    HGDIOBJ old = SelectObject(dc, f);
+    SIZE sz = {0};
+    GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(w, dc);
+    return sz.cx;
+}
+
+static HWND add_button(HWND parent, int id, const wchar_t *text) {
+    HWND b = CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                             0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
+    SendMessageW(b, WM_SETFONT, (WPARAM)g_f_ui, TRUE);
+    return b;
+}
+
+// A check box whose state is set by the core, never by the click itself.
+static HWND add_check(HWND parent, int id, const wchar_t *text) {
+    HWND b = CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_CHECKBOX,
+                             0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
+    SetWindowTheme(b, L"", L"");            // classic drawing honors our text and background colors
+    SendMessageW(b, WM_SETFONT, (WPARAM)g_f_body, TRUE);
+    return b;
+}
+
+static void draw_button(const DRAWITEMSTRUCT *d, int main) {
+    RECT r = d->rcItem;
+    int down = (d->itemState & ODS_SELECTED) != 0;
+    fill(d->hDC, r.left, r.top, r.right - r.left, r.bottom - r.top, C_BG);
+    COLORREF face = main ? (down ? RGB(0xA9, 0x2B, 0x30) : C_REDFILL) : (down ? RGB(0x2A, 0x2D, 0x33) : RGB(0x1E, 0x20, 0x24));
+    HBRUSH b = CreateSolidBrush(face);
+    HPEN p = CreatePen(PS_SOLID, 1, main ? face : C_LINE);
+    HGDIOBJ ob = SelectObject(d->hDC, b), op = SelectObject(d->hDC, p);
+    RoundRect(d->hDC, r.left, r.top, r.right, r.bottom, px(10), px(10));
+    SelectObject(d->hDC, ob); SelectObject(d->hDC, op);
+    DeleteObject(b); DeleteObject(p);
+    wchar_t t[96];
+    GetWindowTextW(d->hwndItem, t, 96);
+    SetBkMode(d->hDC, TRANSPARENT);
+    SetTextColor(d->hDC, RGB(255, 255, 255));
+    HGDIOBJ of = SelectObject(d->hDC, g_f_ui);
+    DrawTextW(d->hDC, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(d->hDC, of);
+    if (d->itemState & ODS_FOCUS) {
+        RECT f = { r.left + 3, r.top + 3, r.right - 3, r.bottom - 3 };
+        HPEN fp = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+        HGDIOBJ o1 = SelectObject(d->hDC, fp), o2 = SelectObject(d->hDC, GetStockObject(NULL_BRUSH));
+        RoundRect(d->hDC, f.left, f.top, f.right, f.bottom, px(7), px(7));
+        SelectObject(d->hDC, o1); SelectObject(d->hDC, o2);
+        DeleteObject(fp);
+    }
+}
+
+static void place(HWND parent, int id, int x, int y, int w, int h) {
+    SetWindowPos(GetDlgItem(parent, id), NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void layout_onboard(HWND w) {
+    RECT c; GetClientRect(w, &c);
+    int m = px(44), bh = px(36), by = c.bottom - px(32) - bh;
+    int pw = text_width(w, g_f_ui, g_card.primary) + px(36);
+    place(w, ID_PRIMARY, c.right - m - pw, by, pw, bh);
+    int sw = text_width(w, g_f_ui, g_card.secondary) + px(36);
+    place(w, ID_SECONDARY, c.right - m - pw - px(10) - sw, by, sw, bh);
+    int cw = text_width(w, g_f_body, g_card.check) + px(34);
+    place(w, ID_CHECK, m, by + (bh - px(22)) / 2, cw, px(22));
+}
+
+static void layout_settings(HWND w) {
+    RECT c; GetClientRect(w, &c);
+    int m = px(32), y = px(76), row = px(34);
+    place(w, ID_COPY, m, y, c.right - 2 * m, px(24)); y += row;
+    place(w, ID_SAVE, m, y, c.right - 2 * m, px(24)); y += row + px(30);
+    int cw = text_width(w, g_f_ui, L"Choose\x2026") + px(32);
+    place(w, ID_CHOOSE, m + px(20), y, cw, px(32)); y += px(32) + px(22);
+    place(w, ID_LOGIN, m, y, c.right - 2 * m, px(24)); y += row;
+    place(w, ID_ICON, m, y, c.right - 2 * m, px(24)); y += px(24) + px(22);
+    place(w, ID_SHORTCUT, c.right - m - px(190), y, px(190), px(32));
+    int gw = text_width(w, g_f_ui, L"Welcome Guide\x2026") + px(32);
+    place(w, ID_GUIDE, m, c.bottom - px(28) - px(32), gw, px(32));
+}
+
+static void paint_onboard(HWND w, HDC dc) {
+    RECT c; GetClientRect(w, &c);
+    fill(dc, 0, 0, c.right, c.bottom, C_BG);
+    int m = px(44);
+    if (g_mark_icon) DrawIconEx(dc, m, px(40), g_mark_icon, px(56), px(56), 0, NULL, DI_NORMAL);
+    int sy = px(126);
+    for (int i = 0; i < 3; i++) fill(dc, m + i * px(38), sy, px(32), px(3), (uint32_t)i == g_card.index ? C_RED : C_LINE);
+    SetBkMode(dc, TRANSPARENT);
+    wchar_t count[32];
+    wsprintfW(count, L"%u of 3", g_card.index + 1);
+    HGDIOBJ old = SelectObject(dc, g_f_small);
+    SetTextColor(dc, C_MUTED);
+    TextOutW(dc, m + px(120), sy - px(7), count, (int)wcslen(count));
+    RECT t = { m, sy + px(22), c.right - m, c.bottom };
+    SelectObject(dc, g_f_title);
+    SetTextColor(dc, RGB(255, 255, 255));
+    int th = DrawTextW(dc, g_card.title, -1, &t, DT_WORDBREAK | DT_NOPREFIX);
+    RECT b = { m, t.top + th + px(14), c.right - m, c.bottom - px(80) };
+    SelectObject(dc, g_f_body);
+    SetTextColor(dc, C_TEXT);
+    DrawTextW(dc, g_card.body, -1, &b, DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
+static void paint_settings(HWND w, HDC dc) {
+    RECT c; GetClientRect(w, &c);
+    fill(dc, 0, 0, c.right, c.bottom, C_BG);
+    int m = px(32);
+    SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ old = SelectObject(dc, g_f_head);
+    SetTextColor(dc, RGB(255, 255, 255));
+    TextOutW(dc, m, px(28), L"Settings", 8);
+    // The folder sits under "Save to folder", aligned with its label.
+    RECT f = { m + px(20), px(76) + px(34) + px(30), c.right - m, px(76) + px(34) + px(54) };
+    SelectObject(dc, g_f_small);
+    SetTextColor(dc, C_MUTED);
+    wchar_t path[MAX_PATH * 2];
+    lstrcpynW(path, g_state.folder, MAX_PATH * 2);
+    DrawTextW(dc, path, -1, &f, DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX | DT_MODIFYSTRING);
+    int ry = px(76) + px(34) + px(34) + px(30) + px(32) + px(22) + px(34) + px(24) + px(22);
+    RECT n = { m, ry, c.right - m - px(200), ry + px(32) };
+    SelectObject(dc, g_f_body);
+    SetTextColor(dc, RGB(255, 255, 255));
+    DrawTextW(dc, L"Capture shortcut", -1, &n, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
+static void settings_refresh(void);
+
+static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    int kind = (int)GetWindowLongPtrW(w, GWLP_USERDATA);
+    switch (msg) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(w, &ps);
+        if (kind == PANEL_ONBOARD) paint_onboard(w, dc); else paint_settings(w, dc);
+        EndPaint(w, &ps);
+        return 0;
+    }
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORSTATIC:
+        SetTextColor((HDC)wp, RGB(255, 255, 255));
+        SetBkColor((HDC)wp, C_BG);
+        return (LRESULT)g_bg_brush;
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT *d = (const DRAWITEMSTRUCT *)lp;
+        draw_button(d, d->CtlID == ID_PRIMARY);
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (HIWORD(wp) != BN_CLICKED) break;
+        switch (LOWORD(wp)) {
+        case ID_PRIMARY: redeye_post_action(ONB_BASE + ONB_PRIMARY, 0); break;
+        case ID_SECONDARY: redeye_post_action(ONB_BASE + ONB_SECONDARY, 0); break;
+        case ID_CHECK: redeye_post_action(ONB_BASE + ONB_CHECK, 0); break;
+        case ID_COPY: redeye_post_action(ACT_COPY, 0); break;
+        case ID_SAVE: redeye_post_action(ACT_SAVE, 0); break;
+        case ID_CHOOSE: redeye_post_action(ACT_CHOOSE, 0); break;
+        case ID_LOGIN: redeye_post_action(ACT_LOGIN, 0); break;
+        case ID_ICON: redeye_post_action(ACT_ICON, 0); break;
+        case ID_GUIDE: redeye_post_action(ACT_GUIDE, 0); break;
+        case ID_SHORTCUT:
+            g_recording = !g_recording;
+            SetDlgItemTextW(w, ID_SHORTCUT, g_recording ? L"Press the new shortcut\x2026" : L"");
+            if (!g_recording) settings_refresh();
+            break;
+        }
+        return 0;
+    case WM_TIMER:
+        if (kind == PANEL_ONBOARD) redeye_post_action(ONB_BASE + ONB_TICK, 1);
+        return 0;
+    case WM_CLOSE:
+        if (kind == PANEL_ONBOARD) redeye_post_action(ONB_BASE + ONB_CLOSE, 0);   // the core closes it
+        else { DestroyWindow(w); }
+        return 0;
+    case WM_DESTROY:
+        if (w == g_settings) { g_settings = NULL; g_recording = 0; }
+        if (w == g_onboard) g_onboard = NULL;
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static HWND panel_create(int kind, const wchar_t *title, int cw, int ch) {
+    rd_init();
+    static int registered;
+    panel_fonts(NULL);
+    if (!g_bg_brush) g_bg_brush = CreateSolidBrush(C_BG);
+    // The icon embedded in redeye.exe (packaging/windows/redeye.ico), or the drawn one without it.
+    if (!g_app_icon) g_app_icon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+    if (!g_app_icon) g_app_icon = make_icon(48, 1, RGB(255, 255, 255));
+    if (!g_mark_icon) g_mark_icon = make_icon(px(56) * 2, 0, RGB(255, 255, 255));
+    if (!registered) {
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = panel_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = L"RedeyePanel";
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hIcon = g_app_icon;
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT r = { 0, 0, px(cw), px(ch) };
+    AdjustWindowRectEx(&r, style, FALSE, 0);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    POINT cur; GetCursorPos(&cur);
+    MONITORINFO mi = { sizeof(mi) };
+    GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTOPRIMARY), &mi);
+    int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+    int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 2;
+    HWND wnd = CreateWindowExW(0, L"RedeyePanel", title, style, x, y, w, h, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!wnd) return NULL;
+    SetWindowLongPtrW(wnd, GWLP_USERDATA, kind);
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(wnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    return wnd;
+}
+
+static void settings_refresh(void) {
+    if (!g_settings) return;
+    CheckDlgButton(g_settings, ID_COPY, g_state.copy ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_settings, ID_SAVE, g_state.save ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_settings, ID_LOGIN, g_state.login ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_settings, ID_ICON, g_icon_wanted ? BST_CHECKED : BST_UNCHECKED);
+    if (!g_recording) {
+        wchar_t t[64];
+        shortcut_display(t, 64);
+        SetDlgItemTextW(g_settings, ID_SHORTCUT, t);
+    }
+    InvalidateRect(g_settings, NULL, TRUE);
+}
+
+// Shows the settings window. 0 when it is showing.
+int32_t redeye_settings_open(void) {
+    if (!g_settings) {
+        g_settings = panel_create(PANEL_SETTINGS, L"Redeye Settings", 460, 434);
+        if (!g_settings) return 1;
+        add_check(g_settings, ID_COPY, L"Copy to clipboard");
+        add_check(g_settings, ID_SAVE, L"Save to folder");
+        add_button(g_settings, ID_CHOOSE, L"Choose\x2026");
+        add_check(g_settings, ID_LOGIN, L"Start Redeye when I sign in");
+        add_check(g_settings, ID_ICON, L"Show the Redeye icon by the clock");
+        add_button(g_settings, ID_GUIDE, L"Welcome Guide\x2026");
+        add_button(g_settings, ID_SHORTCUT, L"");
+        layout_settings(g_settings);
+        settings_refresh();
+    }
+    rd_bring_front(g_settings);
+    return 0;
+}
+
+void redeye_settings_close(void) {
+    if (g_settings) DestroyWindow(g_settings);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The walkthrough
+// ---------------------------------------------------------------------------------------------
+
+// The core's cards are written for the Mac. Until it carries words per system, the few
+// Mac-specific phrases are swapped here.
+static void localize(wchar_t *t, size_t cap) {
+    wchar_t keys[64];
+    shortcut_display(keys, 64);
+    const wchar_t *swap[][2] = {
+        { L"\x2318\x21E7" L"2", keys },
+        { L"\x2318\x21E7" L"2", keys },
+        { L"Redeye lives in the menu bar.", L"Redeye lives in the notification area, by the clock." },
+        { L"The menu bar item has the rest", L"The Redeye icon by the clock has the rest" },
+        { L"leaves this Mac", L"leaves this PC" },
+        { L"Start Redeye at login", L"Start Redeye when I sign in" },
+    };
+    for (size_t i = 0; i < sizeof(swap) / sizeof(swap[0]); i++) {
+        wchar_t *at = wcsstr(t, swap[i][0]);
+        if (!at) continue;
+        size_t from = wcslen(swap[i][0]), to = wcslen(swap[i][1]), rest = wcslen(at + from);
+        if ((size_t)(at - t) + to + rest + 1 > cap) continue;
+        memmove(at + to, at + from, (rest + 1) * sizeof(wchar_t));
+        memcpy(at, swap[i][1], to * sizeof(wchar_t));
+    }
+}
+
+static void take(wchar_t *dst, size_t cap, const uint8_t *p, size_t len) {
+    wchar_t *w = rd_wide(p, len);
+    dst[0] = 0;
+    if (w) { lstrcpynW(dst, w, (int)cap - 32); free(w); }
+    localize(dst, cap);
+}
+
+// Opens the walkthrough window (the card is filled by redeye_onboard_show). 0 ok.
+int32_t redeye_onboard_open(void) {
+    if (!g_onboard) {
+        g_onboard = panel_create(PANEL_ONBOARD, L"Welcome to Redeye", 560, 460);
+        if (!g_onboard) return 1;
+        add_button(g_onboard, ID_PRIMARY, L"");
+        add_button(g_onboard, ID_SECONDARY, L"");
+        add_check(g_onboard, ID_CHECK, L"");
+        SetTimer(g_onboard, 1, 1000, NULL);
+    }
+    char hidden[4];
+    if (GetEnvironmentVariableA("REDEYE_ONBOARD_HIDDEN", hidden, sizeof(hidden)) == 0) rd_bring_front(g_onboard);
+    return 0;
+}
+
+// Fills the card. Empty `secondary` or `check` hides that control.
+void redeye_onboard_show(uint32_t index, const uint8_t *title, size_t title_len,
+                         const uint8_t *body, size_t body_len,
+                         const uint8_t *primary, size_t primary_len,
+                         const uint8_t *secondary, size_t secondary_len,
+                         const uint8_t *check, size_t check_len, int32_t check_on) {
+    if (!g_onboard) return;
+    g_card.index = index;
+    take(g_card.title, 256, title, title_len);
+    take(g_card.body, 1024, body, body_len);
+    take(g_card.primary, 64, primary, primary_len);
+    take(g_card.secondary, 64, secondary, secondary_len);
+    take(g_card.check, 96, check, check_len);
+    g_card.check_on = check_on;
+    SetDlgItemTextW(g_onboard, ID_PRIMARY, g_card.primary);
+    SetDlgItemTextW(g_onboard, ID_SECONDARY, g_card.secondary);
+    SetDlgItemTextW(g_onboard, ID_CHECK, g_card.check);
+    ShowWindow(GetDlgItem(g_onboard, ID_SECONDARY), secondary_len ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(g_onboard, ID_CHECK), check_len ? SW_SHOW : SW_HIDE);
+    CheckDlgButton(g_onboard, ID_CHECK, check_on ? BST_CHECKED : BST_UNCHECKED);
+    layout_onboard(g_onboard);
+    InvalidateRect(g_onboard, NULL, TRUE);
+}
+
+void redeye_onboard_close(void) {
+    if (g_onboard) { KillTimer(g_onboard, 1); DestroyWindow(g_onboard); }
+}
+
+// Not built on Windows (the Mac uses it for the pictures in the docs).
+int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) { (void)path; (void)len; return 1; }
+
+// Windows asks no permission to capture the screen.
+void redeye_open_privacy_settings(void) {}
+
+// ---------------------------------------------------------------------------------------------
+// The tray icon, its menu and the shortcut
+// ---------------------------------------------------------------------------------------------
+
+static void tray_add(void) {
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_msg;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+    g_nid.uCallbackMessage = WM_TRAY;
+    if (g_nid.hIcon) DestroyIcon(g_nid.hIcon);
+    int size = GetSystemMetrics(SM_CXSMICON);
+    g_nid.hIcon = make_icon(size < 16 ? 16 : size, 0, taskbar_is_light() ? C_BG : RGB(255, 255, 255));
+    lstrcpynW(g_nid.szTip, L"Redeye", 64);
+    g_tray = Shell_NotifyIconW(NIM_ADD, &g_nid);
+    g_nid.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
+}
+
+static void tray_remove(void) {
+    if (g_tray) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray = 0; }
+    if (g_msg) { UnregisterHotKey(g_msg, 1); g_hk_on = 0; }
+}
+
+static void tray_menu(void) {
+    HMENU m = CreatePopupMenu();
+    wchar_t keys[64], area[128];
+    shortcut_display(keys, 64);
+    wsprintfW(area, g_hk_on ? L"Capture Area or Window\t%s" : L"Capture Area or Window", keys);
+    AppendMenuW(m, MF_STRING, ACT_AREA, area);
+    AppendMenuW(m, MF_STRING, ACT_SCREEN, L"Capture Whole Screen");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, ACT_OPEN, L"Open Folder");
+    AppendMenuW(m, MF_STRING, ACT_SETTINGS, L"Settings\x2026");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    wchar_t about[64];
+    wsprintfW(about, L"Redeye %s", g_version);
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, about);
+    AppendMenuW(m, MF_STRING, ACT_QUIT, L"Quit Redeye");
+    POINT p; GetCursorPos(&p);
+    SetForegroundWindow(g_msg);            // or the menu will not close when clicking elsewhere
+    UINT pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, p.x, p.y, 0, g_msg, NULL);
+    PostMessageW(g_msg, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    if (pick) redeye_post_action(pick, 0);
+}
+
+int32_t redeye_login_enabled(void);
+
+static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TRAY) {
+        UINT ev = LOWORD(lp);
+        if (ev == WM_CONTEXTMENU || ev == WM_RBUTTONUP) tray_menu();
+        else if (ev == NIN_SELECT || ev == NIN_KEYSELECT || ev == WM_LBUTTONUP) tray_menu();
+        return 0;
+    }
+    if (msg == WM_HOTKEY && wp == 1) { redeye_post_action(ACT_AREA, 0); return 0; }
+    // For scripted tests and other tools: post WM_APP + 2 with an action code to the "RedeyeTray"
+    // window to do what the matching menu item does.
+    if (msg == WM_APP + 2 && wp >= ACT_AREA && wp <= ACT_ICON) { redeye_post_action((uint32_t)wp, 0); return 0; }
+    if (msg == WM_SETTINGCHANGE || (g_taskbar_created && msg == g_taskbar_created)) {
+        // Explorer restarted or the theme changed: put the icon back in the right color.
+        if (g_icon_wanted && (g_tray || msg == g_taskbar_created)) { if (g_tray) Shell_NotifyIconW(NIM_DELETE, &g_nid); tray_add(); }
+        return 0;
+    }
+    if (msg == WM_ENDSESSION) { tray_remove(); return 0; }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+// A guess, since Windows does not say: Redeye is in the sign-in list and the desktop shell itself
+// started less than two minutes ago.
+static int started_at_sign_in(void) {
+    if (!redeye_login_enabled()) return 0;
+    DWORD pid = 0;
+    HWND shell = GetShellWindow();
+    if (!shell || !GetWindowThreadProcessId(shell, &pid) || !pid) return 0;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 0;
+    FILETIME made, a, b, c, now;
+    int recent = 0;
+    if (GetProcessTimes(p, &made, &a, &b, &c)) {
+        GetSystemTimeAsFileTime(&now);
+        ULONGLONG t0 = ((ULONGLONG)made.dwHighDateTime << 32) | made.dwLowDateTime;
+        ULONGLONG t1 = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
+        recent = t1 >= t0 && (t1 - t0) < 120ULL * 10000000ULL;
+    }
+    CloseHandle(p);
+    return recent;
+}
+
+// 1 so that opening redeye.exe with no arguments (a double click, the Start menu) starts the
+// tray app, as opening the bundle does on macOS.
+int32_t redeye_in_bundle(void) { return 1; }
+
+// Creates the tray icon. The shortcut is registered by redeye_shortcut_set. 0 ok, 1 no tray icon.
+int32_t redeye_menu_open(const uint8_t *version, size_t len) {
+    rd_init();
+    // Started by a double click, the console window is ours alone: let it go.
+    DWORD pids[2];
+    if (GetConsoleProcessList(pids, 2) == 1) FreeConsole();
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+
+    // One Redeye per user session. Opening it again asks the running one to show Settings.
+    HANDLE once = CreateMutexW(NULL, FALSE, L"Local\\RedeyeApp");
+    if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND other = FindWindowW(L"RedeyeTray", NULL);
+        if (other) PostMessageW(other, WM_APP + 2, ACT_REOPEN, 0);
+        ExitProcess(0);
+    }
+
+    wchar_t *v = rd_wide(version, len);
+    if (v) { lstrcpynW(g_version, v, 32); free(v); }
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = msg_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"RedeyeTray";
+    RegisterClassW(&wc);
+    // A real (never shown) top-level window, not a message-only one: it must receive the
+    // "taskbar created" and theme broadcasts.
+    g_msg = CreateWindowExW(WS_EX_TOOLWINDOW, L"RedeyeTray", L"Redeye", WS_POPUP, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
+    if (!g_msg) return 1;
+    g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    tray_add();
+    atexit(tray_remove);
+    if (!started_at_sign_in()) redeye_post_action(ACT_LAUNCHED, 1);
+    return g_tray ? 0 : 1;
+}
+
+// Shows or hides the tray icon. Hidden, Redeye is reached by its shortcut or by opening it again.
+void redeye_menu_icon(int32_t show) {
+    g_icon_wanted = show != 0;
+    if (g_icon_wanted && !g_tray && g_msg) tray_add();
+    if (!g_icon_wanted && g_tray) { Shell_NotifyIconW(NIM_DELETE, &g_nid); g_tray = 0; }
+    settings_refresh();
+}
+
+static int hotkey_register(void) {
+    if (!g_msg) return 0;
+    UnregisterHotKey(g_msg, 1);
+    g_hk_on = RegisterHotKey(g_msg, 1, g_hk_mods | MOD_NOREPEAT, g_hk_vk) != 0;
+    return g_hk_on;
+}
+
+// Key names used in the settings file, the same on every system: "ctrl+shift+2", "ctrl+alt+s".
+static const struct { const char *name; UINT vk; } KEY_NAMES[] = {
+    { "space", VK_SPACE }, { "return", VK_RETURN }, { "enter", VK_RETURN }, { "tab", VK_TAB },
+    { "delete", VK_BACK }, { "left", VK_LEFT }, { "right", VK_RIGHT }, { "up", VK_UP }, { "down", VK_DOWN },
+    { "f1", VK_F1 }, { "f2", VK_F2 }, { "f3", VK_F3 }, { "f4", VK_F4 }, { "f5", VK_F5 }, { "f6", VK_F6 },
+    { "f7", VK_F7 }, { "f8", VK_F8 }, { "f9", VK_F9 }, { "f10", VK_F10 }, { "f11", VK_F11 }, { "f12", VK_F12 },
+};
+
+// The virtual key for a key name, 0 when it is not one.
+static UINT key_from_name(const char *name) {
+    size_t n = strlen(name);
+    if (n == 1) {
+        char c = name[0];
+        if (c >= 'a' && c <= 'z') return (UINT)(c - 'a' + 'A');
+        if (c >= '0' && c <= '9') return (UINT)c;
+        if (c > ' ' && c < 127) {              // punctuation: whichever key types it unshifted
+            SHORT k = VkKeyScanW((wchar_t)c);
+            if (k != -1 && (k >> 8) == 0) return (UINT)(k & 0xFF);
+        }
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof(KEY_NAMES) / sizeof(KEY_NAMES[0]); i++) if (!strcmp(name, KEY_NAMES[i].name)) return KEY_NAMES[i].vk;
+    return 0;
+}
+
+// The name of a virtual key, written to `out`; 0 when it has none we store.
+static int key_name(UINT vk, char *out, size_t cap) {
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        snprintf(out, cap, "%c", (vk >= 'A' && vk <= 'Z') ? (char)(vk - 'A' + 'a') : (char)vk);
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof(KEY_NAMES) / sizeof(KEY_NAMES[0]); i++) {
+        if (KEY_NAMES[i].vk == vk) { snprintf(out, cap, "%s", KEY_NAMES[i].name); return 1; }
+    }
+    UINT ch = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
+    if (ch > ' ' && ch < 127 && ch != '+' && ch != '"' && ch != '\\') { snprintf(out, cap, "%c", (char)ch); return 1; }
+    return 0;
+}
+
+// Registers the shortcut in `spec` (empty = the default, ctrl+shift+2): modifiers and one key
+// name joined by "+". "cmd", "command" and "super" mean the Windows key here.
+// 0 ok, 1 when the text is not a shortcut, has no modifier besides shift, or Windows refuses it
+// (another program has it).
+int32_t redeye_shortcut_set(const uint8_t *spec, size_t len) {
+    UINT vk = '2', mods = MOD_CONTROL | MOD_SHIFT;
+    char key[32] = "2";
+    if (len > 0) {
+        char text[96];
+        if (len >= sizeof(text)) return 1;
+        for (size_t i = 0; i < len; i++) text[i] = (char)((spec[i] >= 'A' && spec[i] <= 'Z') ? spec[i] - 'A' + 'a' : spec[i]);
+        text[len] = 0;
+        vk = 0; mods = 0; key[0] = 0;
+        char *part = text;
+        while (part) {
+            // A "+" directly after a "+" (or alone) is the plus key itself, not a separator.
+            char *plus = strchr(part[0] == '+' ? part + 1 : part, '+');
+            if (plus) *plus = 0;
+            if (!strcmp(part, "ctrl") || !strcmp(part, "control")) mods |= MOD_CONTROL;
+            else if (!strcmp(part, "alt") || !strcmp(part, "opt") || !strcmp(part, "option")) mods |= MOD_ALT;
+            else if (!strcmp(part, "shift")) mods |= MOD_SHIFT;
+            else if (!strcmp(part, "cmd") || !strcmp(part, "command") || !strcmp(part, "super") || !strcmp(part, "win")) mods |= MOD_WIN;
+            else {
+                if (vk || !(vk = key_from_name(part)) || strlen(part) >= sizeof(key)) return 1;
+                strcpy(key, part);
+            }
+            part = plus ? plus + 1 : NULL;
+        }
+        if (!vk || !(mods & (MOD_CONTROL | MOD_ALT | MOD_WIN))) return 1;
+    }
+    wchar_t label[32];
+    if (!MultiByteToWideChar(CP_UTF8, 0, key, -1, label, 32)) return 1;
+    if (label[0] >= L'a' && label[0] <= L'z') label[0] = (wchar_t)(label[0] - L'a' + L'A');   // "S", "Space", "F5"
+    UINT old_vk = g_hk_vk, old_mods = g_hk_mods;
+    wchar_t old_label[32];
+    lstrcpynW(old_label, g_hk_label, 32);
+    g_hk_vk = vk; g_hk_mods = mods; lstrcpynW(g_hk_label, label, 32);
+    int ok = hotkey_register();
+    if (!ok) { g_hk_vk = old_vk; g_hk_mods = old_mods; lstrcpynW(g_hk_label, old_label, 32); hotkey_register(); }
+    g_recording = 0;
+    settings_refresh();
+    return ok ? 0 : 1;
+}
+
+// The shortcut the settings window just recorded, in stored form. Returns its length, 0 if none.
+int64_t redeye_shortcut_take(uint8_t *out, size_t cap) {
+    size_t n = strlen(g_hk_pending);
+    if (n == 0 || n > cap) return 0;
+    memcpy(out, g_hk_pending, n);
+    g_hk_pending[0] = 0;
+    return (int64_t)n;
+}
+
+// While the settings window is recording: turns the next key press into a stored shortcut.
+// Returns 1 when the message was used.
+static int record_key(const MSG *m) {
+    if (m->message != WM_KEYDOWN && m->message != WM_SYSKEYDOWN) return 0;
+    UINT vk = (UINT)m->wParam;
+    if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) return 1;
+    if (vk == VK_ESCAPE) { g_recording = 0; settings_refresh(); return 1; }
+    UINT mods = 0;
+    if (GetKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+    if (GetKeyState(VK_MENU) & 0x8000) mods |= MOD_ALT;
+    if (GetKeyState(VK_SHIFT) & 0x8000) mods |= MOD_SHIFT;
+    if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) mods |= MOD_WIN;
+    if (!(mods & (MOD_CONTROL | MOD_ALT | MOD_WIN))) return 1;      // needs Ctrl, Alt or Win
+    char key[32];
+    if (!key_name(vk, key, sizeof(key))) return 1;                  // a key we cannot name: keep waiting
+    snprintf(g_hk_pending, sizeof(g_hk_pending), "%s%s%s%s%s",
+             (mods & MOD_CONTROL) ? "ctrl+" : "", (mods & MOD_ALT) ? "alt+" : "",
+             (mods & MOD_SHIFT) ? "shift+" : "", (mods & MOD_WIN) ? "super+" : "", key);
+    g_recording = 0;
+    redeye_post_action(ACT_SHORTCUT, 0);
+    return 1;
+}
+
+// Keeps the current settings for the settings window. `allowed` is always 1 on Windows.
+void redeye_menu_state(int32_t copy, int32_t save, int32_t login, int32_t allowed,
+                       const uint8_t *folder, size_t len) {
+    (void)allowed;
+    g_state.copy = copy; g_state.save = save; g_state.login = login;
+    wchar_t *f = rd_wide(folder, len);
+    if (f) {
+        for (wchar_t *c = f; *c; c++) if (*c == L'/') *c = L'\\';
+        lstrcpynW(g_state.folder, f, MAX_PATH * 2);
+        free(f);
+    }
+    settings_refresh();
+}
+
+// Blocks until a menu item, a window control or the shortcut is used; returns its action.
+uint32_t redeye_menu_event(void) {
+    for (;;) {
+        if (g_pending) { uint32_t a = g_pending; g_pending = 0; return a; }
+        MSG m;
+        BOOL got = GetMessageW(&m, NULL, 0, 0);
+        if (got <= 0) return ACT_QUIT;
+        HWND root = GetAncestor(m.hwnd, GA_ROOT);
+        if (g_recording && root && root == g_settings && record_key(&m)) continue;
+        if (root && (root == g_settings || root == g_onboard) && IsDialogMessageW(root, &m)) continue;
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+}
+
+// Tells the user what just happened ("640 x 400 px, copied") with a notification from the icon.
+void redeye_menu_flash(const uint8_t *text, size_t len) {
+    if (!g_tray) return;
+    wchar_t *t = rd_wide(text, len);
+    if (!t) return;
+    NOTIFYICONDATAW n = g_nid;
+    n.uFlags = NIF_INFO | NIF_SHOWTIP;
+    n.dwInfoFlags = NIIF_NONE | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    lstrcpynW(n.szInfoTitle, L"Redeye", 64);
+    lstrcpynW(n.szInfo, t, 256);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+    free(t);
+}
+
+// Lets the menu finish closing before a capture, so it is not in the shot.
+void redeye_menu_settle(void) { rd_pump(250); }
+
+// Asks for a folder. Writes its path (UTF-8) to `out` and returns its length; 0 when cancelled.
+int64_t redeye_choose_folder(uint8_t *out, size_t cap) {
+    rd_init();
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog *d = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)) || !d) return 0;
+    DWORD opts = 0;
+    IFileOpenDialog_GetOptions(d, &opts);
+    IFileOpenDialog_SetOptions(d, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    IFileOpenDialog_SetTitle(d, L"Where should Redeye save screenshots?");
+    IFileOpenDialog_SetOkButtonLabel(d, L"Save Here");
+    // Owned by the settings window when it is open, so it opens in front of it; otherwise by a
+    // window we bring forward first, because dialogs of a tray program open behind other windows.
+    HWND owner = g_settings ? g_settings : g_msg;
+    if (owner == g_msg && g_msg) SetForegroundWindow(g_msg);
+    int64_t n = 0;
+    if (SUCCEEDED(IFileOpenDialog_Show(d, owner))) {
+        IShellItem *item = NULL;
+        if (SUCCEEDED(IFileOpenDialog_GetResult(d, &item)) && item) {
+            wchar_t *path = NULL;
+            if (SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+                int need = WideCharToMultiByte(CP_UTF8, 0, path, -1, NULL, 0, NULL, NULL) - 1;
+                if (need > 0 && (size_t)need <= cap) {
+                    WideCharToMultiByte(CP_UTF8, 0, path, -1, (char *)out, (int)cap, NULL, NULL);
+                    n = need;
+                }
+                CoTaskMemFree(path);
+            }
+            IShellItem_Release(item);
+        }
+    }
+    IFileOpenDialog_Release(d);
+    return n;
+}
+
+void redeye_open_folder(const uint8_t *path, size_t len) {
+    wchar_t *p = rd_wide(path, len);
+    if (!p) return;
+    for (wchar_t *c = p; *c; c++) if (*c == L'/') *c = L'\\';
+    ShellExecuteW(NULL, L"open", p, NULL, NULL, SW_SHOWNORMAL);
+    free(p);
+}
+
+// Start at sign-in is a value under the user's Run key: no installer, no administrator rights.
+static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+int32_t redeye_login_enabled(void) {
+    DWORD n = 0;
+    return RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, L"Redeye", RRF_RT_REG_SZ, NULL, NULL, &n) == ERROR_SUCCESS ? 1 : 0;
+}
+
+// Turns start at sign-in on or off. 0 on success.
+int32_t redeye_login_set(int32_t on) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return 1;
+    LONG rc;
+    if (on) {
+        wchar_t exe[MAX_PATH * 2], cmd[MAX_PATH * 2 + 8];
+        DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+        if (n == 0 || n >= MAX_PATH * 2) { RegCloseKey(k); return 1; }
+        wsprintfW(cmd, L"\"%s\"", exe);
+        rc = RegSetValueExW(k, L"Redeye", 0, REG_SZ, (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1) * sizeof(wchar_t)));
+    } else {
+        rc = RegDeleteValueW(k, L"Redeye");
+        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
+    }
+    RegCloseKey(k);
+    return rc == ERROR_SUCCESS ? 0 : 1;
+}
+
+// Quits and starts Redeye again.
+void redeye_relaunch(void) {
+    wchar_t exe[MAX_PATH * 2], cmd[MAX_PATH * 2 + 8];
+    tray_remove();
+    if (GetModuleFileNameW(NULL, exe, MAX_PATH * 2)) {
+        wsprintfW(cmd, L"\"%s\"", exe);
+        STARTUPINFOW si = { sizeof(si) };
+        PROCESS_INFORMATION pi;
+        if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+    }
+    ExitProcess(0);
+}

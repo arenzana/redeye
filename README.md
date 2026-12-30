@@ -4,10 +4,10 @@ Screenshots that are done the moment you take them. One capture mode, the shot a
 clipboard, a thumbnail in the corner for everything else. For macOS, Windows and Linux, written in
 [Blood](https://blood-lang.org).
 
-> **Status: early.** On macOS, Redeye is a menu bar app: it freezes the screen and lets you drag an
-> area, click a window or take the whole display, then copies or saves the shot. On Linux (wlroots
-> compositors such as Hyprland and sway) the same capture works from the command line and a
-> keybind. The mark-up editor is designed but not built.
+> **Status: early.** On macOS and Windows, Redeye is a menu bar (tray) app: it freezes the screen and
+> lets you drag an area, click a window or take the whole display, then copies or saves the shot.
+> On Linux (wlroots compositors such as Hyprland and sway) the same capture works from the command
+> line and a keybind. The corner preview is macOS only so far, and the mark-up editor is not built.
 
 ## Why
 

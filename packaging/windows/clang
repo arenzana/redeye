@@ -1,0 +1,11 @@
+#!/bin/sh
+# clang for x86_64-pc-windows-msvc on macOS or Linux: LLVM's clang and lld-link, plus the Windows
+# SDK and C runtime fetched by xwin. scripts/build-windows.sh hands this to Blood as BLOOD_CC.
+# (Blood wants the wrapper to be named "clang".)
+X="${REDEYE_XWIN:-$HOME/Library/Caches/redeye-xwin/sdk}"
+LLVM="${REDEYE_LLVM:-/opt/homebrew/opt/llvm/bin}"
+LLD="${REDEYE_LLD:-/opt/homebrew/opt/lld/bin}"
+export INCLUDE="$X/crt/include;$X/sdk/include/ucrt;$X/sdk/include/um;$X/sdk/include/shared"
+export LIB="$X/crt/lib/x86_64;$X/sdk/lib/um/x86_64;$X/sdk/lib/ucrt/x86_64"
+export PATH="$LLD:$LLVM:$PATH"
+exec "$LLVM/clang" -fuse-ld=lld-link "$@"

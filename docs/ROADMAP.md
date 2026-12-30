@@ -2,19 +2,19 @@
 
 | Step | macOS | Windows | Linux |
 |---|---|---|---|
-| Capture a display or rectangle from the command line | done | | done (wlroots compositors; tested on Hyprland) |
-| Copy to clipboard, save with a dated name | done | | done |
+| Capture a display or rectangle from the command line | done | done | done (wlroots compositors; tested on Hyprland) |
+| Copy to clipboard, save with a dated name | done | done | done |
 | App bundle, signed by the person building it | script done | | |
-| Frozen overlay: area, window, whole screen, loupe | built; tested with real mouse and keyboard input | | built; real input tested on sway, scripted input on Hyprland; window click on Hyprland only |
+| Frozen overlay: area, window, whole screen, loupe | built; tested with real mouse and keyboard input | built; tested with real input, drawing not yet looked at | built; real input tested on sway, scripted input on Hyprland; window click on Hyprland only |
 | Overlay: arrow-key nudge, repeat last area, color under the cursor | | | |
 | Corner preview: Save, Mark Up, Close, drag out | built; Save tested, drag and Mark Up not yet (Mark Up opens Preview until the editor exists) | | |
 | Corner preview: single keys, stacking several shots | | | |
-| Menu bar or tray item | built; tested with real input | | not built |
-| First-run walkthrough for the screen permission | built; walked through by hand | | |
-| Settings window | built; switches tested with real clicks | | |
-| Changeable shortcut | done | | the compositor owns shortcuts: bind `redeye area` |
-| Settings in one TOML file | done | | done |
-| Hide the menu bar icon; opening Redeye again shows Settings | done | | |
+| Menu bar or tray item | built; tested with real input | built; menu not yet clicked by hand | not built |
+| First-run walkthrough for the screen permission | built; walked through by hand | built; tested with real clicks |  |
+| Settings window | built; switches tested with real clicks | built; tested with real clicks |  |
+| Changeable shortcut | done | done | the compositor owns shortcuts: bind `redeye area` |
+| Settings in one TOML file | done | done | done |
+| Hide the menu bar icon; opening Redeye again shows Settings | done | done |  |
 | Mark-up editor | | | |
 | Pin, history | | | |
 | Capture text | | | |
