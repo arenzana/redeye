@@ -234,7 +234,15 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     }
     if cmd == "area" {
         let o = parse_capture(args)?
-        o.loupe = load_settings().magnifier
+        let set = load_settings()
+        o.loupe = set.magnifier
+        // The person turned asking off: an agent request takes the display under the pointer.
+        if is_request(o) && set.agents_free {
+            o.display = Host.cursor_display()
+            let line = capture(o)?
+            log_request(o, "taken without asking")
+            return "${line}\n"
+        }
         let line = area(o)?
         return "${line}\n"
     }

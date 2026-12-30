@@ -2,12 +2,12 @@ namespace redeye
 
 /// What the user can change. The first five live in ~/.config/redeye/config.toml, a plain TOML
 /// file meant to be kept in dotfiles. `onboard` is this machine's state and is stored apart.
-pub struct Settings { copy: bool, save: bool, folder: str, onboard: str, shortcut: str, icon: bool, magnifier: bool }
+pub struct Settings { copy: bool, save: bool, folder: str, onboard: str, shortcut: str, icon: bool, magnifier: bool, agents_free: bool }
 
-pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, folder: "", onboard: "", shortcut: "", icon: true, magnifier: true } }
+pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, folder: "", onboard: "", shortcut: "", icon: true, magnifier: true, agents_free: false } }
 
 /// The file Redeye writes when there is none yet.
-pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
+pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Agents normally ask: you see who wants a screenshot and why, and you pick what they get.\n# true skips all of that: an agent request takes the whole screen at once. It is still logged.\nagents_capture_without_asking = false\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
 
 /// The value of a TOML line's right-hand side: a "basic" or 'literal' string without its quotes,
 /// or a bare word (true, false) with any trailing comment removed.
@@ -52,6 +52,7 @@ pub fn parse_settings(text: str) -> Settings {
         else if k == "shortcut" { s.shortcut = v }
         else if k == "menu_bar_icon" { s.icon = v != "false" }
         else if k == "magnifier" { s.magnifier = v != "false" }
+        else if k == "agents_capture_without_asking" { s.agents_free = v == "true" }
     }
     s
 }
@@ -83,6 +84,7 @@ pub fn Settings.write_into(s: Settings, text: str) -> str {
     t = set_key(t, "save", "${s.save}")
     t = set_key(t, "folder", toml_str(s.folder))
     t = set_key(t, "magnifier", "${s.magnifier}")
+    t = set_key(t, "agents_capture_without_asking", "${s.agents_free}")
     set_key(t, "menu_bar_icon", "${s.icon}")
 }
 
@@ -100,9 +102,9 @@ pub fn abbreviate_home(path: str, home: str) -> str {
 }
 
 test "settings survive a round trip through the file" {
-    let s = Settings { copy: false, save: true, folder: "~/Dropbox/Shots \"2026\"", onboard: "", shortcut: "cmd+shift+s", icon: false, magnifier: false }
+    let s = Settings { copy: false, save: true, folder: "~/Dropbox/Shots \"2026\"", onboard: "", shortcut: "cmd+shift+s", icon: false, magnifier: false, agents_free: true }
     let back = parse_settings(s.write_into(""))
-    assert back.copy == false && back.save == true && back.icon == false && back.magnifier == false
+    assert back.copy == false && back.save == true && back.icon == false && back.magnifier == false && back.agents_free == true
     assert back.folder == "~/Dropbox/Shots \"2026\""
     assert back.shortcut == "cmd+shift+s"
 }
@@ -122,7 +124,7 @@ test "writing keeps the user's comments and unknown keys" {
 test "missing, unknown and broken lines fall back to defaults" {
     let s = parse_settings("save = true # yes\nnonsense\n[table]\nfolder = 'C:\\Shots'\n")
     assert s.save == true
-    assert s.copy == true && s.icon == true && s.magnifier == true
+    assert s.copy == true && s.icon == true && s.magnifier == true && s.agents_free == false
     assert s.folder == "C:\\Shots"
     assert s.shortcut == ""
     assert parse_settings(CONFIG_TEMPLATE).copy == true

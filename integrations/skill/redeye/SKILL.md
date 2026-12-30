@@ -38,6 +38,10 @@ read the file.
 On macOS the program is at `/Applications/Redeye.app/Contents/MacOS/redeye` if `redeye` is not on
 the PATH.
 
+If the user has turned asking off in Redeye's settings, the same command returns the whole screen
+at once, with no card. The rules below still apply: that setting is their convenience, not a
+reason to capture more often or more than you need.
+
 ## Rules
 
 1. **Only what you need.** Ask for the window or region that answers your question, not the whole

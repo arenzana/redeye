@@ -74,6 +74,13 @@ The card separates what the agent says (its name, what it wants, why, its sessio
 Redeye sees for itself (the programs that started the request, and the folder). Each request is
 appended to `~/.local/state/redeye/agent.log` with the outcome: `shared WxH` or `refused`.
 
+## Turning asking off
+
+`agents_capture_without_asking = true` in config.toml (or "Let agents capture without asking" in
+Settings on macOS) skips the card and the picking: a request made with the agent flags takes the
+whole display under the pointer at once. It is off by default, and requests are still written to
+the log, as `taken without asking`.
+
 ## The skill
 
 `integrations/skill/redeye/SKILL.md` is an agent skill: the instructions an agent loads to use
