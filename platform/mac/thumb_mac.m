@@ -12,12 +12,15 @@ NSColor *redeye_rgb(uint32_t hex);
 NSBitmapImageRep *redeye_snapshot_rep(NSView *v);
 NSButton *redeye_ui_button(id target, SEL action, BOOL main);
 
-enum { ACT_OPEN = 6, ACT_THUMB_SAVE = 16 };
+enum { ACT_OPEN = 6, ACT_THUMB_SAVE = 16, ACT_MARKUP = 25 };
 
 static NSPanel *g_panel;
 static NSImage *g_image;
-static NSURL *g_file;      // the shot as a temporary PNG, for dragging out and for Mark Up
+static NSURL *g_file;      // the shot as a temporary PNG, for dragging out
 static NSData *g_png;
+
+// The shot in the preview, for the mark-up editor (canvas_mac.m).
+NSData *redeye_thumb_data(void) { return g_png; }
 
 void redeye_thumb_close(void);
 static int g_answer = -1;   // the confirm step: -1 waiting, 1 share, 0 cancel
@@ -72,17 +75,7 @@ static int g_answer = -1;   // the confirm step: -1 waiting, 1 share, 0 cancel
 @implementation RedeyeThumbTarget
 - (void)save:(id)s { (void)s; redeye_post_action(ACT_THUMB_SAVE, 0); }
 - (void)reveal:(id)s { (void)s; redeye_post_action(ACT_OPEN, 0); redeye_thumb_close(); }
-// Mark Up: until Redeye has its own editor, open the shot in Preview, which has one.
-- (void)markup:(id)s {
-    (void)s;
-    if (g_file) {
-        NSURL *preview = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.Preview"];
-        if (preview) [NSWorkspace.sharedWorkspace openURLs:@[g_file] withApplicationAtURL:preview
-                                             configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
-        else [NSWorkspace.sharedWorkspace openURL:g_file];
-    }
-    redeye_thumb_close();
-}
+- (void)markup:(id)s { (void)s; redeye_post_action(ACT_MARKUP, 0); }
 - (void)close:(id)s { (void)s; redeye_thumb_close(); }
 - (void)share:(id)s { (void)s; g_answer = 1; }
 - (void)refuse:(id)s { (void)s; g_answer = 0; }

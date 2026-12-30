@@ -16,12 +16,16 @@ const USAGE: str = "redeye ${VERSION}
   redeye agent pick | windows | capture --window ID | capture --app NAME
         For AI agents: JSON answers, the person sees who asks and why.
         See docs/AI.md.
+  redeye scroll        Drag an area, scroll it yourself, then Done: one tall shot.
+  redeye history       The last 20 shots in a bar at the top of the screen.
+  redeye markup FILE | --clipboard
+        Arrows, text, boxes, highlights, pixelated areas, steps, crop.
   redeye app           Run in the menu bar (Cmd+Shift+2 captures).
   redeye doctor        Displays, and whether screen recording is allowed.
   redeye permission    Ask the system for screen recording access.
   redeye version
 
-Not built yet: window, text, scroll, markup, pin, history (see docs/ROADMAP.md).
+Not built yet: window, text, pin (see docs/ROADMAP.md).
 "
 
 pub struct BadUsage {}
@@ -29,14 +33,14 @@ pub struct NoPermission {}
 pub struct CaptureFailed { why: str }
 pub struct NotBuilt {}
 
-struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool, loupe: bool, agent: str, want: str, reason: str, session: str, confirm: bool, window: u32, app: str }
+struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool, loupe: bool, agent: str, want: str, reason: str, session: str, confirm: bool, window: u32, app: str, keep: u64 }
 
 const NO_RECT: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
 
 fn parse_capture(args: [str]) -> Options fails { BadUsage } { parse_from(args, 1)? }
 
 fn parse_from(args: [str], start: u64) -> Options fails { BadUsage } {
-    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false, loupe: true, agent: "", want: "", reason: "", session: "", confirm: false, window: 0, app: "" }
+    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false, loupe: true, agent: "", want: "", reason: "", session: "", confirm: false, window: 0, app: "", keep: 0 }
     let i: u64 = start
     while i < args.len() {
         let a = args[i].clone()
@@ -120,7 +124,8 @@ fn grab(want: Rect, scale: f64) -> Frame needs { Host } fails { CaptureFailed } 
 fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed, Cancelled } {
     let w = f.w
     let h = f.h
-    let png = image.png_encode(image.Image { w, h, pixels: move f.pixels }) ?? Vec.new()
+    let shot = Surface { w: w.to_u64(), h: h.to_u64(), px: move f.pixels }
+    let png = encode(shot)
     if png.is_empty() { fail CaptureFailed { why: "the image could not be encoded" } }
     // An agent asked: show the person exactly what was picked, and let them share it or not.
     if o.confirm {
@@ -139,13 +144,15 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
         if Host.ensure_dir(std.bytes.of_str(dir)) != 0 { fail CaptureFailed { why: "could not create ${dir}" } }
         let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
         Host.local_time(mut t)
-        path = "${dir}/${file_name(t)}"
+        path = free_path(dir, t)
     }
     if !path.is_empty() {
         let ok = try { std.sys.Fs.write(path, png)?; true } catch { std.sys.IoError { .. } => false }
         if !ok { fail CaptureFailed { why: "could not write ${path}" } }
         report.push(", saved to ${path}")
     }
+    // Agent shots are never kept; the rest join the history.
+    if o.keep > 0 && !is_request(o) { let _ = remember(png, shot, o.keep) }
     // The corner preview (menu bar app only): Save, Mark Up, Close, or drag it out.
     if o.preview { Host.thumb_show(png, if path.is_empty() { 0 } else { 1 }) }
     report
@@ -160,9 +167,11 @@ fn capture(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { Ba
     deliver(move f, o)?
 }
 
-/// The interactive capture: freeze the display under the pointer, let the user pick, cut the
-/// pick out of the frozen frame.
-fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPermission, CaptureFailed, Cancelled } {
+/// What the person picked: the area in points on display `index`, and the frozen frame.
+struct Picked { rect: Rect, index: u32, scale: f64, frame: Frame }
+
+/// Freezes the display under the pointer and lets the person pick.
+fn pick(o: Options) -> Picked needs { Host, std.sys.Fs, std.sys.Env } fails { NoPermission, CaptureFailed, Cancelled } {
     if Host.permission() != 1 { fail NoPermission {} }
     let index = Host.cursor_display()
     let d = display(index) ?? Display { bounds: NO_RECT, scale: 1.0 }
@@ -211,9 +220,117 @@ fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPer
         fail Cancelled {}
     }
 
-    let px = Rect.clip(to_pixels(picked, scale), Rect { x: 0, y: 0, w: frame.w.to_i64(), h: frame.h.to_i64() })
-    let cut = crop(frame.pixels, frame.w, frame.h, px)
+    Picked { rect: picked, index, scale, frame: move frame }
+}
+
+/// The interactive capture: cut the pick out of the frozen frame.
+fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPermission, CaptureFailed, Cancelled } {
+    let p = pick(o)?
+    let px = Rect.clip(to_pixels(p.rect, p.scale), Rect { x: 0, y: 0, w: p.frame.w.to_i64(), h: p.frame.h.to_i64() })
+    let cut = crop(p.frame.pixels, p.frame.w, p.frame.h, px)
     deliver(Frame { pixels: move cut, w: px.w.to_u32(), h: px.h.to_u32() }, o)?
+}
+
+/// Scrolling capture: pick an area, then join what passes through it while the person scrolls.
+fn scroll(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPermission, CaptureFailed, Cancelled } {
+    let p = pick(o)?
+    let d = display(p.index) ?? Display { bounds: NO_RECT, scale: 1.0 }
+    if p.rect.w < 40 || p.rect.h < 60 { fail CaptureFailed { why: "that area is too small to scroll" } }
+    if Host.scroll_open(p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.index) != 0 { fail CaptureFailed { why: "scrolling capture could not start" } }
+    let on = Rect { x: d.bounds.x + p.rect.x, y: d.bounds.y + p.rect.y, w: p.rect.w, h: p.rect.h }
+    let first = try { grab(on, d.scale)? } catch { CaptureFailed { why } => { Host.scroll_close(); fail CaptureFailed { why } } }
+    let w = first.w
+    let h = first.h
+    let tall = Stitch.new(first.pixels, w.to_u64(), h.to_u64())
+    Host.scroll_show(h, 0)
+    let said: i32 = 0
+    loop {
+        said = Host.scroll_poll(60)
+        if said == 2 { break }
+        let f = grab(on, d.scale) ?? Frame { pixels: Vec.new(), w: 0, h: 0 }
+        if f.w == w && f.h == h {
+            let got = tall.add(f.pixels)
+            if got == Added.Full { break }
+            if got != Added.Nothing { Host.scroll_show(tall.height().to_u32(), if got == Added.Lost { 1 } else { 0 }) }
+        }
+        if said == 1 { break }
+    }
+    Host.scroll_close()
+    if said == 2 { fail Cancelled {} }
+    let rows = tall.height().to_u32()
+    deliver(Frame { pixels: move tall.rows, w, h: rows }, o)?
+}
+
+/// A picture as PNG, empty when it cannot be encoded.
+fn encode(s: Surface) -> Vec<u8> {
+    image.png_encode(image.Image { w: s.w.to_u32(), h: s.h.to_u32(), pixels: s.px.clone() }) ?? Vec.new()
+}
+
+/// Leaves a shot for the running app and asks it to show the corner preview.
+fn show_in_app(path: str) needs { Host, std.sys.Fs, std.sys.Env } {
+    if path.is_empty() || Host.ensure_dir(std.bytes.of_str(state_dir())) != 0 { return }
+    write_text("${state_dir()}/picked", path)
+    let _ = Host.handoff(ACT_SHOW)
+}
+
+/// Opens the editor on a PNG, then copies, saves and keeps the result. `path` is the kept shot or the
+/// file it came from, "" for the clipboard.
+fn markup(png: [u8], path: str) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed, Cancelled } {
+    let src = open_png(png) ?? Surface { w: 0, h: 0, px: Vec.new() }
+    if src.w == 0 || src.h == 0 { fail CaptureFailed { why: "that is not a picture Redeye can open" } }
+    let set = load_settings()
+    let done = edit(src, tr("Mark Up"), if Host.canvas_main_key() == 1 { "\u{2318}" } else { "Ctrl+" })
+    // A shot handed over in a temporary file has no other use.
+    if path.starts_with("${state_dir()}/editing-") { drop_file(path) }
+    if done.how == EDIT_CLOSED { fail Cancelled {} }
+    let out = encode(done.picture)
+    if out.is_empty() { fail CaptureFailed { why: "the image could not be encoded" } }
+    // Always to the clipboard: an unmarked original must not be what gets pasted afterwards.
+    if Host.copy_png(out) != 0 { fail CaptureFailed { why: "the clipboard refused the image" } }
+    if !path.is_empty() && is_kept(path) { replace_kept(path, out, done.picture, set.keep) }
+    else { let _ = remember(out, done.picture, set.keep) }
+    let report = "${done.picture.w} x ${done.picture.h} px, copied"
+    if done.how == EDIT_SAVE {
+        let dir = save_folder(set)
+        if Host.ensure_dir(std.bytes.of_str(dir)) != 0 { fail CaptureFailed { why: "could not create ${dir}" } }
+        let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+        Host.local_time(mut t)
+        let to = free_path(dir, t)
+        if !write_file(to, out) { fail CaptureFailed { why: "could not write ${to}" } }
+        report.push(", saved to ${to}")
+    }
+    report
+}
+
+fn history() -> str needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed, Cancelled } {
+    let c = browse()
+    if c.how == BAR_CLOSED { fail Cancelled {} }
+    let png = std.sys.Fs.read(c.path) ?? Vec.new()
+    if png.is_empty() { fail CaptureFailed { why: "that shot is gone" } }
+    if c.how == BAR_MARKUP { return markup(png, c.path)? }
+    if Host.copy_png(png) != 0 { fail CaptureFailed { why: "the clipboard refused the image" } }
+    show_in_app(c.path)
+    "copied"
+}
+
+/// A `redeye://` link as the command it stands for. Only these: a web page can offer links too, and
+/// each of these leaves the choice with the person. Whole-screen capture is not among them.
+fn link_command(link: str) -> Vec<str> {
+    let l = link.trim()
+    let end = if l.ends_with("/") { l.len() - 1 } else { l.len() }
+    let v = l[0..end].clone()
+    if v == "redeye://area" { ["area"] }
+    else if v == "redeye://scroll" { ["scroll"] }
+    else if v == "redeye://history" { ["history"] }
+    else if v == "redeye://markup?from=clipboard" { ["markup", "--clipboard"] }
+    else { [] }
+}
+
+test "links reach only the commands that ask" {
+    assert link_command("redeye://history").len() == 1
+    assert link_command("redeye://area/")[0] == "area"
+    assert link_command("redeye://capture").len() == 0
+    assert link_command("redeye://markup?from=/etc/passwd").len() == 0
 }
 
 fn doctor() -> str needs { Host } {
@@ -241,6 +358,11 @@ fn guard_agent(o: Options, never: str) needs { Host, std.sys.Fs, std.sys.Env } f
 fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUsage, NoPermission, CaptureFailed, NotBuilt, Cancelled } {
     if args.len() == 0 { fail BadUsage {} }
     let cmd = args[0].clone()
+    if cmd.starts_with("redeye://") {
+        let to = link_command(cmd)
+        if to.is_empty() { fail BadUsage {} }
+        return run(to)?
+    }
     if cmd == "version" || cmd == "--version" { return "redeye ${VERSION}\n" }
     if cmd == "doctor" { return doctor() }
     if cmd == "permission" {
@@ -248,8 +370,8 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         return "screen recording: not allowed yet. Enable Redeye under System Settings, Privacy & Security, Screen & System Audio Recording, then run it again.\n"
     }
     // A bare `redeye area` or `redeye capture` (a compositor keybind) goes to the tray app when
-    // one is running, so its settings apply and the corner preview shows. Linux only: the other
-    // hosts answer 0.
+    // one is running, so its settings apply and the corner preview shows. macOS takes only the
+    // first (see handoff in platform/mac/canvas_mac.m); Windows answers 0.
     if args.len() == 1 && cmd == "area" && Host.handoff(1) == 1 { return "" }
     if args.len() == 1 && cmd == "capture" && Host.handoff(2) == 1 { return "" }
     if cmd == "capture" {
@@ -266,6 +388,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
             if set.agents_free { log_request(o, "taken without asking") }
             return "${line}\n"
         }
+        o.keep = load_settings().keep
         let line = capture(o)?
         return "${line}\n"
     }
@@ -287,10 +410,31 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         }
         // An agent request ends with a confirm step: Share with Agent, or Cancel.
         o.confirm = is_request(o)
+        o.keep = set.keep
         let line = area(o)?
         return "${line}\n"
     }
-    if cmd == "window" || cmd == "text" || cmd == "scroll" || cmd == "pin" || cmd == "history" || cmd == "markup" { fail NotBuilt {} }
+    if cmd == "scroll" {
+        let o = parse_capture(args)?
+        // Scrolling is the person's own tool: agents use `redeye agent`.
+        if is_request(o) { fail BadUsage {} }
+        let set = load_settings()
+        o.loupe = set.magnifier
+        o.keep = if set.keep > 0 { set.keep } else { 0 }
+        let line = scroll(o)?
+        let all = shots()
+        if set.keep > 0 && all.len() > 0 { show_in_app(shot_path(all[0].name)) }
+        return "${line}\n"
+    }
+    if cmd == "history" && args.len() == 1 { let line = history()?; return "${line}\n" }
+    if cmd == "markup" && args.len() == 2 {
+        let clip = args[1] == "--clipboard"
+        let png = if clip { fetch_png(true) } else { std.sys.Fs.read(args[1]) ?? Vec.new() }
+        if png.is_empty() { fail CaptureFailed { why: if clip { "there is no picture on the clipboard" } else { "could not read ${args[1]}" } } }
+        let line = markup(png, if clip { "" } else { args[1] })?
+        return "${line}\n"
+    }
+    if cmd == "window" || cmd == "text" || cmd == "pin" { fail NotBuilt {} }
     fail BadUsage {}
 }
 

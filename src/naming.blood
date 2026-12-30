@@ -17,3 +17,16 @@ test "file names sort by time and are legal on every system" {
     assert !name.contains(":")
     assert !name.contains("/")
 }
+
+/// Where to save a shot taken at `t`: the usual name, or the same with a number when a shot from the
+/// same second is already there.
+pub fn free_path(dir: str, t: Stamp) -> str needs { std.sys.Fs } {
+    let name = file_name(t)
+    let path = "${dir}/${name}"
+    let n: u32 = 2
+    while n < 100 && (std.sys.Fs.exists(path) ?? false) {
+        path = "${dir}/${name[0..name.len() - 4]} (${n}).png"
+        n += 1
+    }
+    path
+}

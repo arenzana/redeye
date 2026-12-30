@@ -1,0 +1,306 @@
+namespace redeye
+
+// The last shots, kept on this computer so they can be found again. Each is a PNG in
+// ~/.local/state/redeye/history (readable only by this user) with a small copy beside it for the
+// bar. Agent shots are never kept. `history = 0` in the config keeps nothing.
+
+pub const KEEP_DEFAULT: u64 = 20
+pub const KEEP_MOST: u64 = 100
+
+/// One kept shot. `name` is the file without its ending; `when` is what the bar shows.
+pub struct Shot { name: str, day: str, time: str, size: str }
+
+fn history_dir() -> str needs { std.sys.Env } { "${state_dir()}/history" }
+fn shot_path(name: str) -> str needs { std.sys.Env } { "${history_dir()}/${name}.png" }
+fn small_path(name: str) -> str needs { std.sys.Env } { "${history_dir()}/${name}.small.png" }
+
+/// "2026-12-30_14.33.26_0_640x400": sorts by time, and says when and how big without opening it.
+fn shot_name(t: Stamp, n: u64, w: u64, h: u64) -> str {
+    "${t.year}-${two(t.month)}-${two(t.day)}_${two(t.hour)}.${two(t.minute)}.${two(t.second)}_${n}_${w}x${h}"
+}
+
+/// Reads a file name back. Anything that is not a full-size kept shot gives an empty name.
+fn read_name(file: str) -> Shot {
+    let none = Shot { name: "", day: "", time: "", size: "" }
+    if !file.ends_with(".png") || file.ends_with(".small.png") { return none }
+    let name = file[0..file.len() - 4].clone()
+    let parts = name.split("_")
+    if parts.len() != 4 || parts[0].len() != 10 || parts[1].len() != 8 { return none }
+    let hm = parts[1].split(".")
+    if hm.len() != 3 { return none }
+    let size = parts[3].replace("x", " x ").clone()
+    Shot { name: name.clone(), day: parts[0].clone(), time: "${hm[0]}:${hm[1]}", size }
+}
+
+/// The kept shots, newest first.
+pub fn shots() -> Vec<Shot> needs { std.sys.Fs, std.sys.Env } {
+    let files = std.sys.Fs.list(history_dir()) ?? Vec.new()
+    let names: Vec<str> = Vec.new()
+    for f in files { if !read_name(f.name).name.is_empty() { names.push(f.name.clone()) } }
+    names.sort()
+    let out: Vec<Shot> = Vec.new()
+    let i = names.len()
+    while i > 0 { i -= 1; out.push(read_name(names[i])) }
+    out
+}
+
+fn drop_file(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn forget(name: str) needs { std.sys.Fs, std.sys.Env } {
+    drop_file(shot_path(name))
+    drop_file(small_path(name))
+}
+
+/// Deletes all but the newest `keep` shots.
+pub fn trim_history(keep: u64) needs { std.sys.Fs, std.sys.Env } {
+    let all = shots()
+    let i = keep
+    while i < all.len() { forget(all[i].name); i += 1 }
+}
+
+fn write_file(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write(path, bytes)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// The picture at the size the bar shows (twice its points, for dense displays).
+fn small_png(src: Surface) -> Vec<u8> {
+    let k = lo(lo(400.0 / src.w.to_f64(), 240.0 / src.h.to_f64()), 1.0)
+    let w = hi((src.w.to_f64() * k).floor(), 1.0).to_u64()
+    let h = hi((src.h.to_f64() * k).floor(), 1.0).to_u64()
+    let s = Surface.new(w, h, 0)
+    draw_scaled(mut s, src, 0.0, 0.0, k, 0.0, 0.0, w.to_f64(), h.to_f64())
+    image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move s.px }) ?? Vec.new()
+}
+
+/// Keeps a shot, and drops the oldest beyond `keep`. Returns its path, "" when it was not kept.
+pub fn remember(png: Vec<u8>, src: Surface, keep: u64) -> str needs { Host, std.sys.Fs, std.sys.Env } {
+    if keep == 0 || png.is_empty() { return "" }
+    if Host.ensure_dir(std.bytes.of_str(state_dir())) != 0 { return "" }
+    // Only this user may look inside. Fails when the folder is already there, which is fine.
+    let _ = try { std.sys.Fs.create_dir_mode(history_dir(), 0o700)?; true } catch { std.sys.IoError { .. } => false }
+    let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+    Host.local_time(mut t)
+    let n: u64 = 0
+    let name = shot_name(t, n, src.w, src.h)
+    while n < 9 && (std.sys.Fs.exists(shot_path(name)) ?? false) { n += 1; name = shot_name(t, n, src.w, src.h) }
+    if !write_file(shot_path(name), png) { return "" }
+    let _ = write_file(small_path(name), small_png(src))
+    trim_history(keep)
+    shot_path(name)
+}
+
+/// The kept shot with exactly these bytes, or "".
+fn find_kept(png: [u8]) -> str needs { std.sys.Fs, std.sys.Env } {
+    for s in shots() {
+        let b = std.sys.Fs.read(shot_path(s.name)) ?? Vec.new()
+        if std.bytes.eq(b, png) { return shot_path(s.name) }
+    }
+    ""
+}
+
+/// Whether a path is one of the kept shots.
+fn is_kept(path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    for s in shots() { if shot_path(s.name) == path { return true } }
+    false
+}
+
+/// Replaces a kept shot with its marked-up version. The original is gone afterwards: whatever was
+/// pixelated must not live on in a file.
+fn replace_kept(path: str, png: Vec<u8>, src: Surface, keep: u64) needs { Host, std.sys.Fs, std.sys.Env } {
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    forget(read_name(file).name)
+    let _ = remember(png, src, keep)
+}
+
+pub const BAR_CLOSED: u32 = 0
+pub const BAR_PICKED: u32 = 1
+pub const BAR_MARKUP: u32 = 2
+
+pub struct Choice { how: u32, path: str }
+
+struct Kept { shot: Shot, small: Surface }
+
+fn load_card(shot: Shot) -> Kept needs { std.sys.Fs, std.sys.Env } {
+    let small = open_png(std.sys.Fs.read(small_path(shot.name)) ?? Vec.new()) ?? Surface.new(1, 1, EDGE)
+    Kept { shot: shot.clone(), small: move small }
+}
+
+const CARD_W: f64 = 200.0
+const CARD_H: f64 = 120.0
+const CARD_GAP: f64 = 14.0
+const BAR_PAD: f64 = 20.0
+
+/// The scroll position that keeps card `i` in view.
+fn reveal(scroll: f64, i: u64, count: u64, width: f64) -> f64 {
+    let left = i.to_f64() * (CARD_W + CARD_GAP)
+    let span = width - BAR_PAD * 2.0
+    let s = if left < scroll { left } else if left + CARD_W > scroll + span { left + CARD_W - span } else { scroll }
+    let most = hi(count.to_f64() * (CARD_W + CARD_GAP) - CARD_GAP - span, 0.0)
+    std.f64.clamp(s, 0.0, most)
+}
+
+/// The card under a point (in points), or -1.
+fn card_at(x: f64, y: f64, scroll: f64, count: u64, width: f64) -> i64 {
+    if y < 14.0 || y > 14.0 + CARD_H + 24.0 || x < BAR_PAD || x > width - BAR_PAD { return -1 }
+    let p = x - BAR_PAD + scroll
+    let i = (p / (CARD_W + CARD_GAP)).floor()
+    if p - i * (CARD_W + CARD_GAP) > CARD_W || i < 0.0 || i >= count.to_f64() { return -1 }
+    i.to_i64()
+}
+
+fn paint_bar(cards: Vec<Kept>, sel: u64, scroll: f64, w: u64, h: u64, k: f64, today: str) -> Surface needs { Host } {
+    let s = Surface.new(w, h, PANEL)
+    let width = w.to_f64()
+    round_rect(mut s, 0.5, 0.5, width - 1.0, h.to_f64() - 1.0, 0.0, k, ink(EDGE))
+    if cards.is_empty() {
+        let l = label(tr("No screenshots yet"), 15.0 * k, FACE_STRONG)
+        put(mut s, l, (width - l.w.to_f64()) / 2.0, (h.to_f64() - l.h.to_f64()) / 2.0, DIM)
+        return s
+    }
+    let i: u64 = 0
+    while i < cards.len() {
+        let x = (BAR_PAD + i.to_f64() * (CARD_W + CARD_GAP) - scroll) * k
+        let y = 14.0 * k
+        if x + CARD_W * k > 0.0 && x < width {
+            let c = cards[i]
+            round_rect(mut s, x, y, CARD_W * k, CARD_H * k, 8.0 * k, 0.0, ink(BG))
+            let f = lo(lo((CARD_W - 12.0) * k / c.small.w.to_f64(), (CARD_H - 12.0) * k / c.small.h.to_f64()), k)
+            let iw = c.small.w.to_f64() * f
+            let ih = c.small.h.to_f64() * f
+            draw_scaled(mut s, c.small, 0.0, 0.0, f, (x + (CARD_W * k - iw) / 2.0).floor(), (y + (CARD_H * k - ih) / 2.0).floor(), iw, ih)
+            if i == sel { round_rect(mut s, x, y, CARD_W * k, CARD_H * k, 8.0 * k, 2.0 * k, ink(RED)) }
+            let when = label(if c.shot.day == today { c.shot.time.clone() } else { "${c.shot.day[5..10]} ${c.shot.time}" }, 12.0 * k, FACE_MONO)
+            let size = label(c.shot.size, 12.0 * k, FACE_MONO)
+            let ty = y + (CARD_H + 6.0) * k
+            put(mut s, when, x + 2.0 * k, ty, if i == sel { TEXT } else { DIM })
+            put(mut s, size, x + (CARD_W - 2.0) * k - size.w.to_f64(), ty, DIM)
+        }
+        i += 1
+    }
+    // Cards slide under the side margins, not over them.
+    fill_rect(mut s, k, k, (BAR_PAD - 5.0) * k, h.to_f64() - 2.0 * k, ink(PANEL))
+    fill_rect(mut s, width - (BAR_PAD - 4.0) * k, k, (BAR_PAD - 5.0) * k, h.to_f64() - 2.0 * k, ink(PANEL))
+    // One line of keys under the cards.
+    let x = BAR_PAD * k
+    let y = h.to_f64() - 28.0 * k
+    let hints = [("Enter", "Copy"), ("E", "Mark Up"), ("Del", "Delete"), ("Esc", "Close")]
+    for q in hints {
+        let (key, what) = q
+        let a = label(key, 11.0 * k, FACE_MONO)
+        let b = label(tr(what), 12.0 * k, FACE_LABEL)
+        put(mut s, a, x, y + (16.0 * k - a.h.to_f64()) / 2.0, TEXT)
+        x += a.w.to_f64() + 6.0 * k
+        put(mut s, b, x, y + (16.0 * k - b.h.to_f64()) / 2.0, DIM)
+        x += b.w.to_f64() + 20.0 * k
+    }
+    s
+}
+
+/// Opens the bar of kept shots at the top of the screen and waits for a choice.
+pub fn browse() -> Choice needs { Host, std.sys.Fs, std.sys.Env } {
+    let none = Choice { how: BAR_CLOSED, path: "" }
+    let cards: Vec<Kept> = Vec.new()
+    for s in shots() { if cards.len() < KEEP_DEFAULT { cards.push(load_card(s)) } }
+    let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+    Host.local_time(mut t)
+    let today = "${t.year}-${two(t.month)}-${two(t.day)}"
+    // Width 0: as wide as the display allows.
+    if Host.canvas_open(CANVAS_BAR, std.bytes.of_str(tr("Screenshot History")), 0, 194) != 0 { return none }
+    let w: u32 = 1
+    let h: u32 = 1
+    let k: f64 = 1.0
+    let sel: u64 = 0
+    let scroll: f64 = 0.0
+    let resized = true
+    let dirty = true
+    let press: i64 = -1
+    let px: f64 = 0.0
+    let py: f64 = 0.0
+    let ev = Input { kind: 0, key: 0, mods: 0, ch: 0, x: 0.0, y: 0.0 }
+    let out = none
+    loop {
+        if resized { Host.canvas_size(mut w, mut h, mut k); resized = false; dirty = true }
+        let width = w.to_f64() / k
+        if dirty {
+            let s = paint_bar(cards, sel, scroll, w.to_u64(), h.to_u64(), k, today)
+            Host.canvas_present(s.px, w, h)
+            dirty = false
+        }
+        Host.canvas_event(mut ev, 1000)
+        if ev.kind == IN_NONE { continue }
+        if ev.kind == IN_SIZE { resized = true; continue }
+        if ev.kind == IN_CLOSE { break }
+        let count = cards.len()
+        let over = card_at(ev.x / k, ev.y / k, scroll, count, width)
+        if ev.kind == IN_KEY && ev.key == KEY_ESCAPE { break }
+        if count == 0 { continue }
+        if ev.kind == IN_KEY {
+            if ev.key == KEY_LEFT && sel > 0 { sel -= 1 }
+            else if ev.key == KEY_RIGHT && sel + 1 < count { sel += 1 }
+            else if ev.key == KEY_UP { sel = 0 }
+            else if ev.key == KEY_DOWN { sel = count - 1 }
+            else if ev.key == KEY_ENTER { out = Choice { how: BAR_PICKED, path: shot_path(cards[sel].shot.name) }; break }
+            else if ev.key == KEY_DELETE || ev.key == KEY_BACKSPACE {
+                forget(cards[sel].shot.name)
+                let rest: Vec<Kept> = Vec.new()
+                let i: u64 = 0
+                while i < count { if i != sel { rest.push(cards[i].clone()) }; i += 1 }
+                cards = move rest
+                if sel > 0 && sel >= cards.len() { sel -= 1 }
+            }
+            scroll = reveal(scroll, sel, cards.len(), width)
+            dirty = true
+        }
+        else if ev.kind == IN_TEXT && (ev.ch == 101 || ev.ch == 69) { out = Choice { how: BAR_MARKUP, path: shot_path(cards[sel].shot.name) }; break }
+        else if ev.kind == IN_WHEEL {
+            let most = hi(count.to_f64() * (CARD_W + CARD_GAP) - CARD_GAP - width + BAR_PAD * 2.0, 0.0)
+            scroll = std.f64.clamp(scroll + ev.x / k, 0.0, most)
+            dirty = true
+        }
+        else if ev.kind == IN_MOVE { Host.canvas_cursor(if over >= 0 { CURSOR_HAND } else { CURSOR_ARROW }) }
+        else if ev.kind == IN_DOWN {
+            press = over
+            px = ev.x
+            py = ev.y
+            if over >= 0 { sel = over.to_u64(); dirty = true }
+        }
+        else if ev.kind == IN_DRAG && press >= 0 && std.f64.hypot(ev.x - px, ev.y - py) > 6.0 * k {
+            // Out of the bar and into another app, as a file.
+            let path = shot_path(cards[press.to_u64()].shot.name)
+            press = -1
+            if Host.canvas_drag(std.bytes.of_str(path)) == 1 { break }
+        }
+        else if ev.kind == IN_UP {
+            if press >= 0 && over == press { out = Choice { how: BAR_PICKED, path: shot_path(cards[press.to_u64()].shot.name) }; break }
+            press = -1
+        }
+    }
+    Host.canvas_close()
+    out
+}
+
+test "a kept shot's name says when and how big" {
+    let t = Stamp { year: 2026, month: 3, day: 9, hour: 7, minute: 5, second: 0 }
+    let s = read_name("${shot_name(t, 0, 640, 400)}.png")
+    assert s.day == "2026-03-09" && s.time == "07:05" && s.size == "640 x 400"
+    assert shot_name(t, 0, 640, 400) < shot_name(t, 1, 20, 20)
+}
+
+test "other files in the folder are left alone" {
+    assert read_name("2026-03-09_07.05.00_0_640x400.small.png").name == ""
+    assert read_name("notes.txt").name == ""
+    assert read_name("holiday.png").name == ""
+}
+
+test "the bar scrolls just enough and finds the card under the pointer" {
+    assert reveal(0.0, 0, 20, 1000.0) == 0.0
+    assert reveal(0.0, 6, 20, 1000.0) == 6.0 * 214.0 + 200.0 - 960.0
+    assert reveal(900.0, 1, 20, 1000.0) == 214.0
+    assert card_at(30.0, 40.0, 0.0, 3, 1000.0) == 0
+    assert card_at(30.0, 40.0, 214.0, 3, 1000.0) == 1
+    assert card_at(20.0 + 205.0, 40.0, 0.0, 3, 1000.0) == -1
+    assert card_at(900.0, 40.0, 0.0, 3, 1000.0) == -1
+}

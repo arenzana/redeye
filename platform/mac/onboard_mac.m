@@ -400,7 +400,9 @@ static RedeyeSettingsTarget *g_set_target;
 static NSButton *g_set_copy, *g_set_save, *g_set_login;
 static NSTextField *g_set_folder, *g_set_perm;
 static RedeyeButton *g_set_allow;
-static NSButton *g_set_loupe;
+static NSButton *g_set_loupe, *g_set_history;
+static int32_t g_set_history_on = 1;
+enum { ACT_HISTORY_KEEP = 22, FLAG_HISTORY = 4 };
 static int g_set_loupe_on = 1;
 enum { ACT_LOUPE = 17, ACT_YOLO = 18, ACT_AUTO_UPDATE = 21, FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3 };
 static NSButton *g_set_update;
@@ -418,13 +420,16 @@ void redeye_settings_flag(uint32_t which, int32_t on) {
         g_set_update_on = on;
         g_set_update.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    if (which == FLAG_HISTORY) {
+        g_set_history_on = on;
+        g_set_history.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    }
     if (which == FLAG_MAGNIFIER) {
         g_set_loupe_on = on;
         g_set_loupe.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     }
 }
 // Linux only (a keybind handing a capture to the running tray app); here the hotkey is ours.
-int32_t redeye_handoff(uint32_t action) { (void)action; return 0; }
 static NSButton *g_set_icon;
 static int g_set_icon_on = 1;
 enum { ACT_ICON = 15 };
@@ -539,7 +544,7 @@ int32_t redeye_settings_open(void) {
     @autoreleasepool {
         if (!g_set) {
             [NSApplication sharedApplication];
-            const CGFloat W = 520, H = 612, R = W - 36;
+            const CGFloat W = 520, H = 642, R = W - 36;
             NSRect frame = NSMakeRect(0, 0, W, H);
             g_set = [[NSWindow alloc] initWithContentRect:frame
                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
@@ -584,18 +589,22 @@ int32_t redeye_settings_open(void) {
             RedeyeButton *open = quiet(root, T("Open"), ACT_OPEN, R, 316);
             quiet(root, T("Choose…"), ACT_CHOOSE, NSMinX(open.frame) - 8, 316);
 
-            plain(root, T("System"), 12, NSFontWeightMedium, head, NSMakeRect(36, 386, 300, 16));
-            g_set_login = toggle(root, T("Start Redeye at login"), ACT_LOGIN, 410);
-            g_set_icon = toggle(root, T("Show Redeye in the menu bar"), ACT_ICON, 440);
+            g_set_history = toggle(root, T("Keep the last 20 screenshots"), ACT_HISTORY_KEEP, 352);
+            g_set_history.state = g_set_history_on ? NSControlStateValueOn : NSControlStateValueOff;
+            g_set_history.toolTip = T("On this computer only, for Screenshot History. Turning it off deletes them.");
+
+            plain(root, T("System"), 12, NSFontWeightMedium, head, NSMakeRect(36, 416, 300, 16));
+            g_set_login = toggle(root, T("Start Redeye at login"), ACT_LOGIN, 440);
+            g_set_icon = toggle(root, T("Show Redeye in the menu bar"), ACT_ICON, 470);
             g_set_icon.state = g_set_icon_on ? NSControlStateValueOn : NSControlStateValueOff;
             g_set_icon.toolTip = T("When hidden, open Redeye again from your launcher to get back to Settings");
-            g_set_update = toggle(root, T("Update automatically"), ACT_AUTO_UPDATE, 470);
+            g_set_update = toggle(root, T("Update automatically"), ACT_AUTO_UPDATE, 500);
             g_set_update.state = g_set_update_on ? NSControlStateValueOn : NSControlStateValueOff;
             g_set_update.toolTip = T("Off: only when you choose Check for Updates");
-            g_set_perm = plain(root, @"", 14, NSFontWeightRegular, text, NSMakeRect(36, 506, 300, 20));
-            g_set_allow = quiet(root, T("Open System Settings"), ACT_PERMISSION, R, 501);
+            g_set_perm = plain(root, @"", 14, NSFontWeightRegular, text, NSMakeRect(36, 536, 300, 20));
+            g_set_allow = quiet(root, T("Open System Settings"), ACT_PERMISSION, R, 531);
 
-            { RedeyeButton *guide = quiet(root, T("Show Welcome Guide"), ACT_GUIDE, 36 + 170, 564); NSRect gf = guide.frame; gf.origin.x = 32; guide.frame = gf; }
+            { RedeyeButton *guide = quiet(root, T("Show Welcome Guide"), ACT_GUIDE, 36 + 170, 594); NSRect gf = guide.frame; gf.origin.x = 32; guide.frame = gf; }
         }
         if (!getenv("REDEYE_ONBOARD_HIDDEN")) {
             g_set.level = NSFloatingWindowLevel;

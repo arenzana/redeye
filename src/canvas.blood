@@ -1,0 +1,97 @@
+namespace redeye
+
+// The window that the mark-up editor and the history bar draw into. The host supplies an empty
+// window, input and text; the picture in it is painted here.
+
+/// What a canvas window reports. x and y are pixels of the picture, from the top left.
+@repr(C) @derive(Copy)
+pub struct Input { kind: u32, key: u32, mods: u32, ch: u32, x: f64, y: f64 }
+
+pub const IN_NONE: u32 = 0      // nothing within the wait
+pub const IN_DOWN: u32 = 1
+pub const IN_DRAG: u32 = 2
+pub const IN_UP: u32 = 3
+pub const IN_MOVE: u32 = 4
+pub const IN_KEY: u32 = 5       // a named key (KEY_*), or ch with Cmd/Ctrl held
+pub const IN_TEXT: u32 = 6      // one typed character, after dead keys and input methods
+pub const IN_SIZE: u32 = 7      // the window's size changed: ask canvas_size again
+pub const IN_CLOSE: u32 = 8     // the close button, or the bar lost focus
+pub const IN_WHEEL: u32 = 9     // x: pixels to move by, positive to the right or down
+
+pub const KEY_ENTER: u32 = 3
+pub const KEY_BACKSPACE: u32 = 4
+pub const KEY_DELETE: u32 = 5
+pub const KEY_LEFT: u32 = 6
+pub const KEY_RIGHT: u32 = 7
+pub const KEY_UP: u32 = 8
+pub const KEY_DOWN: u32 = 9
+
+pub const MOD_MAIN: u32 = 1     // Cmd on macOS, Ctrl elsewhere
+pub const MOD_SHIFT: u32 = 2
+
+pub const CANVAS_WINDOW: u32 = 1    // a normal window with a title bar
+pub const CANVAS_BAR: u32 = 2       // a borderless bar at the top of the display under the pointer
+
+pub const CURSOR_ARROW: u32 = 0
+pub const CURSOR_CROSS: u32 = 1
+pub const CURSOR_TEXT: u32 = 2
+pub const CURSOR_HAND: u32 = 3
+
+pub const FACE_LABEL: u32 = 0
+pub const FACE_STRONG: u32 = 1
+pub const FACE_MONO: u32 = 2
+
+const BG: u32 = 0x101114
+const PANEL: u32 = 0x17191C
+const EDGE: u32 = 0x2A2D33
+const RED: u32 = 0xFF5A5F
+const RED_FILL: u32 = 0xC7353A
+const TEXT: u32 = 0xE6E8EC
+const DIM: u32 = 0xA9ADB6
+
+/// A piece of text ready to paint.
+pub struct Label { w: u64, h: u64, mask: Vec<u8> }
+
+/// The text in the computer's language.
+pub fn tr(text: str) -> str needs { Host } {
+    let buf: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let n = Host.translate(std.bytes.of_str(text), mut buf)
+    if n <= 0 { return text.clone() }
+    (std.text.from_utf8(buf.slice(0, n.to_u64())) ?? text).clone()
+}
+
+/// Draws text into a mask `size` pixels tall (the font's size, not the mask's).
+pub fn label(text: str, size: f64, face: u32) -> Label needs { Host } {
+    if text.is_empty() { return Label { w: 0, h: (size * 1.3).to_u64(), mask: Vec.new() } }
+    let room = ((text.len().to_f64() + 2.0) * size * 1.3).to_u64() + 16
+    let tall = (size * 2.0).to_u64() + 8
+    let mask: Vec<u8> = Vec.filled(room * tall, 0u8)
+    let w: u32 = 0
+    let h: u32 = 0
+    if Host.canvas_text(std.bytes.of_str(text), size, face, mut mask, mut w, mut h) != 0 {
+        return Label { w: 0, h: (size * 1.3).to_u64(), mask: Vec.new() }
+    }
+    mask.truncate(w.to_u64() * h.to_u64())
+    Label { w: w.to_u64(), h: h.to_u64(), mask: move mask }
+}
+
+pub fn put(mut s: Surface, l: Label, x: f64, y: f64, rgb: u32) {
+    if l.w > 0 { stamp_mask(mut s, l.mask, l.w, l.h, x, y, ink(rgb)) }
+}
+
+/// A PNG from the host in two calls: how long it is, then its bytes. Empty when there is none.
+fn fetch_png(from_clipboard: bool) -> Vec<u8> needs { Host } {
+    let none: Vec<u8> = Vec.filled(1u64, 0u8)
+    let n = if from_clipboard { Host.paste_png(mut none) } else { Host.thumb_png(mut none) }
+    if n <= 0 { return Vec.new() }
+    let buf: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    let m = if from_clipboard { Host.paste_png(mut buf) } else { Host.thumb_png(mut buf) }
+    if m != n { return Vec.new() }
+    buf
+}
+
+/// A PNG as a picture to draw on. Fails when it is not one, or is unreasonably large.
+fn open_png(bytes: [u8]) -> Surface fails { image.Error } {
+    let im = image.decode(bytes, image.Caps { max_pixels: 300000000 })?
+    Surface { w: im.w.to_u64(), h: im.h.to_u64(), px: im.pixels.clone() }
+}

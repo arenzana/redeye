@@ -144,6 +144,27 @@ ROWS = [
  ("This copy does not update itself", "Esta copia no se actualiza sola", "Cette copie ne se met pas à jour seule", "Diese Kopie aktualisiert sich nicht selbst", "此副本不会自动更新"),
  ("Update automatically", "Actualizar automáticamente", "Mettre à jour automatiquement", "Automatisch aktualisieren", "自动更新"),
  ("Off: only when you choose Check for Updates", "Desactivado: solo cuando elijas Buscar actualizaciones", "Désactivé : seulement quand vous choisissez Rechercher les mises à jour", "Aus: nur wenn du „Nach Updates suchen“ wählst", "关闭：仅在选择“检查更新”时更新"),
+ # History, mark-up and scrolling capture
+ ("Screenshot History", "Historial de capturas", "Historique des captures", "Bildschirmfoto-Verlauf", "截图历史"),
+ ("Scrolling Capture", "Captura con desplazamiento", "Capture défilante", "Scrollaufnahme", "滚动截图"),
+ ("Keep the last 20 screenshots", "Conservar las últimas 20 capturas", "Conserver les 20 dernières captures", "Die letzten 20 Bildschirmfotos behalten", "保留最近 20 张截图"),
+ ("On this computer only, for Screenshot History. Turning it off deletes them.", "Solo en este ordenador, para el historial de capturas. Al desactivarlo se borran.", "Sur cet ordinateur uniquement, pour l’historique des captures. La désactivation les supprime.", "Nur auf diesem Computer, für den Bildschirmfoto-Verlauf. Beim Ausschalten werden sie gelöscht.", "仅保存在这台电脑上，用于截图历史。关闭后会将其删除。"),
+ ("No screenshots yet", "Aún no hay capturas", "Aucune capture pour l’instant", "Noch keine Bildschirmfotos", "还没有截图"),
+ ("Delete", "Eliminar", "Supprimer", "Löschen", "删除"),
+ ("Select", "Seleccionar", "Sélection", "Auswählen", "选择"),
+ ("Arrow", "Flecha", "Flèche", "Pfeil", "箭头"),
+ ("Text", "Texto", "Texte", "Text", "文字"),
+ ("Box", "Recuadro", "Cadre", "Rahmen", "方框"),
+ ("Highlight", "Resaltar", "Surligner", "Markieren", "高亮"),
+ ("Pixelate", "Pixelar", "Pixeliser", "Verpixeln", "马赛克"),
+ ("Step", "Paso", "Étape", "Schritt", "步骤"),
+ ("Crop", "Recortar", "Recadrer", "Zuschneiden", "裁剪"),
+ ("Undo", "Deshacer", "Annuler", "Widerrufen", "撤销"),
+ ("Redo", "Rehacer", "Rétablir", "Wiederholen", "重做"),
+ ("Close again to discard your marks", "Cierra otra vez para descartar las anotaciones", "Fermez à nouveau pour abandonner vos annotations", "Zum Verwerfen erneut schließen", "再次关闭即放弃标注"),
+ ("Press Esc again to discard your marks", "Pulsa Esc otra vez para descartar las anotaciones", "Appuyez encore sur Échap pour abandonner vos annotations", "Zum Verwerfen erneut Esc drücken", "再按一次 Esc 即放弃标注"),
+ ("Scroll slowly through the area", "Desplázate despacio por el área", "Faites défiler la zone lentement", "Langsam durch den Bereich scrollen", "在区域内缓慢滚动"),
+ ("Too fast: scroll back a little", "Demasiado rápido: retrocede un poco", "Trop vite : revenez un peu en arrière", "Zu schnell: etwas zurückscrollen", "太快了：请往回滚动一点"),
 ]
 
 def c(s): return json.dumps(s, ensure_ascii=False)

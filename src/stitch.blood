@@ -1,0 +1,154 @@
+namespace redeye
+
+// Scrolling capture: frames of the same area, taken while the person scrolls, joined into one
+// tall picture. Parts that do not move (a sticky header or footer) appear once.
+
+/// Columns each row is summed into when frames are compared.
+const BINS: u64 = 24
+/// How different two rows may be, on average per bin (0 to 255), and still count as the same.
+const SAME: u32 = 3
+/// The tallest picture, in pixels.
+pub const MAX_TALL: u64 = 30000
+
+pub struct Stitch { w: u64, h: u64, rows: Vec<u8>, last: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub enum Added { Nothing, Rows { count: u64 }, Lost, Full }
+
+/// One frame as BINS brightness values per row.
+fn sign(px: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(h * BINS, 0u8)
+    let y: u64 = 0
+    while y < h {
+        let b: u64 = 0
+        while b < BINS {
+            let x0 = b * w / BINS
+            let x1 = (b + 1) * w / BINS
+            let sum: u64 = 0
+            let x = x0
+            while x < x1 {
+                let i = (y * w + x) * 4
+                sum += px[i].to_u64() + px[i + 1].to_u64() * 2 + px[i + 2].to_u64()
+                x += 1
+            }
+            if x1 > x0 { out[y * BINS + b] = (sum / ((x1 - x0) * 4)).to_u8() }
+            b += 1
+        }
+        y += 1
+    }
+    out
+}
+
+fn row_diff(a: [u8], ay: u64, b: [u8], by: u64) -> u32 {
+    let d: u32 = 0
+    let i: u64 = 0
+    while i < BINS {
+        let p = a[ay * BINS + i].to_u32()
+        let q = b[by * BINS + i].to_u32()
+        d += if p > q { p - q } else { q - p }
+        i += 1
+    }
+    d
+}
+
+pub fn Stitch.new(px: [u8], w: u64, h: u64) -> Stitch {
+    let rows: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    rows.copy_from_slice(0, px, 0, w * h * 4)
+    Stitch { w, h, rows: move rows, last: sign(px, w, h) }
+}
+
+pub fn Stitch.height(s: Stitch) -> u64 { s.rows.len() / (s.w * 4) }
+
+/// Adds the next frame. `Lost` means it does not overlap the last one: scrolling went too fast, and
+/// going back a little lets the next frame connect again.
+pub fn Stitch.add(mut s: Stitch, px: [u8]) -> Added {
+    let h = s.h
+    let now = sign(px, s.w, h)
+    // Rows at the top and bottom that did not change: bars that stay put while the page moves.
+    let top: u64 = 0
+    while top < h && row_diff(s.last, top, now, top) <= BINS.to_u32() { top += 1 }
+    if top == h { return Added.Nothing }
+    let foot: u64 = 0
+    while foot < h - top && row_diff(s.last, h - 1 - foot, now, h - 1 - foot) <= BINS.to_u32() { foot += 1 }
+    let end = h - foot
+    let span = end - top
+    // The shift that lines the moving part up best, keeping an overlap of at least a tenth.
+    let keep = if span / 10 > 8 { span / 10 } else { 8 }
+    if span <= keep { return Added.Nothing }
+    let best: u32 = 0xFFFFFFFF
+    let shift: u64 = 0
+    let dy: u64 = 1
+    while dy <= span - keep {
+        let n = span - dy
+        let limit = SAME * BINS.to_u32()
+        let sum: u64 = 0
+        let y: u64 = 0
+        let step: u64 = if n > 400 { 3 } else { 1 }
+        let used: u64 = 0
+        // Give up on a shift as soon as it is clearly worse than the best one.
+        while y < n {
+            sum += row_diff(s.last, top + y + dy, now, top + y).to_u64()
+            used += 1
+            if used == 24 && sum > (limit * 4).to_u64() * used { break }
+            y += step
+        }
+        let score = (sum / used).to_u32()
+        if score < best { best = score; shift = dy }
+        dy += 1
+    }
+    if best > SAME * BINS.to_u32() { return Added.Lost }
+    if s.height() + shift > MAX_TALL { return Added.Full }
+    // Drop the old bottom bar, then add the new rows with the bar below them.
+    let line = s.w * 4
+    s.rows.truncate(s.rows.len() - foot * line)
+    let from = (end - shift) * line
+    s.rows.push_bytes(px[from..h * line])
+    s.last = move now
+    Added.Rows { count: shift }
+}
+
+/// A made-up page: every row differs from its neighbors.
+fn page_row(y: u64, x: u64) -> u8 { ((y * 37 + (y / 7) * 91 + x * (y % 11 + 3)) % 251).to_u8() }
+
+/// A view of that page scrolled to `at`, with bars of `head` and `foot` rows that never move.
+fn view_at(at: u64, w: u64, h: u64, head: u64, foot: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled(w * h * 4, 255u8)
+    for y in 0..h {
+        for x in 0..w {
+            let v = if y < head { 20u8 } else if y >= h - foot { 200u8 } else { page_row(at + y - head, x) }
+            let i = (y * w + x) * 4
+            px[i] = v
+            px[i + 1] = v
+            px[i + 2] = v
+        }
+    }
+    px
+}
+
+test "scrolled views join into the page" {
+    let s = Stitch.new(view_at(0, 48, 100, 0, 0), 48, 100)
+    assert s.add(view_at(30, 48, 100, 0, 0)) == Added.Rows { count: 30 }
+    assert s.add(view_at(30, 48, 100, 0, 0)) == Added.Nothing
+    assert s.add(view_at(95, 48, 100, 0, 0)) == Added.Rows { count: 65 }
+    assert s.height() == 195
+    let whole = view_at(0, 48, 195, 0, 0)
+    let i: u64 = 0
+    while i < whole.len() { assert whole[i] == s.rows[i]; i += 1 }
+}
+
+test "bars that stay put appear once" {
+    let s = Stitch.new(view_at(0, 48, 120, 12, 9), 48, 120)
+    assert s.add(view_at(40, 48, 120, 12, 9)) == Added.Rows { count: 40 }
+    assert s.add(view_at(70, 48, 120, 12, 9)) == Added.Rows { count: 30 }
+    let whole = view_at(0, 48, 190, 12, 9)
+    assert s.rows.len() == whole.len()
+    let i: u64 = 0
+    while i < whole.len() { assert whole[i] == s.rows[i]; i += 1 }
+}
+
+test "a jump with no overlap is reported and can be recovered" {
+    let s = Stitch.new(view_at(0, 48, 100, 0, 0), 48, 100)
+    assert s.add(view_at(400, 48, 100, 0, 0)) == Added.Lost
+    assert s.height() == 100
+    assert s.add(view_at(50, 48, 100, 0, 0)) == Added.Rows { count: 50 }
+}

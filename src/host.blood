@@ -49,12 +49,40 @@ pub extern service Host {
     fn menu_icon(show: i32) = "redeye_menu_icon"
     fn shortcut_set(spec: [u8]) -> i32 = "redeye_shortcut_set"
     fn shortcut_take(mut out: [u8]) -> i64 = "redeye_shortcut_take"
-    /// Linux: asks the Redeye already running in this session to do an action. 1 when it took it.
     fn update_platform(mut out: [u8]) -> i64 = "redeye_update_platform"
     fn http_get(url: [u8], mut out: [u8]) -> i64 = "redeye_http_get"
     fn update_install(url: [u8], sha256: [u8], version: [u8]) -> i32 = "redeye_update_install"
     fn lang(code: [u8]) = "redeye_lang_init"
+    /// Asks the Redeye already running in this session to do an action. 1 when it took it.
     fn handoff(action: u32) -> i32 = "redeye_handoff"
+
+    /// The canvas: an empty window that the core paints (src/canvas.blood). `w` and `h` are points.
+    fn canvas_open(kind: u32, title: [u8], w: u32, h: u32) -> i32 = "redeye_canvas_open"
+    fn canvas_size(mut w: u32, mut h: u32, mut scale: f64) = "redeye_canvas_size"
+    fn canvas_event(mut ev: Input, wait_ms: u32) = "redeye_canvas_event"
+    fn canvas_present(px: [u8], w: u32, h: u32) = "redeye_canvas_present"
+    fn canvas_text(text: [u8], size: f64, face: u32, mut mask: [u8], mut w: u32, mut h: u32) -> i32 = "redeye_canvas_text"
+    fn canvas_cursor(shape: u32) = "redeye_canvas_cursor"
+    /// Starts dragging a file out of the canvas. Returns when the drag ends: 1 dropped, 0 not.
+    fn canvas_drag(path: [u8]) -> i32 = "redeye_canvas_drag"
+    /// 1 when the main modifier is Cmd, 0 when it is Ctrl.
+    fn canvas_main_key() -> i32 = "redeye_canvas_main_key"
+    fn canvas_close() = "redeye_canvas_close"
+    fn translate(text: [u8], mut out: [u8]) -> i64 = "redeye_translate"
+    /// The clipboard's picture, and the corner preview's shot, as PNG. Both return the length, and
+    /// write only when `out` has room for all of it. 0 when there is none.
+    fn paste_png(mut out: [u8]) -> i64 = "redeye_paste_png"
+    fn thumb_png(mut out: [u8]) -> i64 = "redeye_thumb_png"
+    /// Starts another redeye process. `args` are separated by newlines. 0 when it started.
+    fn spawn(args: [u8]) -> i32 = "redeye_spawn"
+
+    /// Scrolling capture: a frame around the area, which clicks and scrolling pass through, and a
+    /// small bar outside it with Done and Cancel. Neither may show up in what `grab` returns.
+    fn scroll_open(x: i64, y: i64, w: i64, h: i64, index: u32) -> i32 = "redeye_scroll_open"
+    fn scroll_show(height: u32, lost: i32) = "redeye_scroll_show"
+    /// Waits up to `wait_ms`. 0 go on, 1 Done, 2 Cancel.
+    fn scroll_poll(wait_ms: u32) -> i32 = "redeye_scroll_poll"
+    fn scroll_close() = "redeye_scroll_close"
 }
 
 pub struct Display { bounds: Rect, scale: f64 }

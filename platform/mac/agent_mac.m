@@ -4,6 +4,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 static NSArray<NSString *> *g_excluded;   // app names never to capture
 
@@ -64,28 +65,49 @@ static int32_t shoot(SCContentFilter *filter, SCStreamConfiguration *cfg, uint8_
     return 0;
 }
 
+// While scrolling capture runs, its frame and its bar stay out of the picture. The filter is kept,
+// because looking up everything on screen again for each frame would be slow.
+static int g_without_self;
+static SCContentFilter *g_self_filter;
+static CGRect g_self_display;
+void redeye_grab_without_self(int on) { g_without_self = on; g_self_filter = nil; }
+int redeye_grab_is_without_self(void) { return g_without_self; }
+
 // A rect of a display, in points, with the excluded apps' windows left out. Same codes as
 // redeye_grab; 5 means the rect is not on a display.
 int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                              uint32_t *out_w, uint32_t *out_h) {
     if (@available(macOS 14.0, *)) {
         @autoreleasepool {
-            SCShareableContent *c = shareable();
-            if (!c) return 2;
             CGRect want = CGRectMake((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h);
-            SCDisplay *display = nil;
-            for (SCDisplay *d in c.displays)
-                if (CGRectContainsPoint(d.frame, CGPointMake(CGRectGetMidX(want), CGRectGetMidY(want)))) display = d;
-            if (!display) return 5;
-            NSMutableArray<SCRunningApplication *> *out = [NSMutableArray array];
-            for (SCRunningApplication *a in c.applications)
-                if ([g_excluded containsObject:a.applicationName]) [out addObject:a];
-            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                         excludingApplications:out exceptingWindows:@[]];
+            SCContentFilter *filter = g_without_self ? g_self_filter : nil;
+            CGRect on = g_self_display;
+            if (!filter) {
+                SCShareableContent *c = shareable();
+                if (!c) return 2;
+                SCDisplay *display = nil;
+                for (SCDisplay *d in c.displays)
+                    if (CGRectContainsPoint(d.frame, CGPointMake(CGRectGetMidX(want), CGRectGetMidY(want)))) display = d;
+                if (!display) return 5;
+                on = display.frame;
+                if (g_without_self) {
+                    NSMutableArray<SCWindow *> *own = [NSMutableArray array];
+                    for (SCWindow *win in c.windows)
+                        if (win.owningApplication.processID == getpid()) [own addObject:win];
+                    filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:own];
+                    g_self_filter = filter;
+                    g_self_display = on;
+                } else {
+                    NSMutableArray<SCRunningApplication *> *out = [NSMutableArray array];
+                    for (SCRunningApplication *a in c.applications)
+                        if ([g_excluded containsObject:a.applicationName]) [out addObject:a];
+                    filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:out exceptingWindows:@[]];
+                }
+            }
             CGFloat k = filter.pointPixelScale > 0 ? filter.pointPixelScale : 1;
             SCStreamConfiguration *cfg = [SCStreamConfiguration new];
             cfg.showsCursor = NO;
-            cfg.sourceRect = CGRectOffset(want, -display.frame.origin.x, -display.frame.origin.y);
+            cfg.sourceRect = CGRectOffset(want, -on.origin.x, -on.origin.y);
             cfg.width = (size_t)(want.size.width * k);
             cfg.height = (size_t)(want.size.height * k);
             return shoot(filter, cfg, buf, len, out_w, out_h);

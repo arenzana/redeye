@@ -11,7 +11,7 @@ NSString *redeye_T(const char *english);
 enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5,
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_SHORTCUT = 12,
-    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20,
+    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_HISTORY = 23, ACT_SCROLL = 24,
 };
 
 void redeye_settings_state(int32_t copy, int32_t save, int32_t login, int32_t allowed, NSString *folder);
@@ -37,6 +37,7 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
 }
 
 void redeye_settings_icon(int32_t on);
+void redeye_handoff_listen(void);
 
 // Opening Redeye again while it runs (from a launcher, Finder or Spotlight) asks for Settings.
 // A first start that the user asked for (not a login item) is reported too, so the core can show
@@ -230,10 +231,14 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         [NSTimer scheduledTimerWithTimeInterval:first repeats:NO block:^(NSTimer *t) { redeye_post_action(ACT_UPDATE_TICK, 1); }];
         [NSTimer scheduledTimerWithTimeInterval:6 * 3600 repeats:YES block:^(NSTimer *t) { redeye_post_action(ACT_UPDATE_TICK, 1); }];
 
+        redeye_handoff_listen();
+
         NSMenu *menu = [NSMenu new];
         menu.autoenablesItems = NO;
         g_area = add(menu, T("Capture Area or Window"), ACT_AREA);
         add(menu, T("Capture Whole Screen"), ACT_SCREEN);
+        add(menu, T("Scrolling Capture"), ACT_SCROLL);
+        add(menu, T("Screenshot History"), ACT_HISTORY);
         [menu addItem:NSMenuItem.separatorItem];
         // Shown only while the screen recording permission is missing.
         g_perm = add(menu, T("Allow Screen Recording…"), ACT_PERMISSION);

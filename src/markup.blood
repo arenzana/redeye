@@ -1,0 +1,632 @@
+namespace redeye
+
+// The mark-up editor. A document is the shot, a list of marks and a crop. Marks stay editable until
+// the picture is copied or saved; then they are drawn into the pixels for good.
+
+const M_ARROW: u32 = 1
+const M_TEXT: u32 = 2
+const M_BOX: u32 = 3
+const M_LIGHT: u32 = 4
+const M_HIDE: u32 = 5
+const M_STEP: u32 = 6
+/// Tools that are not marks.
+const T_SELECT: u32 = 0
+const T_CROP: u32 = 7
+
+/// One mark, in pixels of the shot. Arrows run from x0,y0 to x1,y1; boxes lie between them; text and
+/// step numbers sit at x0,y0.
+pub struct Mark { kind: u32, x0: f64, y0: f64, x1: f64, y1: f64, rgb: u32, size: f64, text: str, seed: u32 }
+
+pub struct Doc { marks: Vec<Mark>, crop: Rect }
+
+fn lo(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+fn hi(a: f64, b: f64) -> f64 { if a < b { b } else { a } }
+
+/// Marks that cover an area, as x, y, w, h.
+fn Mark.x(m: Mark) -> f64 { lo(m.x0, m.x1) }
+fn Mark.y(m: Mark) -> f64 { lo(m.y0, m.y1) }
+fn Mark.w(m: Mark) -> f64 { (m.x1 - m.x0).abs() }
+fn Mark.h(m: Mark) -> f64 { (m.y1 - m.y0).abs() }
+
+/// The number the next step mark gets.
+pub fn Doc.next_step(d: Doc) -> u64 {
+    let n: u64 = 1
+    for m in d.marks { if m.kind == M_STEP { n += 1 } }
+    n
+}
+
+fn hash(seed: u32, x: u64, y: u64) -> u32 {
+    let v = (seed.to_u64() * 73856093 + x * 19349663 + y * 83492791 + 1013904223) % 4294967291
+    v = (v * 48271 + (v >> 13)) % 4294967291
+    v = (v * 69621 + (v >> 7)) % 4294967291
+    (v % 1024).to_u32()
+}
+
+/// Average color of a rectangle of the shot, coarsened to 8 levels per channel.
+fn average(src: Surface, x: f64, y: f64, w: f64, h: f64) -> (u32, u32, u32) {
+    let x0 = low(x, src.w)
+    let x1 = low(x + w, src.w)
+    let y0 = low(y, src.h)
+    let y1 = low(y + h, src.h)
+    let r: u64 = 0
+    let g: u64 = 0
+    let b: u64 = 0
+    let n: u64 = 0
+    let yy = y0
+    while yy < y1 {
+        let xx = x0
+        while xx < x1 {
+            let i = (yy * src.w + xx) * 4
+            r += src.px[i].to_u64()
+            g += src.px[i + 1].to_u64()
+            b += src.px[i + 2].to_u64()
+            n += 1
+            xx += 1
+        }
+        yy += 1
+    }
+    if n == 0 { return (128, 128, 128) }
+    (((r / n) & 0xE0).to_u32() + 16, ((g / n) & 0xE0).to_u32() + 16, ((b / n) & 0xE0).to_u32() + 16)
+}
+
+fn shade(c: u32, by: i32) -> u8 {
+    let v = c.to_i32() + by
+    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+}
+
+/// Hides an area behind blocks that look like a pixelated copy of it and are not. A true mosaic
+/// or blur of text can sometimes be worked back to the letters. These blocks are random; all they
+/// take from the picture is one coarse average color for the whole area.
+fn draw_hide(mut s: Surface, src: Surface, m: Mark, k: f64, ox: f64, oy: f64) {
+    let (ar, ag, ab) = average(src, m.x(), m.y(), m.w(), m.h())
+    // Away from black and white, so the blocks always show that something is hidden.
+    let r = std.num.clamp(ar, 64u32, 200u32)
+    let g = std.num.clamp(ag, 64u32, 200u32)
+    let b = std.num.clamp(ab, 64u32, 200u32)
+    let short = lo(m.w(), m.h())
+    let cell = hi(8.0, short / 3.0)
+    let x0 = low(m.x() * k + ox + 0.5, s.w)
+    let x1 = low((m.x() + m.w()) * k + ox + 0.5, s.w)
+    let y1 = low((m.y() + m.h()) * k + oy + 0.5, s.h)
+    let yy = low(m.y() * k + oy + 0.5, s.h)
+    while yy < y1 {
+        let cy = low(((yy.to_f64() + 0.5 - oy) / k - m.y()) / cell, 1000000)
+        let xx = x0
+        while xx < x1 {
+            let cx = low(((xx.to_f64() + 0.5 - ox) / k - m.x()) / cell, 1000000)
+            let v = (hash(m.seed, cx, cy) % 97).to_i32() - 48
+            let i = (yy * s.w + xx) * 4
+            s.px[i] = shade(r, v)
+            s.px[i + 1] = shade(g, v)
+            s.px[i + 2] = shade(b, v)
+            s.px[i + 3] = 255u8
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+/// White or near black, whichever reads better on `rgb`.
+fn on_color(rgb: u32) -> u32 {
+    let l = ((rgb >> 16) & 255) * 3 + ((rgb >> 8) & 255) * 6 + (rgb & 255)
+    if l > 1500 { 0x17191C } else { 0xFFFFFF }
+}
+
+/// Text and step marks as x, y, w, h in the shot's pixels.
+fn plate(m: Mark, l: Label, k: f64) -> (f64, f64, f64, f64) {
+    if m.kind == M_STEP { return (m.x0 - m.size, m.y0 - m.size, m.size * 2.0, m.size * 2.0) }
+    let pad = m.size * 0.4
+    let w = l.w.to_f64() / k
+    (m.x0, m.y0, hi(w, m.size * 0.5) + pad * 2.0, l.h.to_f64() / k + pad)
+}
+
+/// Draws one mark, `k` target pixels per shot pixel, the shot's origin at ox, oy.
+fn draw_mark(mut s: Surface, src: Surface, m: Mark, k: f64, ox: f64, oy: f64) needs { Host } {
+    if m.kind == M_HIDE { draw_hide(mut s, src, m, k, ox, oy) }
+    else if m.kind == M_ARROW { arrow(mut s, m.x0 * k + ox, m.y0 * k + oy, m.x1 * k + ox, m.y1 * k + oy, m.size * k, ink(m.rgb)) }
+    else if m.kind == M_BOX { round_rect(mut s, m.x() * k + ox, m.y() * k + oy, m.w() * k, m.h() * k, m.size * k, m.size * k, ink(m.rgb)) }
+    else if m.kind == M_LIGHT { fill_rect(mut s, m.x() * k + ox, m.y() * k + oy, m.w() * k, m.h() * k, Ink { rgb: m.rgb, a: 0.36 }) }
+    else {
+        let size = if m.kind == M_STEP { m.size * 1.1 * k } else { m.size * k }
+        let l = label(m.text, size, FACE_STRONG)
+        let (x, y, w, h) = plate(m, l, k)
+        let r = if m.kind == M_STEP { m.size * k } else { m.size * 0.25 * k }
+        round_rect(mut s, x * k + ox, y * k + oy, w * k, h * k, r, 0.0, ink(m.rgb))
+        put(mut s, l, (x + w / 2.0) * k + ox - l.w.to_f64() / 2.0, (y + h / 2.0) * k + oy - l.h.to_f64() / 2.0, on_color(m.rgb))
+    }
+}
+
+/// Hidden areas first, whatever the order they were made in: nothing may be painted under them
+/// that they would then cover, and nothing shows through them.
+fn draw_marks(mut s: Surface, src: Surface, d: Doc, k: f64, ox: f64, oy: f64) needs { Host } {
+    for m in d.marks { if m.kind == M_HIDE { draw_mark(mut s, src, m, k, ox, oy) } }
+    for m in d.marks { if m.kind != M_HIDE { draw_mark(mut s, src, m, k, ox, oy) } }
+}
+
+/// The finished picture: the crop, with every mark in its pixels and nothing of what is hidden.
+pub fn flatten(src: Surface, d: Doc) -> Surface needs { Host } {
+    let c = d.crop
+    let out = Surface.new(c.w.to_u64(), c.h.to_u64(), 0)
+    draw_scaled(mut out, src, c.x.to_f64(), c.y.to_f64(), 1.0, 0.0, 0.0, c.w.to_f64(), c.h.to_f64())
+    draw_marks(mut out, src, d, 1.0, 0.0 - c.x.to_f64(), 0.0 - c.y.to_f64())
+    out
+}
+
+/// The size of new marks for a shot this big: 1 on a small one, more on a large one.
+fn unit_for(c: Rect) -> f64 {
+    let m = if c.w > c.h { c.w } else { c.h }
+    std.f64.clamp(m.to_f64() / 1100.0, 1.0, 3.0)
+}
+
+fn near(px: f64, py: f64, x: f64, y: f64, r: f64) -> bool { (px - x).abs() <= r && (py - y).abs() <= r }
+
+/// Whether a point (in shot pixels) is on a mark. `slack` is how far off still counts.
+fn hits(m: Mark, px: f64, py: f64, slack: f64) -> bool {
+    if m.kind == M_ARROW {
+        let dx = m.x1 - m.x0
+        let dy = m.y1 - m.y0
+        let len2 = dx * dx + dy * dy
+        let t = if len2 > 0.0 { std.f64.clamp(((px - m.x0) * dx + (py - m.y0) * dy) / len2, 0.0, 1.0) } else { 0.0 }
+        return std.f64.hypot(px - m.x0 - t * dx, py - m.y0 - t * dy) <= m.size * 1.5 + slack
+    }
+    if m.kind == M_STEP { return std.f64.hypot(px - m.x0, py - m.y0) <= m.size + slack }
+    let inside = px >= m.x() - slack && px <= m.x() + m.w() + slack && py >= m.y() - slack && py <= m.y() + m.h() + slack
+    if m.kind != M_BOX { return inside }
+    // A box is only its edge, so what is inside it can be picked.
+    let e = m.size + slack
+    inside && !(px > m.x() + e && px < m.x() + m.w() - e && py > m.y() + e && py < m.y() + m.h() - e)
+}
+
+/// The topmost mark at a point, or -1.
+fn Doc.hit(d: Doc, px: f64, py: f64, slack: f64) -> i64 {
+    let i = d.marks.len()
+    while i > 0 {
+        i -= 1
+        if hits(d.marks[i], px, py, slack) { return i.to_i64() }
+    }
+    -1
+}
+
+/// Drops the last character.
+fn chop(s: str) -> str {
+    if s.is_empty() { return "" }
+    s[0..std.text.floor_char_boundary(s, s.len() - 1)].clone()
+}
+
+struct Button { id: u32, x: f64, y: f64, w: f64, h: f64 }
+
+const B_UNDO: u32 = 20
+const B_REDO: u32 = 21
+const B_SAVE: u32 = 22
+const B_COPY: u32 = 23
+const B_COLOR: u32 = 30
+const B_WIDTH: u32 = 40
+
+const COLORS: [u32; 4] = [0xFF5A5F, 0xFFD23F, 0x35C77B, 0x3E8BFF]
+
+struct Tool { id: u32, name: str, key: str }
+
+fn tools() -> Vec<Tool> {
+    [
+        Tool { id: T_SELECT, name: "Select", key: "V" }
+        Tool { id: M_ARROW, name: "Arrow", key: "A" }
+        Tool { id: M_TEXT, name: "Text", key: "T" }
+        Tool { id: M_BOX, name: "Box", key: "R" }
+        Tool { id: M_LIGHT, name: "Highlight", key: "H" }
+        Tool { id: M_HIDE, name: "Pixelate", key: "P" }
+        Tool { id: M_STEP, name: "Step", key: "N" }
+        Tool { id: T_CROP, name: "Crop", key: "C" }
+    ]
+}
+
+/// The editor's state besides the document.
+struct Desk {
+    w: u64, h: u64, s: f64           // the window, and pixels per point
+    k: f64, ox: f64, oy: f64         // where the shot is drawn
+    tool: u32, color: u64, width: u64
+    sel: i64, typing: bool
+    buttons: Vec<Button>
+    note: str
+    base: Surface, based: Rect       // the window with only the shot in it, and the crop it shows
+}
+
+/// Fits the crop into the space between the two rows of buttons, never larger than life.
+fn Desk.fit(mut v: Desk, c: Rect) {
+    let top = 56.0 * v.s
+    let foot = 56.0 * v.s
+    let pad = 20.0 * v.s
+    let aw = hi(v.w.to_f64() - pad * 2.0, 1.0)
+    let ah = hi(v.h.to_f64() - top - foot - pad, 1.0)
+    v.k = lo(lo(aw / c.w.to_f64(), ah / c.h.to_f64()), 1.0)
+    v.ox = ((v.w.to_f64() - c.w.to_f64() * v.k) / 2.0).floor() - c.x.to_f64() * v.k
+    v.oy = (top + (v.h.to_f64() - top - foot - c.h.to_f64() * v.k) / 2.0).floor() - c.y.to_f64() * v.k
+}
+
+/// A button with its key beside the name. Returns where the next one starts.
+fn Desk.button(mut v: Desk, mut s: Surface, id: u32, name: str, key: str, x: f64, y: f64, on: bool, main: bool) -> f64 needs { Host } {
+    let l = label(tr(name), 13.0 * v.s, FACE_STRONG)
+    let q = label(key, 11.0 * v.s, FACE_MONO)
+    let gap = if q.w > 0 { 7.0 * v.s } else { 0.0 }
+    let w = l.w.to_f64() + q.w.to_f64() + gap + 22.0 * v.s
+    let h = 32.0 * v.s
+    if main { round_rect(mut s, x, y, w, h, 7.0 * v.s, 0.0, ink(RED_FILL)) }
+    else {
+        round_rect(mut s, x, y, w, h, 7.0 * v.s, 0.0, ink(if on { EDGE } else { PANEL }))
+        if on { round_rect(mut s, x, y, w, h, 7.0 * v.s, 1.5 * v.s, ink(RED)) }
+    }
+    put(mut s, l, x + 11.0 * v.s, y + (h - l.h.to_f64()) / 2.0, if main { 0xFFFFFF } else { TEXT })
+    put(mut s, q, x + 11.0 * v.s + l.w.to_f64() + gap, y + (h - q.h.to_f64()) / 2.0, if main { 0xFFDADB } else { DIM })
+    v.buttons.push(Button { id, x, y, w, h })
+    x + w + 6.0 * v.s
+}
+
+/// Paints the whole window. `drag` is the crop being drawn, empty when none.
+fn paint(mut v: Desk, src: Surface, d: Doc, drag: Rect, can_undo: bool, can_redo: bool, main_key: str) -> Surface needs { Host } {
+    let c = d.crop
+    v.buttons.clear()
+    let vx = c.x.to_f64() * v.k + v.ox
+    let vy = c.y.to_f64() * v.k + v.oy
+    let vw = c.w.to_f64() * v.k
+    let vh = c.h.to_f64() * v.k
+    // Scaling the shot is the slow part, so it is done once per size and crop.
+    if v.base.w != v.w || v.base.h != v.h || v.based.x != c.x || v.based.y != c.y || v.based.w != c.w || v.based.h != c.h {
+        let fresh = Surface.new(v.w, v.h, BG)
+        draw_scaled(mut fresh, src, c.x.to_f64(), c.y.to_f64(), v.k, vx, vy, vw, vh)
+        v.base = move fresh
+        v.based = c
+    }
+    let s = v.base.clone()
+    draw_marks(mut s, src, d, v.k, v.ox, v.oy)
+    // What was drawn past the edge of the shot will not be in the result: cover it again.
+    let ww = v.w.to_f64()
+    let wh = v.h.to_f64()
+    fill_rect(mut s, 0.0, 0.0, ww, vy, ink(BG))
+    fill_rect(mut s, 0.0, vy + vh, ww, wh - vy - vh, ink(BG))
+    fill_rect(mut s, 0.0, vy, vx, vh, ink(BG))
+    fill_rect(mut s, vx + vw, vy, ww - vx - vw, vh, ink(BG))
+    if !drag.is_empty() {
+        let x = drag.x.to_f64() * v.k + v.ox
+        let y = drag.y.to_f64() * v.k + v.oy
+        let w = drag.w.to_f64() * v.k
+        let h = drag.h.to_f64() * v.k
+        let dark = Ink { rgb: 0, a: 0.55 }
+        fill_rect(mut s, vx, vy, vw, y - vy, dark)
+        fill_rect(mut s, vx, y + h, vw, vy + vh - y - h, dark)
+        fill_rect(mut s, vx, y, x - vx, h, dark)
+        fill_rect(mut s, x + w, y, vx + vw - x - w, h, dark)
+        round_rect(mut s, x, y, w, h, 0.0, 1.5 * v.s, ink(RED))
+    }
+    if v.sel >= 0 && v.sel.to_u64() < d.marks.len() {
+        let m = d.marks[v.sel.to_u64()].clone()
+        if m.kind == M_TEXT || m.kind == M_STEP {
+            let l = label(m.text, (if m.kind == M_STEP { m.size * 1.1 } else { m.size }) * v.k, FACE_STRONG)
+            let (x, y, w, h) = plate(m, l, v.k)
+            let o = 3.0 * v.s
+            round_rect(mut s, x * v.k + v.ox - o, y * v.k + v.oy - o, w * v.k + o * 2.0, h * v.k + o * 2.0, 4.0 * v.s, 1.5 * v.s, ink(RED_FILL))
+            if v.typing {
+                let cx = (x + w / 2.0) * v.k + v.ox + l.w.to_f64() / 2.0 + v.s
+                fill_rect(mut s, cx, (y + h * 0.2) * v.k + v.oy, 2.0 * v.s, h * 0.6 * v.k, ink(on_color(m.rgb)))
+            }
+        } else {
+            if m.kind != M_ARROW { round_rect(mut s, m.x() * v.k + v.ox, m.y() * v.k + v.oy, m.w() * v.k, m.h() * v.k, 0.0, 1.0 * v.s, ink(RED_FILL)) }
+            disc(mut s, m.x0 * v.k + v.ox, m.y0 * v.k + v.oy, 6.0 * v.s, ink(0xFFFFFF))
+            disc(mut s, m.x0 * v.k + v.ox, m.y0 * v.k + v.oy, 4.0 * v.s, ink(RED_FILL))
+            disc(mut s, m.x1 * v.k + v.ox, m.y1 * v.k + v.oy, 6.0 * v.s, ink(0xFFFFFF))
+            disc(mut s, m.x1 * v.k + v.ox, m.y1 * v.k + v.oy, 4.0 * v.s, ink(RED_FILL))
+        }
+    }
+    let x = 14.0 * v.s
+    for t in tools() { x = v.button(mut s, t.id, t.name, t.key, x, 12.0 * v.s, v.tool == t.id, false) }
+    // The lower row: colors, widths, undo on the left; save and copy on the right.
+    let y = wh - 44.0 * v.s
+    x = 14.0 * v.s
+    let i: u64 = 0
+    while i < 4 {
+        let r = 9.0 * v.s
+        let cx = x + 16.0 * v.s
+        let cy = y + 16.0 * v.s
+        if v.color == i { disc(mut s, cx, cy, r + 4.0 * v.s, ink(0xFFFFFF)); disc(mut s, cx, cy, r + 2.0 * v.s, ink(BG)) }
+        disc(mut s, cx, cy, r, ink(COLORS[i]))
+        v.buttons.push(Button { id: B_COLOR + i.to_u32(), x, y, w: 32.0 * v.s, h: 32.0 * v.s })
+        x += 32.0 * v.s
+        i += 1
+    }
+    x += 10.0 * v.s
+    i = 0
+    while i < 3 {
+        let r = (2.5 + 2.0 * i.to_f64()) * v.s
+        let cx = x + 14.0 * v.s
+        let cy = y + 16.0 * v.s
+        if v.width == i { round_rect(mut s, x, y + 2.0 * v.s, 28.0 * v.s, 28.0 * v.s, 7.0 * v.s, 1.5 * v.s, ink(RED)) }
+        disc(mut s, cx, cy, r, ink(TEXT))
+        v.buttons.push(Button { id: B_WIDTH + i.to_u32(), x, y, w: 28.0 * v.s, h: 32.0 * v.s })
+        x += 32.0 * v.s
+        i += 1
+    }
+    x += 10.0 * v.s
+    if can_undo { x = v.button(mut s, B_UNDO, "Undo", "${main_key}Z", x, y, false, false) }
+    if can_redo { x = v.button(mut s, B_REDO, "Redo", "", x, y, false, false) }
+    // Measured off screen first, so the pair can sit against the right edge.
+    let probe = Surface.new(1, 1, BG)
+    let keep = v.buttons.len()
+    let w2 = v.button(mut probe, B_COPY, "Copy", "Enter", 0.0, 0.0, false, true)
+    let w1 = v.button(mut probe, B_SAVE, "Save", "${main_key}S", 0.0, 0.0, false, false)
+    v.buttons.truncate(keep)
+    let rx = ww - 14.0 * v.s - w2 - w1 + 6.0 * v.s
+    if !v.note.is_empty() {
+        let l = label(tr(v.note), 12.0 * v.s, FACE_LABEL)
+        let nx = rx - l.w.to_f64() - 14.0 * v.s
+        if nx > x { put(mut s, l, nx, y + (32.0 * v.s - l.h.to_f64()) / 2.0, DIM) }
+    }
+    rx = v.button(mut s, B_SAVE, "Save", "${main_key}S", rx, y, false, false)
+    let _ = v.button(mut s, B_COPY, "Copy", "Enter", rx, y, false, true)
+    s
+}
+
+pub const EDIT_CLOSED: u32 = 0
+pub const EDIT_COPY: u32 = 1
+pub const EDIT_SAVE: u32 = 2
+
+pub struct Edited { how: u32, picture: Surface }
+
+fn drag_box(ax: f64, ay: f64, bx: f64, by: f64, crop: Rect) -> Rect {
+    let r = Rect { x: lo(ax, bx).floor().to_i64(), y: lo(ay, by).floor().to_i64(), w: (bx - ax).abs().ceil().to_i64(), h: (by - ay).abs().ceil().to_i64() }
+    Rect.clip(r, crop)
+}
+
+/// Opens the editor on a shot and waits until the person copies, saves or closes.
+pub fn edit(src: Surface, title: str, main_key: str) -> Edited needs { Host } {
+    let none = Edited { how: EDIT_CLOSED, picture: Surface.new(1, 1, 0) }
+    // Large enough for the buttons, and for the shot at up to its own size.
+    let d = display(Host.cursor_display()) ?? Display { bounds: Rect { x: 0, y: 0, w: 0, h: 0 }, scale: 1.0 }
+    let sc = hi(d.scale, 1.0)
+    let want_w = (std.f64.clamp(src.w.to_f64() / sc, 940.0, 1360.0) + 40.0).to_u32()
+    let want_h = (std.f64.clamp(src.h.to_f64() / sc, 420.0, 760.0) + 132.0).to_u32()
+    if Host.canvas_open(CANVAS_WINDOW, std.bytes.of_str(title), want_w, want_h) != 0 { return none }
+    let whole = Rect { x: 0, y: 0, w: src.w.to_i64(), h: src.h.to_i64() }
+    let doc = Doc { marks: Vec.new(), crop: whole }
+    let past: Vec<Doc> = Vec.new()
+    let future: Vec<Doc> = Vec.new()
+    let v = Desk { w: 1, h: 1, s: 1.0, k: 1.0, ox: 0.0, oy: 0.0, tool: M_ARROW, color: 0, width: 1, sel: -1, typing: false, buttons: Vec.new(), note: "", base: Surface.new(1, 1, 0), based: Rect { x: 0, y: 0, w: 0, h: 0 } }
+    let resized = true
+    let dirty = true
+    // The press in progress: what it does, and where it began (in shot pixels).
+    let act: u32 = 0            // 0 none, 1 drawing, 2 moving, 3 start handle, 4 end handle, 5 cropping
+    let ax: f64 = 0.0
+    let ay: f64 = 0.0
+    let moved = false
+    let crop = Rect { x: 0, y: 0, w: 0, h: 0 }
+    let leaving = false
+    let seed: u32 = 1
+    let ev = Input { kind: 0, key: 0, mods: 0, ch: 0, x: 0.0, y: 0.0 }
+    let how: u32 = 0
+    loop {
+        if resized {
+            let w: u32 = 0
+            let h: u32 = 0
+            let sc: f64 = 1.0
+            Host.canvas_size(mut w, mut h, mut sc)
+            v.w = if w < 1 { 1 } else { w.to_u64() }
+            v.h = if h < 1 { 1 } else { h.to_u64() }
+            v.s = sc
+            resized = false
+            dirty = true
+        }
+        if dirty {
+            v.fit(doc.crop)
+            let s = paint(mut v, src, doc, crop, !past.is_empty(), !future.is_empty(), main_key)
+            Host.canvas_present(s.px, s.w.to_u32(), s.h.to_u32())
+            dirty = false
+        }
+        Host.canvas_event(mut ev, 1000)
+        if ev.kind == IN_NONE { continue }
+        if ev.kind == IN_SIZE { resized = true; continue }
+        let mx = (ev.x - v.ox) / v.k
+        let my = (ev.y - v.oy) / v.k
+        let u = unit_for(whole)
+        let command: u32 = 0
+        if ev.kind == IN_CLOSE {
+            if doc.marks.is_empty() || leaving { break }
+            leaving = true
+            v.note = "Close again to discard your marks"
+            dirty = true
+            continue
+        }
+        if ev.kind != IN_MOVE && leaving && ev.key != KEY_ESCAPE { leaving = false; v.note = ""; dirty = true }
+
+        if ev.kind == IN_TEXT && v.typing && v.sel >= 0 {
+            let i = v.sel.to_u64()
+            doc.marks[i].text = "${doc.marks[i].text}${std.text.from_scalar(ev.ch)}"
+            dirty = true
+            continue
+        }
+        if ev.kind == IN_KEY && v.typing && ev.mods & MOD_MAIN == 0 {
+            let i = v.sel.to_u64()
+            if ev.key == KEY_BACKSPACE { doc.marks[i].text = chop(doc.marks[i].text); dirty = true; continue }
+            if ev.key == KEY_ENTER || ev.key == KEY_ESCAPE {
+                v.typing = false
+                if doc.marks[i].text.trim().is_empty() { doc.marks.truncate(i); let _ = past.pop() ?? doc.clone(); v.sel = -1 }
+                dirty = true
+                continue
+            }
+        }
+        if ev.kind == IN_TEXT {
+            let c = if ev.ch >= 97 && ev.ch <= 122 { ev.ch - 32 } else { ev.ch }
+            for t in tools() { if std.bytes.of_str(t.key)[0].to_u32() == c { v.tool = t.id; v.sel = -1; dirty = true } }
+            if ev.ch >= 49 && ev.ch <= 52 { command = B_COLOR + ev.ch - 49 }
+        }
+        if ev.kind == IN_KEY {
+            if ev.mods & MOD_MAIN != 0 {
+                if ev.ch == 122 { command = if ev.mods & MOD_SHIFT != 0 { B_REDO } else { B_UNDO } }
+                else if ev.ch == 121 { command = B_REDO }
+                else if ev.ch == 115 { command = B_SAVE }
+                else if ev.ch == 99 { command = B_COPY }
+            }
+            else if ev.key == KEY_ENTER { command = B_COPY }
+            else if (ev.key == KEY_BACKSPACE || ev.key == KEY_DELETE) && v.sel >= 0 {
+                past.push(doc.clone())
+                future.clear()
+                let _ = doc.marks.remove(v.sel.to_u64()) ?? blank_mark()
+                v.sel = -1
+                dirty = true
+            }
+            else if ev.key == KEY_ESCAPE {
+                if act != 0 || v.sel >= 0 { v.sel = -1; act = 0; crop = Rect { x: 0, y: 0, w: 0, h: 0 }; dirty = true }
+                else if doc.marks.is_empty() || leaving { break }
+                else { leaving = true; v.note = "Press Esc again to discard your marks"; dirty = true }
+            }
+        }
+
+        if ev.kind == IN_DOWN {
+            let over: u32 = 0xFFFF
+            for b in v.buttons { if ev.x >= b.x && ev.x < b.x + b.w && ev.y >= b.y && ev.y < b.y + b.h { over = b.id } }
+            if v.typing {
+                v.typing = false
+                let i = v.sel.to_u64()
+                if doc.marks[i].text.trim().is_empty() { doc.marks.truncate(i); let _ = past.pop() ?? doc.clone(); v.sel = -1 }
+                dirty = true
+            }
+            if over < B_UNDO { v.tool = over; v.sel = -1; dirty = true }
+            else if over != 0xFFFF { command = over }
+            else {
+                ax = mx
+                ay = my
+                moved = false
+                let slack = 6.0 * v.s / v.k
+                // Handles of the selected mark first, then any mark with the select tool.
+                if v.sel >= 0 {
+                    let m = doc.marks[v.sel.to_u64()].clone()
+                    if m.kind != M_TEXT && m.kind != M_STEP {
+                        if near(mx, my, m.x0, m.y0, slack * 1.6) { act = 3 }
+                        else if near(mx, my, m.x1, m.y1, slack * 1.6) { act = 4 }
+                    }
+                }
+                if act == 0 && v.tool == T_SELECT {
+                    v.sel = doc.hit(mx, my, slack)
+                    if v.sel >= 0 { act = 2 }
+                    dirty = true
+                }
+                else if act == 0 && v.tool == T_CROP { act = 5; v.sel = -1 }
+                else if act == 0 {
+                    past.push(doc.clone())
+                    future.clear()
+                    seed += 7919
+                    let line = (3.0 + 2.5 * v.width.to_f64()) * u
+                    let size = if v.tool == M_TEXT { (18.0 + 8.0 * v.width.to_f64()) * u } else if v.tool == M_STEP { (13.0 + 5.0 * v.width.to_f64()) * u } else { line }
+                    let text = if v.tool == M_STEP { "${doc.next_step()}" } else { "" }
+                    doc.marks.push(Mark { kind: v.tool, x0: mx, y0: my, x1: mx, y1: my, rgb: COLORS[v.color], size, text, seed })
+                    v.sel = doc.marks.len().to_i64() - 1
+                    if v.tool == M_TEXT { v.typing = true; settle_text(mut doc, v.sel.to_u64()) }
+                    else if v.tool == M_STEP { v.sel = -1 }
+                    else { act = 1 }
+                    dirty = true
+                }
+            }
+        }
+        if ev.kind == IN_DRAG && act != 0 {
+            if !moved && std.f64.hypot(mx - ax, my - ay) * v.k > 3.0 * v.s {
+                moved = true
+                if act >= 2 && act <= 4 { past.push(doc.clone()); future.clear() }
+            }
+            if moved && act == 5 { crop = drag_box(ax, ay, mx, my, doc.crop); dirty = true }
+            else if moved && v.sel >= 0 {
+                let i = v.sel.to_u64()
+                if act == 1 || act == 4 { doc.marks[i].x1 = mx; doc.marks[i].y1 = my }
+                else if act == 3 { doc.marks[i].x0 = mx; doc.marks[i].y0 = my }
+                else {
+                    let m = doc.marks[i].clone()
+                    doc.marks[i].x0 = m.x0 + mx - ax
+                    doc.marks[i].y0 = m.y0 + my - ay
+                    doc.marks[i].x1 = m.x1 + mx - ax
+                    doc.marks[i].y1 = m.y1 + my - ay
+                    ax = mx
+                    ay = my
+                }
+                dirty = true
+            }
+        }
+        if ev.kind == IN_UP && act != 0 {
+            if act == 1 && !moved { let _ = doc.marks.pop() ?? blank_mark(); let _ = past.pop() ?? doc.clone(); v.sel = -1 }
+            if act == 5 {
+                if crop.w >= 8 && crop.h >= 8 { past.push(doc.clone()); future.clear(); doc.crop = crop; v.tool = T_SELECT }
+                crop = Rect { x: 0, y: 0, w: 0, h: 0 }
+            }
+            act = 0
+            dirty = true
+        }
+        if ev.kind == IN_MOVE || ev.kind == IN_DOWN {
+            let on_bar = ev.y < 56.0 * v.s || ev.y > v.h.to_f64() - 56.0 * v.s
+            Host.canvas_cursor(if on_bar { CURSOR_ARROW } else if v.tool == T_SELECT { CURSOR_HAND } else if v.tool == M_TEXT { CURSOR_TEXT } else { CURSOR_CROSS })
+        }
+
+        if command == B_UNDO && !past.is_empty() {
+            future.push(doc.clone())
+            doc = past.pop() ?? doc.clone()
+            v.sel = -1
+            v.typing = false
+            dirty = true
+        }
+        else if command == B_REDO && !future.is_empty() {
+            past.push(doc.clone())
+            doc = future.pop() ?? doc.clone()
+            v.sel = -1
+            dirty = true
+        }
+        else if command >= B_COLOR && command < B_COLOR + 4 {
+            v.color = (command - B_COLOR).to_u64()
+            if v.sel >= 0 { past.push(doc.clone()); future.clear(); doc.marks[v.sel.to_u64()].rgb = COLORS[v.color] }
+            dirty = true
+        }
+        else if command >= B_WIDTH && command < B_WIDTH + 3 { v.width = (command - B_WIDTH).to_u64(); dirty = true }
+        else if command == B_SAVE { how = EDIT_SAVE; break }
+        else if command == B_COPY { how = EDIT_COPY; break }
+    }
+    Host.canvas_close()
+    if how == EDIT_CLOSED { return none }
+    let kept: Vec<Mark> = Vec.new()
+    for m in doc.marks { if m.kind != M_TEXT || !m.text.trim().is_empty() { kept.push(m.clone()) } }
+    doc.marks = move kept
+    Edited { how, picture: flatten(src, doc) }
+}
+
+fn blank_mark() -> Mark { Mark { kind: 0, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, rgb: 0, size: 0.0, text: "", seed: 0 } }
+
+/// Puts new text beside the pointer rather than under it.
+fn settle_text(mut d: Doc, i: u64) { d.marks[i].y0 = d.marks[i].y0 - d.marks[i].size * 0.8 }
+
+fn box_mark(kind: u32, x0: f64, y0: f64, x1: f64, y1: f64) -> Mark { Mark { kind, x0, y0, x1, y1, rgb: 0xFF5A5F, size: 4.0, text: "", seed: 5 } }
+
+test "a hidden area says nothing about what was there" {
+    // Two shots with the same average but different writing give the same blocks.
+    let a = Surface.new(60, 40, 0xFFFFFF)
+    let b = Surface.new(60, 40, 0xFFFFFF)
+    fill_rect(mut a, 10.0, 10.0, 8.0, 20.0, ink(0))
+    fill_rect(mut b, 34.0, 10.0, 8.0, 20.0, ink(0))
+    let m = box_mark(M_HIDE, 5.0, 5.0, 55.0, 35.0)
+    let pa = Surface.new(60, 40, 0)
+    let pb = Surface.new(60, 40, 0)
+    draw_hide(mut pa, a, m, 1.0, 0.0, 0.0)
+    draw_hide(mut pb, b, m, 1.0, 0.0, 0.0)
+    let i: u64 = 0
+    while i < pa.px.len() { assert pa.px[i] == pb.px[i]; i += 1 }
+    // Every pixel of the area is replaced, and none outside it.
+    assert at(pa, 5, 5) != 0 && at(pa, 54, 34) != 0
+    assert at(pa, 4, 5) == 0 && at(pa, 55, 34) == 0
+}
+
+test "marks are picked from the top, boxes by their edge" {
+    let d = Doc { marks: Vec.new(), crop: Rect { x: 0, y: 0, w: 200, h: 200 } }
+    d.marks.push(box_mark(M_HIDE, 40.0, 40.0, 100.0, 100.0))
+    d.marks.push(box_mark(M_BOX, 20.0, 20.0, 160.0, 160.0))
+    d.marks.push(box_mark(M_ARROW, 0.0, 190.0, 190.0, 190.0))
+    assert d.hit(70.0, 70.0, 2.0) == 0
+    assert d.hit(20.0, 90.0, 2.0) == 1
+    assert d.hit(100.0, 192.0, 2.0) == 2
+    assert d.hit(130.0, 130.0, 2.0) == -1
+}
+
+test "backspace removes one whole character" {
+    assert chop("año") == "añ"
+    assert chop("añ") == "a"
+    assert chop("") == ""
+}

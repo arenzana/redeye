@@ -24,6 +24,12 @@ const ACT_UPDATE_NOW: u32 = 20
 const ACT_AUTO_UPDATE: u32 = 21
 const FLAG_AUTO_UPDATE: u32 = 3
 const FLAG_AGENTS_FREE: u32 = 2
+const ACT_HISTORY_KEEP: u32 = 22
+const ACT_HISTORY: u32 = 23
+const ACT_SCROLL: u32 = 24
+const ACT_MARKUP: u32 = 25
+const ACT_SHOW: u32 = 26
+const FLAG_HISTORY: u32 = 4
 const ONB_BASE: u32 = 100
 
 /// The user's home folder: HOME, or USERPROFILE on Windows.
@@ -97,7 +103,7 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
     let o = Options {
         rect: .None, display: Host.cursor_display(), out: .None
         save: s.save, copy: s.copy || !s.save, folder: save_folder(s), preview: true, loupe: s.magnifier
-        agent: "", want: "", reason: "", session: "", confirm: false, window: 0, app: ""
+        agent: "", want: "", reason: "", session: "", confirm: false, window: 0, app: "", keep: s.keep
     }
     Host.thumb_close()
     let text = try {
@@ -143,6 +149,8 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
     Host.settings_flag(FLAG_MAGNIFIER, if s.magnifier { 1 } else { 0 })
     Host.settings_flag(FLAG_AGENTS_FREE, if s.agents_free { 1 } else { 0 })
     Host.settings_flag(FLAG_AUTO_UPDATE, if s.auto_update { 1 } else { 0 })
+    Host.settings_flag(FLAG_HISTORY, if s.keep > 0 { 1 } else { 0 })
+    trim_history(s.keep)
     // Automatic update checks to sit out after a failure, and how many have failed in a row.
     let update_wait: u32 = 0
     let update_fails: u32 = 0
@@ -224,9 +232,40 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
             let dir = save_folder(s)
             let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
             Host.local_time(mut t)
-            let ok = Host.ensure_dir(std.bytes.of_str(dir)) == 0 && Host.thumb_save(std.bytes.of_str("${dir}/${file_name(t)}")) == 0
+            let ok = Host.ensure_dir(std.bytes.of_str(dir)) == 0 && Host.thumb_save(std.bytes.of_str(free_path(dir, t))) == 0
             Host.thumb_close()
             Host.menu_flash(std.bytes.of_str(if ok { "Saved" } else { "Could not save to ${dir}" }))
+        }
+        // The editor, the history bar and scrolling capture run as their own process, so the
+        // shortcut and the menu keep working while they are open.
+        else if act == ACT_HISTORY { let _ = Host.spawn(std.bytes.of_str("history")) }
+        else if act == ACT_SCROLL { let _ = Host.spawn(std.bytes.of_str("scroll")) }
+        else if act == ACT_MARKUP {
+            let png = fetch_png(false)
+            Host.thumb_close()
+            if !png.is_empty() {
+                let path = find_kept(png)
+                if path.is_empty() {
+                    let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+                    Host.local_time(mut t)
+                    path = "${state_dir()}/editing-${two(t.hour)}${two(t.minute)}${two(t.second)}.png"
+                    if Host.ensure_dir(std.bytes.of_str(state_dir())) != 0 || !write_file(path, png) { path = "" }
+                }
+                if !path.is_empty() { let _ = Host.spawn(std.bytes.of_str("markup\n${path}")) }
+            }
+        }
+        else if act == ACT_SHOW {
+            // Another redeye process left a shot to preview. Only kept shots are shown.
+            let path = (std.sys.Fs.read_text("${state_dir()}/picked") ?? "").trim().clone()
+            let png = if is_kept(path) { std.sys.Fs.read(path) ?? Vec.new() } else { Vec.new() }
+            if !png.is_empty() { Host.thumb_show(png, 0) }
+        }
+        else if act == ACT_HISTORY_KEEP {
+            s.keep = if s.keep > 0 { 0 } else { KEEP_DEFAULT }
+            store_settings(s)
+            // Turning it off deletes what was kept.
+            trim_history(s.keep)
+            Host.settings_flag(FLAG_HISTORY, if s.keep > 0 { 1 } else { 0 })
         }
         else if act == ACT_LOUPE { s.magnifier = !s.magnifier; store_settings(s); Host.settings_flag(FLAG_MAGNIFIER, if s.magnifier { 1 } else { 0 }) }
         else if act == ACT_AGENTS_FREE { s.agents_free = !s.agents_free; store_settings(s); Host.settings_flag(FLAG_AGENTS_FREE, if s.agents_free { 1 } else { 0 }) }
