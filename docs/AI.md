@@ -1,0 +1,84 @@
+# Redeye for agents
+
+Status: design, 30 Dec 2026. Nothing here is built yet.
+
+## Why
+
+AI agents need to see the screen: a coding agent checking the page it just changed, a desktop
+agent finding a button, an assistant reading an error dialog. Today they do it by shelling out to
+`screencapture` or `grim` under a terminal's blanket screen recording permission. The person at
+the machine does not know what was captured, cannot limit it, and has no record of it.
+
+Redeye already holds the permission, already has the picking UI, and keeps everything on the
+machine with no account. That makes it a natural place for a capture path that agents can use
+and people can trust.
+
+## What "responsibly" means here
+
+| Principle | In Redeye |
+|---|---|
+| The person decides what an agent sees | Three levels per agent: the person picks each time (default), ask before each capture, allow a named app or window |
+| Some things are never captured | A never list (password managers, banking, private browsing windows by default). Never-listed windows are left out of the image itself, not just refused |
+| Nothing is silent | Every agent capture flashes the captured region's edge and shows who took it; the menu bar mark shows while an agent session is active |
+| There is a record | A local log: time, which agent, what was asked, what was returned (size and hash), allowed or refused. Readable in Settings, plain text on disk |
+| Least data | Agents can ask for one window, a region, a reduced size, or the text in the image instead of the pixels |
+| Local | No account, no upload. The image goes to the agent that asked and nowhere else |
+
+## The interface
+
+One interface, two ways to reach it. Both go through the running Redeye app, which enforces the
+rules above. If Redeye is not running, agent requests are refused.
+
+**Command line**, JSON out, stable exit codes:
+
+```
+redeye agent windows                     # what is on screen: app, title, id, bounds (never list left out)
+redeye agent capture --window ID         # one window
+redeye agent capture --app "Safari"      # an app's front window
+redeye agent capture --rect X,Y,W,H      # a region
+redeye agent pick --reason "..."         # the person picks; the reason is shown to them
+redeye agent text --window ID            # the text in it, no image
+```
+
+Common flags: `--max-size N` (longest edge in pixels), `--out FILE` (default: a temporary file,
+path returned in the JSON).
+
+**MCP server** (`redeye mcp`, stdio): the same operations as tools, so an agent host can be given
+Redeye in one config line. Images are returned as image content, with the same metadata.
+
+Refusals are answers, not errors to work around: `{"ok": false, "reason": "never_list"}` or
+`"denied_by_user"`, with a sentence the agent can relay.
+
+## Configuration
+
+```toml
+[agents]
+default = "pick"            # pick | ask | deny
+never = ["1Password", "Bitwarden", "Keychain Access"]
+max_size = 1600
+log = true
+
+[agents.allow]
+"Claude Code" = ["Safari", "Simulator"]    # captured without asking
+```
+
+## Limits to be honest about
+
+- **It is a cooperative path, not a cage.** An agent with a shell can still call the system's own
+  screenshot tool if the terminal has that permission. Redeye gives well-behaved agents and their
+  users a consented, logged route; it cannot stop one that ignores it. Revoking the terminal's
+  screen recording permission and leaving only Redeye's closes most of that gap on macOS.
+- **Knowing who is asking is approximate.** The caller is identified from the process that
+  launched it (and its code signature where the system offers one). That can be spoofed by a
+  process that sets out to.
+- **Leaving windows out of the image** is a system feature on macOS (ScreenCaptureKit content
+  filters). On Windows and Linux it has to be done by blacking out their rectangles in the frame.
+
+## Order of work
+
+1. App-side request channel (the single-instance channel the Linux app work adds), `redeye agent
+   windows` and `capture --window`, the never list, the log.
+2. The consent prompt and the capture flash; `pick` with a reason.
+3. `redeye mcp`.
+4. Text instead of pixels; reduced sizes.
+5. Settings: an Agents section (the log, the lists).
