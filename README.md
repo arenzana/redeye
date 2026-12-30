@@ -79,13 +79,13 @@ back to the same step after the restart macOS asks for. "Welcome Guide…" in th
 After a shot, a preview sits in the bottom-left corner: Save, Mark Up, Close, or drag it straight
 into another app. It never takes focus, and it stays until you close it, use it or drag it out.
 
-![Preview](docs/assets/preview.png)
+<img src="docs/assets/preview.png" alt="Preview" width="272">
 
 The menu bar item captures and opens Settings, where the switches live: the shortcut (click it,
 then type a new one), copy to the clipboard, save a file every time and where, start at login.
 The menu bar icon can be hidden; opening Redeye again from a launcher brings Settings back.
 
-![Settings](docs/assets/settings.png)
+<img src="docs/assets/settings.png" alt="Settings" width="520">
 
 In the overlay: drag for an area, click for a window, Space for the whole screen, Esc or a right
 click to cancel.

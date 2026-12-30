@@ -2,6 +2,8 @@
 // button presses through the same queue as the menu; the steps and words are in
 // src/onboarding.blood.
 #import <AppKit/AppKit.h>
+
+NSBitmapImageRep *redeye_snapshot_rep(NSView *v);
 #include <stdint.h>
 
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
@@ -246,9 +248,8 @@ int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) {
     @autoreleasepool {
         NSView *v = g_win.contentView;
         [v layoutSubtreeIfNeeded];
-        NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+        NSBitmapImageRep *rep = redeye_snapshot_rep(v);
         if (!rep) return 1;
-        [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
         NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         return [png writeToFile:str(path, len) atomically:YES] ? 0 : 1;
     }
@@ -405,8 +406,50 @@ static NSTextField *plain(NSView *root, NSString *text, CGFloat size, NSFontWeig
     return t;
 }
 
+// A checkbox in Redeye's look, drawn here so it is the same on every display density: a filled
+// red box with a white check when on, an outlined box when off.
+@interface RedeyeCheck : NSButton
+@end
+@implementation RedeyeCheck
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    BOOL on = self.state == NSControlStateValueOn;
+    NSRect box = NSMakeRect(1, (self.bounds.size.height - 16) / 2, 16, 16);
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:box xRadius:4 yRadius:4];
+    if (on) {
+        [rgb(0xC7353A) setFill]; [shape fill];
+        NSBezierPath *tick = [NSBezierPath bezierPath];
+        [tick moveToPoint:NSMakePoint(NSMinX(box) + 4.2, NSMidY(box) + 0.4)];
+        [tick lineToPoint:NSMakePoint(NSMinX(box) + 7.0, NSMidY(box) + 3.2)];
+        [tick lineToPoint:NSMakePoint(NSMinX(box) + 11.8, NSMidY(box) - 3.0)];
+        tick.lineWidth = 1.8; tick.lineCapStyle = NSLineCapStyleRound; tick.lineJoinStyle = NSLineJoinStyleRound;
+        [NSColor.whiteColor setStroke]; [tick stroke];
+    } else {
+        [rgb(0x23262B) setFill]; [shape fill];
+        NSBezierPath *edge = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5) xRadius:3.5 yRadius:3.5];
+        [rgb(0x3A3E46) setStroke]; [edge stroke];
+    }
+    NSDictionary *a = @{ NSFontAttributeName: [NSFont systemFontOfSize:14],
+                         NSForegroundColorAttributeName: self.isEnabled ? NSColor.whiteColor : rgb(0x8A8D94) };
+    NSSize ts = [self.title sizeWithAttributes:a];
+    [self.title drawAtPoint:NSMakePoint(26, (self.bounds.size.height - ts.height) / 2) withAttributes:a];
+    if (self.window.firstResponder == self && self.window.isKeyWindow) {
+        [rgb(0xFF5A5F) setStroke];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, -2, -2) xRadius:6 yRadius:6] stroke];
+    }
+}
+- (void)setState:(NSControlStateValue)state { [super setState:state]; [self setNeedsDisplay:YES]; }
+@end
+
 static NSButton *toggle(NSView *root, NSString *title, NSInteger tag, CGFloat y) {
-    NSButton *b = [NSButton checkboxWithTitle:title target:g_set_target action:@selector(pick:)];
+    RedeyeCheck *b = [RedeyeCheck new];
+    [b setButtonType:NSButtonTypeSwitch];
+    b.bordered = NO;
+    b.title = title;
+    b.target = g_set_target;
+    b.action = @selector(pick:);
+    b.focusRingType = NSFocusRingTypeNone;
     b.tag = tag;
     b.font = [NSFont systemFontOfSize:14];
     b.frame = NSMakeRect(36, y, 440, 22);
@@ -430,8 +473,7 @@ static void settings_snapshot(void) {
     if (!path || !g_set) return;
     NSView *v = g_set.contentView;
     [v layoutSubtreeIfNeeded];
-    NSBitmapImageRep *rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
-    [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+    NSBitmapImageRep *rep = redeye_snapshot_rep(v);
     [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(path) atomically:YES];
 }
 
@@ -523,5 +565,31 @@ int32_t redeye_settings_open(void) {
 void redeye_settings_close(void) { if (g_set_monitor) record_stop(); [g_set orderOut:nil]; }
 
 // Shared with the corner preview (thumb_mac.m).
+// A bitmap for documentation pictures of a view, at two pixels per point whatever the screen is,
+// so the pictures stay sharp on high-density displays.
+static void sharpen(NSView *v) {
+    // Controls that draw through a layer keep the screen's density unless told otherwise.
+    if (v.layer) { v.layer.contentsScale = 2; [v.layer setNeedsDisplay]; }
+    [v setNeedsDisplay:YES];
+    for (NSView *c in v.subviews) sharpen(c);
+}
+
+NSBitmapImageRep *redeye_snapshot_rep(NSView *v) {
+    sharpen(v);
+    [v displayIfNeeded];
+    NSSize s = v.bounds.size;
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:(NSInteger)(s.width * 2) pixelsHigh:(NSInteger)(s.height * 2) bitsPerSample:8
+        samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+        bytesPerRow:0 bitsPerPixel:0];
+    rep.size = s;
+    // Draw the views straight into the double-density bitmap; caching through the window
+    // would bring the screen's density with it.
+    NSGraphicsContext *g = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    [v displayRectIgnoringOpacity:v.bounds inContext:g];
+    [g flushGraphics];
+    return rep;
+}
+
 NSColor *redeye_rgb(uint32_t hex) { return rgb(hex); }
 NSButton *redeye_ui_button(id target, SEL action, BOOL main) { return button(target, action, main); }

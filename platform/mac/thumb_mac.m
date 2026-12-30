@@ -6,6 +6,7 @@
 
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 NSColor *redeye_rgb(uint32_t hex);
+NSBitmapImageRep *redeye_snapshot_rep(NSView *v);
 NSButton *redeye_ui_button(id target, SEL action, BOOL main);
 
 enum { ACT_OPEN = 6, ACT_THUMB_SAVE = 16 };
@@ -146,8 +147,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
         if (shot) {
             [root layoutSubtreeIfNeeded];
-            NSBitmapImageRep *r = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
-            [root cacheDisplayInRect:root.bounds toBitmapImageRep:r];
+            NSBitmapImageRep *r = redeye_snapshot_rep(root);
             [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(shot) atomically:YES];
         }
         if (!getenv("REDEYE_ONBOARD_HIDDEN")) {
@@ -250,12 +250,10 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
         if (shot) {
             [root layoutSubtreeIfNeeded];
-            NSBitmapImageRep *r = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
-            [root cacheDisplayInRect:root.bounds toBitmapImageRep:r];
+            NSBitmapImageRep *r = redeye_snapshot_rep(root);
             [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(shot) atomically:YES];
             if (cardView) {
-                NSBitmapImageRep *cr = [cardView bitmapImageRepForCachingDisplayInRect:cardView.bounds];
-                [cardView cacheDisplayInRect:cardView.bounds toBitmapImageRep:cr];
+                NSBitmapImageRep *cr = redeye_snapshot_rep(cardView);
                 [[cr representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
                     writeToFile:[@(shot) stringByAppendingString:@".card.png"] atomically:YES];
             }

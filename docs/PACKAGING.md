@@ -112,3 +112,11 @@ Checked 30 Dec 2026. "Redeye" is free where Redeye ships and taken where it does
 - Looked free in a registry lookup, not confirmed with a registrar: `redeye.sh`, `redeye.tools`.
 - Existing software with the name: [cisagov/RedEye](https://github.com/cisagov/RedEye), a security
   analysis tool, and smaller unrelated projects. None is a screenshot app. Trademarks not searched.
+
+## The macOS installer window
+
+`scripts/dmg-macos.sh` lays the disk image out with [dmgbuild](https://dmgbuild.readthedocs.io) (installed into `~/Library/Caches/redeye-dmgbuild` on first use; no Finder window opens while building): a background picture, the app and the Applications link on two tiles, no toolbar. The picture is `packaging/macos/dmg/background.html`, rendered to `background.tiff` by `scripts/dmg-background.sh`. Finder draws the icon labels itself, black in light mode and white in dark mode, so the tiles are a mid gray both can be read on.
+
+## Windows: two programs
+
+`scripts/build-windows.sh` builds `redeye.exe` (console: terminals, scripts, agents) and `RedeyeApp.exe` (windowed: Start, Explorer, sign-in; no console window) from the same source.
