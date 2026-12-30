@@ -1,0 +1,1702 @@
+// The Linux tray app: the event loop (Wayland and D-Bus together), one running instance, the tray
+// item (StatusNotifierItem + dbusmenu), notifications, Settings, the first-run walkthrough and the
+// corner preview. Everything is drawn with cairo and pango in the Redeye look. As on the other
+// systems, this file shows what the core gives it and reports which control was used; what each
+// action does is decided in src/app.blood.
+#define _GNU_SOURCE
+#include <cairo.h>
+#include <pango/pangocairo.h>
+#include <systemd/sd-bus.h>
+#include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "protocols/wlr-layer-shell-unstable-v1.h"
+#include "protocols/viewporter.h"
+#include "protocols/xdg-shell.h"
+#include "redeye_linux.h"
+
+enum {
+    ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5, ACT_OPEN = 6, ACT_LOGIN = 7,
+    ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
+    ACT_THUMB_SAVE = 16, ACT_LOUPE = 17, ACT_AGENTS_FREE = 18,
+    ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_CHECK = 5,
+    // Handled here, never sent to the core.
+    LOCAL_COPY_BIND = 0x1000, LOCAL_THUMB_REVEAL, LOCAL_THUMB_MARKUP, LOCAL_THUMB_CLOSE,
+};
+
+#define BUS_NAME "org.arenzana.Redeye"
+#define BUS_PATH "/org/arenzana/Redeye"
+#define C_BG 0x17191C
+#define C_WELL 0x101114
+#define C_LINE 0x2A2D33
+#define C_EDGE 0x3A3E46
+#define C_RED 0xFF5A5F
+#define C_FILL 0xC7353A
+#define C_FILL_DOWN 0xA92B30
+#define C_TEXT 0xFFFFFF
+#define C_SOFT 0xD5D7DC
+#define C_DIM 0xA9ADB6
+#define SANS "Inter, sans-serif"
+#define MONO "JetBrains Mono, JetBrainsMono Nerd Font, monospace"
+
+static char g_version[32] = "";
+static int g_hidden(void) { return getenv("REDEYE_ONBOARD_HIDDEN") != NULL; }
+
+// ---------------------------------------------------------------------------------------------
+// Actions waiting for the core
+
+static uint32_t g_queue[64];
+static int g_qhead, g_qtail;
+
+void redeye_post_action(uint32_t action, int32_t only_if_idle) {
+    if (only_if_idle && g_qhead != g_qtail) return;
+    int next = (g_qtail + 1) % 64;
+    if (next == g_qhead) return;
+    g_queue[g_qtail] = action;
+    g_qtail = next;
+}
+static void local_action(uint32_t action);
+static void act(uint32_t action) {
+    if (action >= LOCAL_COPY_BIND) local_action(action); else redeye_post_action(action, 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Small helpers
+
+static void spawn(const char *file, const char *a1, const char *a2, const char *a3) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (fork() == 0) {
+            setsid();
+            int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+            for (int fd = 3; fd < 256; fd++) close(fd);
+            execlp(file, file, a1, a2, a3, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+}
+static int on_path(const char *name) {
+    const char *path = getenv("PATH");
+    if (!path) path = "/usr/local/bin:/usr/bin:/bin";
+    char buf[1024];
+    while (*path) {
+        size_t n = strcspn(path, ":");
+        if (n > 0 && n + strlen(name) + 2 < sizeof buf) {
+            snprintf(buf, sizeof buf, "%.*s/%s", (int)n, path, name);
+            if (access(buf, X_OK) == 0) return 1;
+        }
+        path += n;
+        if (*path == ':') path++;
+    }
+    return 0;
+}
+static const char *home(void) { const char *h = getenv("HOME"); return h ? h : ""; }
+static const char *exe_path(void) {
+    static char p[1024];
+    if (!p[0]) {
+        ssize_t n = readlink("/proc/self/exe", p, sizeof p - 1);
+        if (n <= 0) snprintf(p, sizeof p, "redeye"); else p[n] = 0;
+    }
+    return p;
+}
+static void make_dirs(const char *path) {
+    char p[1024];
+    snprintf(p, sizeof p, "%s", path);
+    for (char *c = p + 1; *c; c++) if (*c == '/') { *c = 0; mkdir(p, 0755); *c = '/'; }
+    mkdir(p, 0755);
+}
+
+void redeye_open_folder(const uint8_t *path, size_t len) {
+    if (len == 0 || len >= 4096) return;
+    char p[4096];
+    memcpy(p, path, len); p[len] = 0;
+    spawn("xdg-open", p, NULL, NULL);
+}
+
+// The line that binds a key to Redeye in this compositor's config, and the file it goes in.
+// Global shortcuts belong to the compositor on Wayland, so Redeye shows the line instead of
+// registering a key itself.
+static void bind_line(char *line, size_t n, char *where, size_t wn) {
+    char omarchy[1024], lua[1024], binds[1024];
+    snprintf(omarchy, sizeof omarchy, "%s/.local/share/omarchy", home());
+    snprintf(binds, sizeof binds, "%s/.config/hypr/bindings.lua", home());
+    snprintf(lua, sizeof lua, "%s/.config/hypr/hyprland.lua", home());
+    const char *desk = getenv("XDG_CURRENT_DESKTOP");
+    int sway = getenv("SWAYSOCK") != NULL || (desk && strcasestr(desk, "sway"));
+    int hypr = !sway && (getenv("HYPRLAND_INSTANCE_SIGNATURE") || (desk && strcasestr(desk, "hyprland")));
+    if (!sway && access(binds, F_OK) == 0 && (access(omarchy, F_OK) == 0 || on_path("omarchy"))) {
+        snprintf(line, n, "o.bind(\"SUPER + SHIFT + S\", \"Redeye capture\", \"%s area\")", exe_path());
+        snprintf(where, wn, "~/.config/hypr/bindings.lua");
+    } else if (hypr && access(lua, F_OK) != 0) {
+        snprintf(line, n, "bind = SUPER SHIFT, S, exec, %s area", exe_path());
+        snprintf(where, wn, "~/.config/hypr/hyprland.conf");
+    } else if (sway) {
+        snprintf(line, n, "bindsym $mod+Shift+s exec %s area", exe_path());
+        snprintf(where, wn, "~/.config/sway/config");
+    } else {
+        snprintf(line, n, "%s area", exe_path());
+        snprintf(where, wn, "your compositor's config, as the command for a key");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// D-Bus: one connection for the app (its name, notifications, the folder picker) and a second
+// one that exists only while the tray item is shown, so hiding the item is closing it.
+
+static sd_bus *g_bus, *g_tray;
+static volatile sig_atomic_t g_signal;
+static void on_signal(int sig) { (void)sig; g_signal = 1; }
+
+static void bus_drain(sd_bus **b) {
+    if (!*b) return;
+    for (;;) {
+        int r = sd_bus_process(*b, NULL);
+        if (r < 0) { sd_bus_close(*b); sd_bus_unref(*b); *b = NULL; return; }   // the bus went away
+        if (r == 0) return;
+    }
+}
+
+// Waits up to `ms` (-1: until something happens) for Wayland or D-Bus traffic and handles it.
+// Returns -1 when the Wayland connection is gone.
+static int ui_wait(int ms) {
+    if (!rl_dpy) {   // no display (drawing to files only): just serve the bus
+        bus_drain(&g_bus); bus_drain(&g_tray);
+        return 0;
+    }
+    while (wl_display_prepare_read(rl_dpy) != 0) wl_display_dispatch_pending(rl_dpy);
+    if (wl_display_flush(rl_dpy) < 0 && errno != EAGAIN) { wl_display_cancel_read(rl_dpy); return -1; }
+    struct pollfd f[3];
+    int n = 0;
+    f[n++] = (struct pollfd){ wl_display_get_fd(rl_dpy), POLLIN, 0 };
+    sd_bus *buses[2] = { g_bus, g_tray };
+    int timeout = ms;
+    for (int i = 0; i < 2; i++) {
+        if (!buses[i]) continue;
+        int ev = sd_bus_get_events(buses[i]);
+        f[n++] = (struct pollfd){ sd_bus_get_fd(buses[i]), ev < 0 ? POLLIN : (short)ev, 0 };
+        uint64_t until = UINT64_MAX;
+        if (sd_bus_get_timeout(buses[i], &until) >= 0 && until != UINT64_MAX) {
+            struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint64_t now = (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+            int left = until <= now ? 0 : (int)((until - now) / 1000) + 1;
+            if (timeout < 0 || left < timeout) timeout = left;
+        }
+    }
+    int pr = poll(f, (nfds_t)n, timeout);
+    if (pr > 0 && (f[0].revents & POLLIN)) wl_display_read_events(rl_dpy); else wl_display_cancel_read(rl_dpy);
+    if (pr > 0 && (f[0].revents & (POLLHUP | POLLERR))) return -1;
+    if (wl_display_dispatch_pending(rl_dpy) < 0) return -1;
+    bus_drain(&g_bus); bus_drain(&g_tray);
+    return 0;
+}
+static uint64_t now_ms(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+static void ui_wait_for(int ms) {
+    uint64_t end = now_ms() + (uint64_t)ms;
+    for (;;) {
+        uint64_t t = now_ms();
+        if (t >= end) break;
+        if (ui_wait((int)(end - t)) < 0) break;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+static void rgb(cairo_t *cr, uint32_t hex) {
+    cairo_set_source_rgb(cr, ((hex >> 16) & 0xFF) / 255.0, ((hex >> 8) & 0xFF) / 255.0, (hex & 0xFF) / 255.0);
+}
+static void rounded(cairo_t *cr, double x, double y, double w, double h, double r) {
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI / 2, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, 1.5 * M_PI);
+    cairo_close_path(cr);
+}
+// Draws text at x,y. `wrap` > 0 wraps at that width; `ellipsize` 1 cuts one line with "…"
+// instead, 2 allows two lines.
+// Returns the height drawn; `out_w` gets the width.
+static double text(cairo_t *cr, const char *s, double x, double y, const char *family, double size, PangoWeight weight,
+                   uint32_t color, double wrap, int ellipsize, double spacing, double *out_w) {
+    PangoLayout *lay = pango_cairo_create_layout(cr);
+    PangoFontDescription *fd = pango_font_description_new();
+    pango_font_description_set_family(fd, family);
+    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
+    pango_font_description_set_weight(fd, weight);
+    pango_layout_set_font_description(lay, fd);
+    if (wrap > 0) {
+        pango_layout_set_width(lay, (int)(wrap * PANGO_SCALE));
+        if (ellipsize == 1) pango_layout_set_ellipsize(lay, PANGO_ELLIPSIZE_MIDDLE);
+        else {
+            pango_layout_set_wrap(lay, PANGO_WRAP_WORD_CHAR);
+            if (ellipsize == 2) { pango_layout_set_height(lay, -2); pango_layout_set_ellipsize(lay, PANGO_ELLIPSIZE_END); }
+        }
+    }
+    if (spacing > 0) pango_layout_set_spacing(lay, (int)(spacing * PANGO_SCALE));
+    pango_layout_set_text(lay, s, -1);
+    int tw, th;
+    pango_layout_get_pixel_size(lay, &tw, &th);
+    if (cr && color != 0xFF000000u) {
+        rgb(cr, color);
+        cairo_move_to(cr, x, y);
+        pango_cairo_show_layout(cr, lay);
+    }
+    pango_font_description_free(fd);
+    g_object_unref(lay);
+    if (out_w) *out_w = tw;
+    return th;
+}
+static double text_width(const char *s, const char *family, double size, PangoWeight weight) {
+    cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    cairo_t *cr = cairo_create(cs);
+    double w = 0;
+    text(cr, s, 0, 0, family, size, weight, 0xFF000000u, 0, 0, 0, &w);
+    cairo_destroy(cr); cairo_surface_destroy(cs);
+    return w;
+}
+// The mark: two capture corners and a red dot, in a square of side `size` at x,y.
+static void draw_mark(cairo_t *cr, double x, double y, double size, uint32_t corners) {
+    double k = size / 96.0;
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    rgb(cr, corners);
+    cairo_set_line_width(cr, 7 * k);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_move_to(cr, 12 * k, 40 * k); cairo_line_to(cr, 12 * k, 12 * k); cairo_line_to(cr, 40 * k, 12 * k);
+    cairo_move_to(cr, 84 * k, 56 * k); cairo_line_to(cr, 84 * k, 84 * k); cairo_line_to(cr, 56 * k, 84 * k);
+    cairo_stroke(cr);
+    rgb(cr, C_RED);
+    cairo_arc(cr, 48 * k, 48 * k, 17 * k, 0, 2 * M_PI);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Controls: buttons and checkboxes with hover, press and keyboard focus
+
+enum { CTL_BUTTON = 1, CTL_CHECK = 2 };
+typedef struct { int kind; double x, y, w, h; char label[96]; uint32_t action; int on, main, hidden; } Ctl;
+
+#define BTN_H 32.0
+static double button_width(const char *label) { return ceil(text_width(label, SANS, 13.5, PANGO_WEIGHT_MEDIUM)) + 32; }
+
+static void draw_ctl(cairo_t *cr, const Ctl *c, int hover, int down, int focus) {
+    if (c->hidden) return;
+    if (c->kind == CTL_BUTTON) {
+        rounded(cr, c->x + 0.5, c->y + 0.5, c->w - 1, c->h - 1, 8);
+        if (c->main) { rgb(cr, down ? C_FILL_DOWN : C_FILL); cairo_fill(cr); }
+        else {
+            rgb(cr, (down || hover) ? C_LINE : 0x1E2024); cairo_fill_preserve(cr);
+            rgb(cr, C_EDGE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+        }
+        double tw = 0;
+        double th = text(cr, c->label, 0, 0, SANS, 13.5, PANGO_WEIGHT_MEDIUM, 0xFF000000u, 0, 0, 0, &tw);
+        text(cr, c->label, c->x + (c->w - tw) / 2, c->y + (c->h - th) / 2 - 0.5, SANS, 13.5, PANGO_WEIGHT_MEDIUM, C_TEXT, 0, 0, 0, NULL);
+        if (focus) {
+            rounded(cr, c->x + 2.5, c->y + 2.5, c->w - 5, c->h - 5, 6);
+            rgb(cr, C_TEXT); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+        }
+    } else {
+        double bx = c->x, by = c->y + (c->h - 16) / 2;
+        rounded(cr, bx + 0.5, by + 0.5, 15, 15, 4);
+        if (c->on) { rgb(cr, down ? C_FILL_DOWN : C_FILL); cairo_fill(cr); }
+        else {
+            rgb(cr, hover ? C_EDGE : C_LINE); cairo_fill_preserve(cr);
+            rgb(cr, C_EDGE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+        }
+        if (c->on) {
+            rgb(cr, C_TEXT);
+            cairo_set_line_width(cr, 1.8);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND); cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+            cairo_move_to(cr, bx + 4, by + 8.4); cairo_line_to(cr, bx + 7, by + 11.2); cairo_line_to(cr, bx + 12, by + 5);
+            cairo_stroke(cr);
+        }
+        double th = text(cr, c->label, 0, 0, SANS, 14, PANGO_WEIGHT_NORMAL, 0xFF000000u, 0, 0, 0, NULL);
+        text(cr, c->label, c->x + 24, c->y + (c->h - th) / 2, SANS, 14, PANGO_WEIGHT_NORMAL, C_TEXT, 0, 0, 0, NULL);
+        if (focus) {
+            rounded(cr, bx - 2.5, by - 2.5, 21, 21, 6);
+            rgb(cr, C_TEXT); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+        }
+    }
+}
+static int ctl_at(const Ctl *c, int n, double x, double y) {
+    for (int i = 0; i < n; i++) {
+        if (c[i].hidden) continue;
+        if (x >= c[i].x && x < c[i].x + c[i].w && y >= c[i].y && y < c[i].y + c[i].h) return i;
+    }
+    return -1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Buffers: one per frame, freed when the compositor releases it
+
+typedef struct { struct wl_buffer *b; void *data; size_t size; } Buf;
+static void buf_released(void *d, struct wl_buffer *b) {
+    Buf *u = d;
+    wl_buffer_destroy(b);
+    munmap(u->data, u->size);
+    free(u);
+}
+static const struct wl_buffer_listener buf_listener = { buf_released };
+
+static Buf *buf_new(int pw, int ph, cairo_surface_t **cs) {
+    Buf *u = calloc(1, sizeof *u);
+    if (!u) return NULL;
+    u->size = (size_t)pw * (size_t)ph * 4;
+    int fd = rl_shm_file(u->size);
+    if (fd < 0) { free(u); return NULL; }
+    u->data = mmap(NULL, u->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (u->data == MAP_FAILED) { close(fd); free(u); return NULL; }
+    struct wl_shm_pool *pool = wl_shm_create_pool(rl_shm, fd, (int32_t)u->size);
+    u->b = wl_shm_pool_create_buffer(pool, 0, pw, ph, pw * 4, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    wl_buffer_add_listener(u->b, &buf_listener, u);
+    *cs = cairo_image_surface_create_for_data(u->data, CAIRO_FORMAT_ARGB32, pw, ph, pw * 4);
+    return u;
+}
+// The scale to draw at: the densest display's, rounded up, so text is sharp everywhere.
+static int draw_scale(int output) {
+    int best = 1;
+    for (int i = 0; i < rl_nout; i++) {
+        if (output >= 0 && i != output) continue;
+        int s = rl_out[i].int_scale;
+        if (rl_out[i].lw > 0 && rl_out[i].mode_w > 0) {
+            int mw = (rl_out[i].transform & 1) ? rl_out[i].mode_h : rl_out[i].mode_w;
+            int f = (int)ceil((double)mw / (double)rl_out[i].lw - 0.01);
+            if (f > s) s = f;
+        }
+        if (s > best) best = s;
+    }
+    return best < 1 ? 1 : best > 4 ? 4 : best;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A window: an xdg-toplevel of a fixed size (which tiling compositors float), a painter and a
+// list of controls
+
+typedef struct Win Win;
+struct Win {
+    int open, configured, dirty;
+    struct wl_surface *surf;
+    struct xdg_surface *xs;
+    struct xdg_toplevel *top;
+    struct wl_callback *frame_cb;
+    int w, h;            // the designed size, in points
+    int cw, ch;          // the size the compositor gave us (the content is centered in it)
+    Ctl ctl[16];
+    int nctl, focus, hover, down, keys;   // keys: the keyboard is in use, so show the focus
+    void (*paint)(Win *, cairo_t *);
+    void (*closed)(Win *);
+    void (*used)(Win *, int index);
+    const char *title;
+};
+
+static void win_render(Win *w, cairo_t *cr) {
+    rgb(cr, C_BG);
+    cairo_paint(cr);
+    cairo_translate(cr, (w->cw - w->w) / 2, (w->ch - w->h) / 2);
+    w->paint(w, cr);
+    for (int i = 0; i < w->nctl; i++) draw_ctl(cr, &w->ctl[i], w->hover == i, w->down == i, w->keys && w->focus == i);
+}
+static void win_frame_done(void *d, struct wl_callback *cb, uint32_t t);
+static const struct wl_callback_listener win_frame_listener = { win_frame_done };
+static void win_draw(Win *w) {
+    if (!w->open || !w->configured) return;
+    if (w->frame_cb) { w->dirty = 1; return; }
+    int scale = draw_scale(-1);
+    cairo_surface_t *cs = NULL;
+    Buf *b = buf_new(w->cw * scale, w->ch * scale, &cs);
+    if (!b) return;
+    cairo_t *cr = cairo_create(cs);
+    cairo_scale(cr, scale, scale);
+    win_render(w, cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(cs);
+    cairo_surface_destroy(cs);
+    w->dirty = 0;
+    wl_surface_set_buffer_scale(w->surf, scale);
+    wl_surface_attach(w->surf, b->b, 0, 0);
+    wl_surface_damage_buffer(w->surf, 0, 0, w->cw * scale, w->ch * scale);
+    w->frame_cb = wl_surface_frame(w->surf);
+    wl_callback_add_listener(w->frame_cb, &win_frame_listener, w);
+    wl_surface_commit(w->surf);
+    wl_display_flush(rl_dpy);
+}
+static void win_frame_done(void *d, struct wl_callback *cb, uint32_t t) {
+    (void)t;
+    Win *w = d;
+    wl_callback_destroy(cb);
+    w->frame_cb = NULL;
+    if (w->dirty) win_draw(w);
+}
+// Writes the window as a PNG without a compositor (for the docs and for checking the layout).
+static int win_snapshot(Win *w, const char *path) {
+    cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w->w * 2, w->h * 2);
+    cairo_t *cr = cairo_create(cs);
+    cairo_scale(cr, 2, 2);
+    int cw = w->cw, ch = w->ch;
+    w->cw = w->w; w->ch = w->h;
+    win_render(w, cr);
+    w->cw = cw; w->ch = ch;
+    cairo_destroy(cr);
+    cairo_status_t st = cairo_surface_write_to_png(cs, path);
+    cairo_surface_destroy(cs);
+    return st == CAIRO_STATUS_SUCCESS ? 0 : 1;
+}
+
+static void wm_ping(void *d, struct xdg_wm_base *b, uint32_t serial) { (void)d; xdg_wm_base_pong(b, serial); }
+static const struct xdg_wm_base_listener wm_listener = { wm_ping };
+static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial) {
+    Win *w = d;
+    xdg_surface_ack_configure(xs, serial);
+    w->configured = 1;
+    w->dirty = 1;
+    if (w->frame_cb) return;
+    win_draw(w);
+}
+static const struct xdg_surface_listener xs_listener = { xs_configure };
+static void top_configure(void *d, struct xdg_toplevel *t, int32_t cw, int32_t ch, struct wl_array *states) {
+    (void)t; (void)states;
+    Win *w = d;
+    w->cw = cw > 0 ? cw : w->w;
+    w->ch = ch > 0 ? ch : w->h;
+}
+static void top_close(void *d, struct xdg_toplevel *t) { (void)t; Win *w = d; if (w->closed) w->closed(w); }
+static void top_bounds(void *d, struct xdg_toplevel *t, int32_t w, int32_t h) { (void)d; (void)t; (void)w; (void)h; }
+static void top_caps(void *d, struct xdg_toplevel *t, struct wl_array *caps) { (void)d; (void)t; (void)caps; }
+static const struct xdg_toplevel_listener top_listener = { top_configure, top_close, top_bounds, top_caps };
+
+static void win_use(Win *w, int i) {
+    if (i < 0 || i >= w->nctl || w->ctl[i].hidden) return;
+    if (w->used) w->used(w, i); else act(w->ctl[i].action);
+}
+static void win_pointer(void *ud, int kind, double x, double y, uint32_t button, uint32_t serial) {
+    (void)serial;
+    Win *w = ud;
+    x -= (w->cw - w->w) / 2; y -= (w->ch - w->h) / 2;
+    int at = ctl_at(w->ctl, w->nctl, x, y);
+    int before_hover = w->hover, before_down = w->down;
+    if (kind == RL_LEAVE) { w->hover = -1; w->down = -1; }
+    else if (kind == RL_ENTER || kind == RL_MOTION) w->hover = at;
+    else if (kind == RL_DOWN && button == 0x110) { w->down = at; w->keys = 0; if (at >= 0) w->focus = at; }
+    else if (kind == RL_UP && button == 0x110) {
+        int was = w->down;
+        w->down = -1;
+        if (was >= 0 && was == at) win_use(w, at);
+    }
+    if (w->open && (w->hover != before_hover || w->down != before_down || kind == RL_UP)) win_draw(w);
+}
+static void win_key(void *ud, xkb_keysym_t sym, int shift) {
+    Win *w = ud;
+    if (sym == XKB_KEY_Escape) { if (w->closed) w->closed(w); return; }
+    if (sym == XKB_KEY_Tab || sym == XKB_KEY_ISO_Left_Tab) {
+        int step = (sym == XKB_KEY_ISO_Left_Tab || shift) ? -1 : 1;
+        int i = w->focus;
+        w->keys = 1;
+        for (int tries = 0; tries < w->nctl; tries++) {
+            i = (i + step + w->nctl) % w->nctl;
+            if (i < 0) i = w->nctl - 1;
+            if (!w->ctl[i].hidden) { w->focus = i; break; }
+        }
+        win_draw(w);
+        return;
+    }
+    if (sym == XKB_KEY_space || sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+        int i = w->focus;
+        // Enter with nothing focused presses the main button, as in a dialog.
+        if (i < 0 && sym != XKB_KEY_space) for (int k = 0; k < w->nctl; k++) if (w->ctl[k].main && !w->ctl[k].hidden) i = k;
+        win_use(w, i);
+        if (w->open) win_draw(w);
+    }
+}
+// Maps the window. 0 ok, 1 when there is no compositor to show it on.
+static int win_open(Win *w) {
+    if (w->open) return 0;
+    w->hover = -1; w->down = -1; w->focus = -1; w->keys = 0;
+    if (g_hidden()) { w->open = 1; w->cw = w->w; w->ch = w->h; return 0; }
+    if (rl_ensure() || !rl_wm_base) return 1;
+    static int listening;
+    if (!listening) { xdg_wm_base_add_listener(rl_wm_base, &wm_listener, NULL); listening = 1; }
+    w->cw = w->w; w->ch = w->h;
+    w->configured = 0; w->dirty = 0; w->frame_cb = NULL;
+    w->hover = -1; w->down = -1; w->focus = -1;
+    w->surf = wl_compositor_create_surface(rl_comp);
+    w->xs = xdg_wm_base_get_xdg_surface(rl_wm_base, w->surf);
+    xdg_surface_add_listener(w->xs, &xs_listener, w);
+    w->top = xdg_surface_get_toplevel(w->xs);
+    xdg_toplevel_add_listener(w->top, &top_listener, w);
+    xdg_toplevel_set_title(w->top, w->title);
+    xdg_toplevel_set_app_id(w->top, "org.arenzana.redeye");
+    // A fixed size: tiling compositors float such windows instead of stretching them.
+    xdg_toplevel_set_min_size(w->top, w->w, w->h);
+    xdg_toplevel_set_max_size(w->top, w->w, w->h);
+    rl_input_add(w->surf, win_pointer, win_key, w, "default");
+    wl_surface_commit(w->surf);
+    w->open = 1;
+    wl_display_flush(rl_dpy);
+    return 0;
+}
+static void win_close(Win *w) {
+    if (!w->open) return;
+    w->open = 0;
+    if (!w->surf) return;
+    rl_input_remove(w->surf);
+    if (w->frame_cb) { wl_callback_destroy(w->frame_cb); w->frame_cb = NULL; }
+    xdg_toplevel_destroy(w->top);
+    xdg_surface_destroy(w->xs);
+    wl_surface_destroy(w->surf);
+    w->top = NULL; w->xs = NULL; w->surf = NULL;
+    wl_display_flush(rl_dpy);
+}
+static Ctl *win_add(Win *w, int kind, double x, double y, double cw, double ch, const char *label, uint32_t action, int main) {
+    Ctl *c = &w->ctl[w->nctl++];
+    memset(c, 0, sizeof *c);
+    c->kind = kind; c->x = x; c->y = y; c->w = cw; c->h = ch; c->action = action; c->main = main;
+    snprintf(c->label, sizeof c->label, "%s", label);
+    return c;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings
+
+static struct {
+    Win win;
+    int built;
+    int copy, save, login, icon, loupe, agents;
+    char folder[1024];
+    char line[1200], where[160];
+    uint64_t copied_at;
+    Ctl *c_loupe, *c_agents, *c_copy, *c_save, *c_login, *c_icon, *c_bind;
+} st = { .copy = 1, .icon = 1, .loupe = 1 };
+
+#define SET_W 520
+#define SET_H 668
+static void hline(cairo_t *cr, double y) {
+    rgb(cr, C_LINE);
+    cairo_rectangle(cr, 36, y, SET_W - 72, 1);
+    cairo_fill(cr);
+}
+static void settings_paint(Win *w, cairo_t *cr) {
+    (void)w;
+    text(cr, "Settings", 36, 36, SANS, 22, PANGO_WEIGHT_SEMIBOLD, C_TEXT, 0, 0, 0, NULL);
+    char about[64];
+    snprintf(about, sizeof about, g_version[0] ? "Redeye %s" : "Redeye", g_version);
+    double aw = text_width(about, SANS, 12, PANGO_WEIGHT_MEDIUM);
+    text(cr, about, SET_W - 36 - aw, 46, SANS, 12, PANGO_WEIGHT_MEDIUM, C_DIM, 0, 0, 0, NULL);
+
+    text(cr, "Capture", 36, 88, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    text(cr, "Capture an area, a window or the whole screen", 36, 112, SANS, 14, PANGO_WEIGHT_NORMAL, C_TEXT, 0, 0, 0, NULL);
+    char cap[256];
+    snprintf(cap, sizeof cap, "Your compositor owns global keys. For a key, add this line to %s:", st.where);
+    text(cr, cap, 36, 138, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, SET_W - 72, 0, 2, NULL);
+    rounded(cr, 36.5, 178.5, SET_W - 72 - 80 - 1, 49, 6);
+    rgb(cr, C_WELL); cairo_fill_preserve(cr);
+    rgb(cr, C_LINE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+    double lh = text(cr, st.line, 0, 0, MONO, 11.5, PANGO_WEIGHT_NORMAL, 0xFF000000u, SET_W - 72 - 80 - 22, 2, 2, NULL);
+    text(cr, st.line, 46, 178 + (50 - lh) / 2, MONO, 11.5, PANGO_WEIGHT_NORMAL, C_SOFT, SET_W - 72 - 80 - 22, 2, 2, NULL);
+    text(cr, "Agent requests take the whole screen at once: no card, no picking. Still logged.", 60, 298, SANS, 12,
+         PANGO_WEIGHT_NORMAL, C_DIM, SET_W - 96, 0, 2, NULL);
+    hline(cr, 358);
+
+    text(cr, "After capture", 36, 374, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    char shown[1024];
+    size_t hl = strlen(home());
+    if (hl > 0 && !strncmp(st.folder, home(), hl) && (st.folder[hl] == '/' || st.folder[hl] == 0)) snprintf(shown, sizeof shown, "~%s", st.folder + hl);
+    else snprintf(shown, sizeof shown, "%s", st.folder);
+    text(cr, shown, 60, 465, SANS, 13, PANGO_WEIGHT_NORMAL, C_DIM, 230, 1, 0, NULL);
+    hline(cr, 508);
+
+    text(cr, "System", 36, 524, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
+    hline(cr, 608);
+}
+static void settings_sync(void) {
+    if (!st.built) return;
+    st.c_loupe->on = st.loupe; st.c_agents->on = st.agents; st.c_copy->on = st.copy; st.c_save->on = st.save;
+    st.c_login->on = st.login; st.c_icon->on = st.icon;
+    snprintf(st.c_bind->label, sizeof st.c_bind->label, "%s", (st.copied_at && now_ms() - st.copied_at < 4000) ? "Copied" : "Copy");
+}
+static void settings_closed(Win *w) { win_close(w); }
+static void settings_build(void) {
+    if (st.built) return;
+    Win *w = &st.win;
+    w->w = SET_W; w->h = SET_H; w->title = "Redeye Settings";
+    w->paint = settings_paint; w->closed = settings_closed;
+    bind_line(st.line, sizeof st.line, st.where, sizeof st.where);
+    st.c_bind = win_add(w, CTL_BUTTON, SET_W - 36 - 72, 187, 72, BTN_H, "Copy", LOCAL_COPY_BIND, 0);
+    st.c_loupe = win_add(w, CTL_CHECK, 36, 240, 320, 28, "Show the magnifier while picking", ACT_LOUPE, 0);
+    st.c_agents = win_add(w, CTL_CHECK, 36, 268, 320, 28, "Let agents capture without asking", ACT_AGENTS_FREE, 0);
+    st.c_copy = win_add(w, CTL_CHECK, 36, 396, 300, 28, "Copy to clipboard", ACT_COPY, 0);
+    st.c_save = win_add(w, CTL_CHECK, 36, 426, 300, 28, "Also save a file every time", ACT_SAVE, 0);
+    double ow = button_width("Open"), cw = button_width("Choose…");
+    win_add(w, CTL_BUTTON, SET_W - 36 - ow - 8 - cw, 458, cw, BTN_H, "Choose…", ACT_CHOOSE, 0);
+    win_add(w, CTL_BUTTON, SET_W - 36 - ow, 458, ow, BTN_H, "Open", ACT_OPEN, 0);
+    st.c_login = win_add(w, CTL_CHECK, 36, 546, 300, 28, "Start Redeye at login", ACT_LOGIN, 0);
+    st.c_icon = win_add(w, CTL_CHECK, 36, 574, 300, 28, "Show Redeye in the tray", ACT_ICON, 0);
+    win_add(w, CTL_BUTTON, 36, 622, button_width("Show Welcome Guide"), BTN_H, "Show Welcome Guide", ACT_GUIDE, 0);
+    st.built = 1;
+}
+static void settings_refresh(void) {
+    settings_sync();
+    const char *shot = getenv("REDEYE_SETTINGS_SNAPSHOT");
+    if (shot && st.win.open) win_snapshot(&st.win, shot);
+    if (st.win.open) win_draw(&st.win);
+}
+
+// Opens Settings, or leaves it as it is when already open. 0 ok, 1 when it cannot be shown.
+int32_t redeye_settings_open(void) {
+    settings_build();
+    if (win_open(&st.win) != 0) return 1;
+    settings_refresh();
+    return 0;
+}
+void redeye_settings_close(void) { win_close(&st.win); }
+void redeye_settings_flag(uint32_t which, int32_t on) {
+    if (which == 1) st.loupe = on != 0;
+    if (which == 2) st.agents = on != 0;
+    settings_refresh();
+}
+
+static int32_t autostart_enabled(void);
+void redeye_menu_state(int32_t copy, int32_t save, int32_t login, int32_t allowed, const uint8_t *folder, size_t len) {
+    (void)allowed;
+    char f[1024];
+    if (len >= sizeof f) len = sizeof f - 1;
+    memcpy(f, folder, len); f[len] = 0;
+    int changed = st.copy != (copy != 0) || st.save != (save != 0) || st.login != (login != 0) || strcmp(st.folder, f) != 0;
+    st.copy = copy != 0; st.save = save != 0; st.login = login != 0;
+    snprintf(st.folder, sizeof st.folder, "%s", f);
+    // Always redrawn when a snapshot is asked for; otherwise only when something moved.
+    if (changed || getenv("REDEYE_SETTINGS_SNAPSHOT") || (st.copied_at && st.win.open)) settings_refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The first-run walkthrough. On Linux there is no permission to grant, so the core goes from
+// Welcome straight to Ready; the Mac wording in the cards is swapped here.
+
+static struct {
+    Win win;
+    int built, index, check_on;
+    char title[200], body[1200], check[96];
+    char line[1200], where[160];
+    Ctl *c_primary, *c_secondary, *c_check;
+} ob;
+
+#define OB_W 560
+#define OB_H 540
+static void swap_text(char *t, size_t cap, const char *from, const char *to) {
+    char *at = strstr(t, from);
+    if (!at) return;
+    size_t fl = strlen(from), tl = strlen(to), rest = strlen(at + fl);
+    if ((size_t)(at - t) + tl + rest + 1 > cap) return;
+    memmove(at + tl, at + fl, rest + 1);
+    memcpy(at, to, tl);
+}
+static void onboard_paint(Win *w, cairo_t *cr) {
+    (void)w;
+    draw_mark(cr, 44, 48, 56, C_TEXT);
+    // Where you are: two short lines on Linux (Welcome, Ready), the current one red.
+    int at = ob.index == 0 ? 0 : 1;
+    for (int i = 0; i < 2; i++) {
+        rgb(cr, i == at ? C_RED : C_EDGE);
+        rounded(cr, 44 + i * 38, 132, 32, 3, 1.5);
+        cairo_fill(cr);
+    }
+    char count[16];
+    snprintf(count, sizeof count, "%d of 2", at + 1);
+    text(cr, count, 44 + 2 * 38 + 6, 125, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, 0, 0, 0, NULL);
+    double y = 156;
+    y += text(cr, ob.title, 44, y, SANS, 26, PANGO_WEIGHT_SEMIBOLD, C_TEXT, OB_W - 88, 0, 0, NULL) + 14;
+    y += text(cr, ob.body, 44, y, SANS, 14.5, PANGO_WEIGHT_NORMAL, C_SOFT, OB_W - 88, 0, 4, NULL) + 12;
+    if (ob.index != 0) {
+        rounded(cr, 44.5, y + 0.5, OB_W - 88 - 1, 33, 6);
+        rgb(cr, C_WELL); cairo_fill_preserve(cr);
+        rgb(cr, C_LINE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+        text(cr, ob.line, 54, y + 9, MONO, 11.5, PANGO_WEIGHT_NORMAL, C_SOFT, OB_W - 88 - 20, 1, 0, NULL);
+    }
+}
+static void onboard_used(Win *w, int i) {
+    (void)w;
+    Ctl *c = &ob.win.ctl[i];
+    redeye_post_action(c->action, 0);
+}
+static void onboard_closed(Win *w) { (void)w; redeye_post_action(ONB_BASE + ONB_CLOSE, 0); }
+
+int32_t redeye_onboard_open(void) {
+    if (!ob.built) {
+        Win *w = &ob.win;
+        w->w = OB_W; w->h = OB_H; w->title = "Welcome to Redeye";
+        w->paint = onboard_paint; w->closed = onboard_closed; w->used = onboard_used;
+        ob.c_check = win_add(w, CTL_CHECK, 44, OB_H - 34 - 30, 260, 28, "", ONB_BASE + ONB_CHECK, 0);
+        ob.c_secondary = win_add(w, CTL_BUTTON, 0, OB_H - 32 - 36, 10, 36, "", ONB_BASE + ONB_SECONDARY, 0);
+        ob.c_primary = win_add(w, CTL_BUTTON, 0, OB_H - 32 - 36, 10, 36, "", ONB_BASE + ONB_PRIMARY, 1);
+        bind_line(ob.line, sizeof ob.line, ob.where, sizeof ob.where);
+        ob.built = 1;
+    }
+    return win_open(&ob.win);
+}
+void redeye_onboard_show(uint32_t index, const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len,
+                         const uint8_t *primary, size_t primary_len, const uint8_t *secondary, size_t secondary_len,
+                         const uint8_t *check, size_t check_len, int32_t check_on) {
+    if (!ob.built) return;
+    ob.index = (int)index;
+    snprintf(ob.title, sizeof ob.title, "%.*s", (int)title_len, (const char *)title);
+    snprintf(ob.body, sizeof ob.body, "%.*s", (int)body_len, (const char *)body);
+    static const char *swaps[][2] = {
+        { "Press \u2318\u21e72 anywhere.", "Press your Redeye key anywhere." },
+        { "\u2318\u21e72 captures from anywhere.", "Your Redeye key captures from anywhere." },
+        { "Redeye lives in the menu bar", "Redeye lives in the tray" },
+        { "The menu bar item has the rest", "The tray item has the rest" },
+        { "on this Mac", "on this computer" },
+    };
+    for (size_t i = 0; i < sizeof swaps / sizeof swaps[0]; i++) swap_text(ob.body, sizeof ob.body, swaps[i][0], swaps[i][1]);
+    if (index != 0) {
+        size_t n = strlen(ob.body);
+        snprintf(ob.body + n, sizeof ob.body - n, "\n\nFor a key, add this line to %s:", ob.where);
+    }
+    snprintf(ob.c_primary->label, sizeof ob.c_primary->label, "%.*s", (int)primary_len, (const char *)primary);
+    snprintf(ob.c_secondary->label, sizeof ob.c_secondary->label, "%.*s", (int)secondary_len, (const char *)secondary);
+    snprintf(ob.c_check->label, sizeof ob.c_check->label, "%.*s", (int)check_len, (const char *)check);
+    ob.c_check->hidden = check_len == 0;
+    ob.c_check->on = check_on != 0;
+    ob.c_secondary->hidden = secondary_len == 0;
+    double pw = button_width(ob.c_primary->label) + 8, sw = button_width(ob.c_secondary->label) + 8;
+    ob.c_primary->w = pw; ob.c_primary->x = OB_W - 44 - pw;
+    ob.c_secondary->w = sw; ob.c_secondary->x = ob.c_primary->x - 10 - sw;
+    if (ob.win.focus >= 0 && ob.win.ctl[ob.win.focus].hidden) ob.win.focus = -1;
+    if (ob.win.open) win_draw(&ob.win);
+}
+void redeye_onboard_close(void) { win_close(&ob.win); }
+int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) {
+    if (!ob.built || len >= 1024) return 1;
+    char p[1024];
+    memcpy(p, path, len); p[len] = 0;
+    return win_snapshot(&ob.win, p);
+}
+void redeye_open_privacy_settings(void) {}
+void redeye_relaunch(void) {}
+
+// ---------------------------------------------------------------------------------------------
+// The corner preview: a small layer-shell surface at the bottom left of the display the shot came
+// from. It never takes the keyboard, and it stays until it is closed, used or dragged out.
+
+#define TH_W 272
+#define TH_H 216
+static struct {
+    int open, configured, dirty, saved, output;
+    struct wl_surface *surf;
+    struct zwlr_layer_surface_v1 *layer;
+    struct wl_callback *frame_cb;
+    uint8_t *png; size_t png_len;
+    cairo_surface_t *image;
+    char file[1100];
+    Ctl ctl[3];
+    int hover, down;
+    double down_x, down_y;
+    int pressed_image;
+    uint32_t press_serial;
+    struct wl_data_device *device;
+    struct wl_data_source *source;
+    struct wl_surface *icon;
+} th;
+
+typedef struct { const uint8_t *p; size_t n, at; } Reader;
+static cairo_status_t png_read(void *closure, unsigned char *data, unsigned int length) {
+    Reader *r = closure;
+    if (r->at + length > r->n) return CAIRO_STATUS_READ_ERROR;
+    memcpy(data, r->p + r->at, length);
+    r->at += length;
+    return CAIRO_STATUS_SUCCESS;
+}
+static void thumb_image_rect(double *x, double *y, double *w, double *h) { *x = 12; *y = 12; *w = TH_W - 24; *h = TH_H - 24 - 44; }
+static void thumb_render(cairo_t *cr) {
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    rounded(cr, 0.5, 0.5, TH_W - 1, TH_H - 1, 12);
+    rgb(cr, C_BG); cairo_fill_preserve(cr);
+    rgb(cr, C_EDGE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+    double bx, by, bw, bh;
+    thumb_image_rect(&bx, &by, &bw, &bh);
+    rounded(cr, bx, by, bw, bh, 6);
+    rgb(cr, C_WELL); cairo_fill(cr);
+    if (th.image) {
+        double iw = cairo_image_surface_get_width(th.image), ih = cairo_image_surface_get_height(th.image);
+        double k = fmin(bw / iw, bh / ih);
+        if (k > 1) k = 1;
+        cairo_save(cr);
+        rounded(cr, bx, by, bw, bh, 6);
+        cairo_clip(cr);
+        cairo_translate(cr, bx + (bw - iw * k) / 2, by + (bh - ih * k) / 2);
+        cairo_scale(cr, k, k);
+        cairo_set_source_surface(cr, th.image, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+        cairo_paint(cr);
+        cairo_restore(cr);
+    }
+    for (int i = 0; i < 3; i++) draw_ctl(cr, &th.ctl[i], th.hover == i, th.down == i, 0);
+}
+static void thumb_frame_done(void *d, struct wl_callback *cb, uint32_t t);
+static const struct wl_callback_listener thumb_frame_listener = { thumb_frame_done };
+static void thumb_draw(void) {
+    if (!th.open || !th.configured || !th.surf) return;
+    if (th.frame_cb) { th.dirty = 1; return; }
+    int scale = draw_scale(th.output);
+    cairo_surface_t *cs = NULL;
+    Buf *b = buf_new(TH_W * scale, TH_H * scale, &cs);
+    if (!b) return;
+    cairo_t *cr = cairo_create(cs);
+    cairo_scale(cr, scale, scale);
+    thumb_render(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(cs);
+    cairo_surface_destroy(cs);
+    th.dirty = 0;
+    wl_surface_set_buffer_scale(th.surf, scale);
+    wl_surface_attach(th.surf, b->b, 0, 0);
+    wl_surface_damage_buffer(th.surf, 0, 0, TH_W * scale, TH_H * scale);
+    th.frame_cb = wl_surface_frame(th.surf);
+    wl_callback_add_listener(th.frame_cb, &thumb_frame_listener, NULL);
+    wl_surface_commit(th.surf);
+    wl_display_flush(rl_dpy);
+}
+static void thumb_frame_done(void *d, struct wl_callback *cb, uint32_t t) {
+    (void)d; (void)t;
+    wl_callback_destroy(cb);
+    th.frame_cb = NULL;
+    if (th.dirty) thumb_draw();
+}
+static void thumb_layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
+    (void)d; (void)w; (void)h;
+    zwlr_layer_surface_v1_ack_configure(l, serial);
+    th.configured = 1;
+    th.dirty = 1;
+    if (!th.frame_cb) thumb_draw();
+}
+void redeye_thumb_close(void);
+static void thumb_layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; redeye_thumb_close(); }
+static const struct zwlr_layer_surface_v1_listener thumb_layer_listener = { thumb_layer_configure, thumb_layer_closed };
+
+// Dragging the preview out hands the shot to another app, as a file and as PNG data.
+static void write_all(int fd, const void *data, size_t len) {
+    const uint8_t *p = data;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, p + off, len - off);
+        if (n < 0) { if (errno == EINTR) continue; break; }
+        off += (size_t)n;
+    }
+}
+static void uri_for(const char *path, char *out, size_t cap) {
+    size_t n = (size_t)snprintf(out, cap, "file://");
+    for (const unsigned char *c = (const unsigned char *)path; *c && n + 4 < cap; c++) {
+        if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr("/-._~", *c)) out[n++] = (char)*c;
+        else n += (size_t)snprintf(out + n, cap - n, "%%%02X", *c);
+    }
+    out[n] = 0;
+}
+static void src_target(void *d, struct wl_data_source *s, const char *mime) { (void)d; (void)s; (void)mime; }
+static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
+    (void)d; (void)s;
+    signal(SIGPIPE, SIG_IGN);
+    // Blocking writes: the receiving app reads at its own pace, and a shot is small.
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+    if (!strcmp(mime, "image/png")) write_all(fd, th.png, th.png_len);
+    else {
+        char uri[3400];
+        uri_for(th.file, uri, sizeof uri - 3);
+        if (!strcmp(mime, "text/uri-list")) strcat(uri, "\r\n");
+        write_all(fd, uri, strlen(uri));
+    }
+    close(fd);
+}
+static void drag_end(void) {
+    if (th.source) { wl_data_source_destroy(th.source); th.source = NULL; }
+    if (th.icon) { wl_surface_destroy(th.icon); th.icon = NULL; }
+}
+static void src_cancelled(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); }
+static void src_drop(void *d, struct wl_data_source *s) { (void)d; (void)s; }
+static void src_finished(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); redeye_thumb_close(); }
+static void src_action(void *d, struct wl_data_source *s, uint32_t a) { (void)d; (void)s; (void)a; }
+static const struct wl_data_source_listener src_listener = { src_target, src_send, src_cancelled, src_drop, src_finished, src_action };
+
+// Redeye never takes drops. An offer the compositor announces is kept until the drag leaves our
+// surface (releasing it earlier would end our own drag on some compositors).
+static struct wl_data_offer *g_offer;
+static void dev_offer(void *d, struct wl_data_device *dev, struct wl_data_offer *offer) {
+    (void)d; (void)dev;
+    if (g_offer) wl_data_offer_destroy(g_offer);
+    g_offer = offer;
+}
+static void dev_enter(void *d, struct wl_data_device *dev, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *o) {
+    (void)d; (void)dev; (void)serial; (void)s; (void)x; (void)y; (void)o;
+}
+static void dev_leave(void *d, struct wl_data_device *dev) {
+    (void)d; (void)dev;
+    if (g_offer) { wl_data_offer_destroy(g_offer); g_offer = NULL; }
+}
+static void dev_motion(void *d, struct wl_data_device *dev, uint32_t t, wl_fixed_t x, wl_fixed_t y) { (void)d; (void)dev; (void)t; (void)x; (void)y; }
+static void dev_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+static void dev_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *o) {
+    (void)d; (void)dev;
+    if (o && o == g_offer) { wl_data_offer_destroy(g_offer); g_offer = NULL; }
+}
+static const struct wl_data_device_listener dev_listener = { dev_offer, dev_enter, dev_leave, dev_motion, dev_drop, dev_selection };
+
+static void thumb_start_drag(void) {
+    if (!rl_data_mgr || !rl_seat || th.source || !th.file[0]) return;
+    if (!th.device) {
+        th.device = wl_data_device_manager_get_data_device(rl_data_mgr, rl_seat);
+        wl_data_device_add_listener(th.device, &dev_listener, NULL);
+    }
+    th.source = wl_data_device_manager_create_data_source(rl_data_mgr);
+    wl_data_source_add_listener(th.source, &src_listener, NULL);
+    wl_data_source_offer(th.source, "text/uri-list");
+    wl_data_source_offer(th.source, "image/png");
+    wl_data_source_offer(th.source, "text/plain;charset=utf-8");
+    if (wl_data_device_manager_get_version(rl_data_mgr) >= 3) wl_data_source_set_actions(th.source, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+    // What follows the pointer: the shot at half the preview's size.
+    th.icon = wl_compositor_create_surface(rl_comp);
+    wl_data_device_start_drag(th.device, th.source, th.surf, th.icon, th.press_serial);
+    if (th.image) {
+        int iw = 124, ih = 80, scale = draw_scale(th.output);
+        cairo_surface_t *cs = NULL;
+        Buf *b = buf_new(iw * scale, ih * scale, &cs);
+        if (b) {
+            cairo_t *cr = cairo_create(cs);
+            cairo_scale(cr, scale, scale);
+            cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE); cairo_set_source_rgba(cr, 0, 0, 0, 0); cairo_paint(cr);
+            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            double w0 = cairo_image_surface_get_width(th.image), h0 = cairo_image_surface_get_height(th.image);
+            double k = fmin(iw / w0, ih / h0);
+            cairo_translate(cr, (iw - w0 * k) / 2, (ih - h0 * k) / 2);
+            cairo_scale(cr, k, k);
+            cairo_set_source_surface(cr, th.image, 0, 0);
+            cairo_paint_with_alpha(cr, 0.9);
+            cairo_destroy(cr);
+            cairo_surface_flush(cs); cairo_surface_destroy(cs);
+            wl_surface_set_buffer_scale(th.icon, scale);
+            wl_surface_attach(th.icon, b->b, 0, 0);
+            wl_surface_damage_buffer(th.icon, 0, 0, iw * scale, ih * scale);
+            wl_surface_commit(th.icon);
+        }
+    }
+    wl_display_flush(rl_dpy);
+    th.pressed_image = 0; th.down = -1;
+}
+static void thumb_pointer(void *ud, int kind, double x, double y, uint32_t button, uint32_t serial) {
+    (void)ud;
+    int at = ctl_at(th.ctl, 3, x, y);
+    int before_hover = th.hover, before_down = th.down;
+    if (kind == RL_LEAVE) { th.hover = -1; th.down = -1; th.pressed_image = 0; }
+    else if (kind == RL_ENTER) th.hover = at;
+    else if (kind == RL_MOTION) {
+        th.hover = at;
+        if (th.pressed_image && hypot(x - th.down_x, y - th.down_y) >= 4) { thumb_start_drag(); return; }
+    } else if (kind == RL_DOWN && button == 0x110) {
+        th.down = at; th.down_x = x; th.down_y = y; th.press_serial = serial;
+        double bx, by, bw, bh;
+        thumb_image_rect(&bx, &by, &bw, &bh);
+        th.pressed_image = at < 0 && x >= bx && x < bx + bw && y >= by && y < by + bh;
+    } else if (kind == RL_UP && button == 0x110) {
+        int was = th.down;
+        th.down = -1; th.pressed_image = 0;
+        if (was >= 0 && was == at) { act(th.ctl[at].action); return; }
+    }
+    if (th.open && (th.hover != before_hover || th.down != before_down)) thumb_draw();
+}
+
+static void thumb_forget(void);
+// Shows the preview for a new shot (replacing any earlier one). `saved` says a file was already
+// written, so the first button offers the folder instead of saving again.
+void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
+    redeye_thumb_close();
+    free(th.png);
+    th.png = malloc(len ? len : 1);
+    if (!th.png) return;
+    memcpy(th.png, png, len);
+    th.png_len = len;
+    if (th.image) { cairo_surface_destroy(th.image); th.image = NULL; }
+    Reader r = { th.png, th.png_len, 0 };
+    th.image = cairo_image_surface_create_from_png_stream(png_read, &r);
+    if (cairo_surface_status(th.image) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(th.image); th.image = NULL; return; }
+    th.saved = saved != 0;
+    th.output = rl_last_output >= 0 && rl_last_output < rl_nout ? rl_last_output : 0;
+
+    const char *first = th.saved ? "Show in Folder" : "Save";
+    memset(th.ctl, 0, sizeof th.ctl);
+    double y = TH_H - 12 - 28, fw = button_width(first) - 8, mw = button_width("Mark Up") - 8, cw = button_width("Close") - 8;
+    th.ctl[0] = (Ctl){ CTL_BUTTON, 12, y, fw, 28, "", th.saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 0, 1, 0 };
+    th.ctl[1] = (Ctl){ CTL_BUTTON, 12 + fw + 8, y, mw, 28, "", LOCAL_THUMB_MARKUP, 0, 0, 0 };
+    th.ctl[2] = (Ctl){ CTL_BUTTON, TH_W - 12 - cw, y, cw, 28, "", LOCAL_THUMB_CLOSE, 0, 0, 0 };
+    snprintf(th.ctl[0].label, sizeof th.ctl[0].label, "%s", first);
+    snprintf(th.ctl[1].label, sizeof th.ctl[1].label, "Mark Up");
+    snprintf(th.ctl[2].label, sizeof th.ctl[2].label, "Close");
+    th.hover = -1; th.down = -1;
+
+    const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
+    if (shot) {
+        cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, TH_W * 2, TH_H * 2);
+        cairo_t *cr = cairo_create(cs);
+        cairo_scale(cr, 2, 2);
+        thumb_render(cr);
+        cairo_destroy(cr);
+        cairo_surface_write_to_png(cs, shot);
+        cairo_surface_destroy(cs);
+    }
+    if (g_hidden() || rl_ensure() || !rl_layer_shell) return;
+
+    // A private temporary copy, for Mark Up and for dragging out as a file.
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s/redeye", (rt && *rt) ? rt : "/tmp");
+    mkdir(dir, 0700);
+    static int cleanup;
+    if (!cleanup) { atexit(thumb_forget); cleanup = 1; }
+    if (th.file[0]) unlink(th.file);
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    snprintf(th.file, sizeof th.file, "%s/Shot %04d-%02d-%02d at %02d.%02d.%02d.png", dir, tm.tm_year + 1900, tm.tm_mon + 1,
+             tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    int fd = open(th.file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) { write_all(fd, th.png, th.png_len); close(fd); } else th.file[0] = 0;
+
+    th.surf = wl_compositor_create_surface(rl_comp);
+    th.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, th.surf, rl_out[th.output].out,
+                                                     ZWLR_LAYER_SHELL_V1_LAYER_TOP, "redeye-preview");
+    zwlr_layer_surface_v1_add_listener(th.layer, &thumb_layer_listener, NULL);
+    zwlr_layer_surface_v1_set_size(th.layer, TH_W, TH_H);
+    zwlr_layer_surface_v1_set_anchor(th.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+    zwlr_layer_surface_v1_set_margin(th.layer, 0, 0, 20, 20);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(th.layer, 0);   // never takes the keyboard
+    rl_input_add(th.surf, thumb_pointer, NULL, NULL, "default");
+    th.configured = 0; th.dirty = 0; th.frame_cb = NULL;
+    th.open = 1;
+    wl_surface_commit(th.surf);
+    wl_display_flush(rl_dpy);
+}
+
+// Writes the previewed shot to `path`. 0 on success.
+int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
+    if (!th.png || len == 0 || len >= 4096) return 1;
+    char p[4096];
+    memcpy(p, path, len); p[len] = 0;
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return 1;
+    write_all(fd, th.png, th.png_len);
+    return close(fd) == 0 ? 0 : 1;
+}
+
+void redeye_thumb_close(void) {
+    if (!th.open) return;
+    th.open = 0;
+    if (th.surf) rl_input_remove(th.surf);
+    if (th.frame_cb) { wl_callback_destroy(th.frame_cb); th.frame_cb = NULL; }
+    // A drag in flight keeps its data source; only the window goes.
+    if (th.layer) { zwlr_layer_surface_v1_destroy(th.layer); th.layer = NULL; }
+    if (th.surf) { wl_surface_destroy(th.surf); th.surf = NULL; }
+    if (rl_dpy) wl_display_flush(rl_dpy);
+    // The temporary file stays until the next shot or quit: a drop target or the mark-up tool
+    // may still be reading it.
+}
+
+// Removes the temporary copy when Redeye quits.
+static void thumb_forget(void) { if (th.file[0]) { unlink(th.file); th.file[0] = 0; } }
+
+// Mark Up: until Redeye has its own editor, hand the shot to one that is installed.
+static void thumb_markup(void) {
+    if (!th.file[0]) return;
+    if (on_path("satty")) spawn("satty", "--filename", th.file, NULL);
+    else if (on_path("swappy")) spawn("swappy", "-f", th.file, NULL);
+    else spawn("xdg-open", th.file, NULL, NULL);
+}
+
+static void local_action(uint32_t action) {
+    if (action == LOCAL_COPY_BIND) {
+        if (rl_copy("text/plain;charset=utf-8", (const uint8_t *)st.line, strlen(st.line)) == 0) st.copied_at = now_ms();
+        settings_refresh();
+    } else if (action == LOCAL_THUMB_REVEAL) { redeye_post_action(ACT_OPEN, 0); redeye_thumb_close(); }
+    else if (action == LOCAL_THUMB_MARKUP) { thumb_markup(); redeye_thumb_close(); }
+    else if (action == LOCAL_THUMB_CLOSE) redeye_thumb_close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tray item: org.kde.StatusNotifierItem with a com.canonical.dbusmenu menu
+
+static int g_icon_wanted = 1;
+static const struct { int id; const char *label; uint32_t action; int enabled; } MENU[] = {
+    { 1, "Capture Area or Window", ACT_AREA, 1 },
+    { 2, "Capture Whole Screen", ACT_SCREEN, 1 },
+    { 3, NULL, 0, 1 },
+    { 4, "Open Folder", ACT_OPEN, 1 },
+    { 5, "Settings…", ACT_SETTINGS, 1 },
+    { 6, NULL, 0, 1 },
+    { 7, "", 0, 0 },          // "Redeye <version>"
+    { 8, "Quit Redeye", ACT_QUIT, 1 },
+};
+#define MENU_N ((int)(sizeof MENU / sizeof MENU[0]))
+static const char *menu_label(int i) {
+    static char about[48];
+    if (MENU[i].id == 7) { snprintf(about, sizeof about, "Redeye %s", g_version); return about; }
+    return MENU[i].label;
+}
+
+// The mark as ARGB32 pixels in network byte order, which is what tray hosts expect.
+static int append_pixmaps(sd_bus_message *m) {
+    static const int sizes[] = { 22, 32, 48, 64 };
+    int r = sd_bus_message_open_container(m, 'a', "(iiay)");
+    if (r < 0) return r;
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        int n = sizes[i];
+        cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, n, n);
+        cairo_t *cr = cairo_create(cs);
+        draw_mark(cr, 0, 0, n, C_TEXT);
+        cairo_destroy(cr);
+        cairo_surface_flush(cs);
+        const uint8_t *src = cairo_image_surface_get_data(cs);
+        int stride = cairo_image_surface_get_stride(cs);
+        uint8_t *out = malloc((size_t)n * n * 4);
+        for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
+            uint32_t v;
+            memcpy(&v, src + y * stride + x * 4, 4);
+            uint8_t a = (uint8_t)(v >> 24), rr = (uint8_t)(v >> 16), gg = (uint8_t)(v >> 8), bb = (uint8_t)v;
+            if (a) { rr = (uint8_t)(rr * 255 / a); gg = (uint8_t)(gg * 255 / a); bb = (uint8_t)(bb * 255 / a); }
+            uint8_t *o = out + ((size_t)y * n + x) * 4;
+            o[0] = a; o[1] = rr; o[2] = gg; o[3] = bb;
+        }
+        cairo_surface_destroy(cs);
+        r = sd_bus_message_open_container(m, 'r', "iiay");
+        if (r >= 0) r = sd_bus_message_append(m, "ii", n, n);
+        if (r >= 0) r = sd_bus_message_append_array(m, 'y', out, (size_t)n * n * 4);
+        if (r >= 0) r = sd_bus_message_close_container(m);
+        free(out);
+        if (r < 0) return r;
+    }
+    return sd_bus_message_close_container(m);
+}
+static int sni_get(sd_bus *bus, const char *path, const char *iface, const char *prop, sd_bus_message *reply, void *ud, sd_bus_error *err) {
+    (void)bus; (void)path; (void)iface; (void)ud; (void)err;
+    if (!strcmp(prop, "Category")) return sd_bus_message_append(reply, "s", "ApplicationStatus");
+    if (!strcmp(prop, "Id")) return sd_bus_message_append(reply, "s", "redeye");
+    if (!strcmp(prop, "Title")) return sd_bus_message_append(reply, "s", "Redeye");
+    if (!strcmp(prop, "Status")) return sd_bus_message_append(reply, "s", "Active");
+    if (!strcmp(prop, "WindowId")) return sd_bus_message_append(reply, "i", 0);
+    if (!strcmp(prop, "IconName") || !strcmp(prop, "OverlayIconName") || !strcmp(prop, "AttentionIconName") ||
+        !strcmp(prop, "AttentionMovieName") || !strcmp(prop, "IconThemePath")) return sd_bus_message_append(reply, "s", "");
+    if (!strcmp(prop, "IconPixmap")) return append_pixmaps(reply);
+    if (!strcmp(prop, "OverlayIconPixmap") || !strcmp(prop, "AttentionIconPixmap")) {
+        int r = sd_bus_message_open_container(reply, 'a', "(iiay)");
+        return r < 0 ? r : sd_bus_message_close_container(reply);
+    }
+    if (!strcmp(prop, "ToolTip")) {
+        int r = sd_bus_message_open_container(reply, 'r', "sa(iiay)ss");
+        if (r >= 0) r = sd_bus_message_append(reply, "s", "");
+        if (r >= 0) r = sd_bus_message_open_container(reply, 'a', "(iiay)");
+        if (r >= 0) r = sd_bus_message_close_container(reply);
+        if (r >= 0) r = sd_bus_message_append(reply, "ss", "Redeye", "Screenshots, without accounts");
+        return r < 0 ? r : sd_bus_message_close_container(reply);
+    }
+    if (!strcmp(prop, "ItemIsMenu")) return sd_bus_message_append(reply, "b", 1);
+    if (!strcmp(prop, "Menu")) return sd_bus_message_append(reply, "o", "/MenuBar");
+    return -ENOENT;
+}
+// A plain click on hosts that do not open the menu themselves shows Settings; a middle click
+// starts a capture.
+static int sni_activate(sd_bus_message *m, void *ud, sd_bus_error *err) { (void)ud; (void)err; redeye_post_action(ACT_SETTINGS, 0); return sd_bus_reply_method_return(m, ""); }
+static int sni_secondary(sd_bus_message *m, void *ud, sd_bus_error *err) { (void)ud; (void)err; redeye_post_action(ACT_AREA, 0); return sd_bus_reply_method_return(m, ""); }
+static int sni_nothing(sd_bus_message *m, void *ud, sd_bus_error *err) { (void)ud; (void)err; return sd_bus_reply_method_return(m, ""); }
+static const sd_bus_vtable sni_vtable[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_PROPERTY("Category", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("Id", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("Title", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("Status", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("WindowId", "i", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("IconName", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("IconThemePath", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("IconPixmap", "a(iiay)", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("OverlayIconName", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("OverlayIconPixmap", "a(iiay)", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("AttentionIconName", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("AttentionIconPixmap", "a(iiay)", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("AttentionMovieName", "s", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("ToolTip", "(sa(iiay)ss)", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("ItemIsMenu", "b", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("Menu", "o", sni_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_METHOD("Activate", "ii", "", sni_activate, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("SecondaryActivate", "ii", "", sni_secondary, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("ContextMenu", "ii", "", sni_nothing, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("Scroll", "is", "", sni_nothing, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_SIGNAL("NewTitle", "", 0),
+    SD_BUS_SIGNAL("NewIcon", "", 0),
+    SD_BUS_SIGNAL("NewStatus", "s", 0),
+    SD_BUS_VTABLE_END,
+};
+
+static int menu_index(int id) { for (int i = 0; i < MENU_N; i++) if (MENU[i].id == id) return i; return -1; }
+static int append_item_props(sd_bus_message *m, int i) {
+    int r = sd_bus_message_open_container(m, 'a', "{sv}");
+    if (r < 0) return r;
+    if (i < 0) r = sd_bus_message_append(m, "{sv}", "children-display", "s", "submenu");
+    else if (!MENU[i].label && MENU[i].id != 7) r = sd_bus_message_append(m, "{sv}", "type", "s", "separator");
+    else r = sd_bus_message_append(m, "{sv}{sv}", "label", "s", menu_label(i), "enabled", "b", MENU[i].enabled);
+    return r < 0 ? r : sd_bus_message_close_container(m);
+}
+static int append_item(sd_bus_message *m, int i, int with_children) {
+    int r = sd_bus_message_open_container(m, 'r', "ia{sv}av");
+    if (r >= 0) r = sd_bus_message_append(m, "i", i < 0 ? 0 : MENU[i].id);
+    if (r >= 0) r = append_item_props(m, i);
+    if (r >= 0) r = sd_bus_message_open_container(m, 'a', "v");
+    if (r >= 0 && i < 0 && with_children) {
+        for (int k = 0; k < MENU_N && r >= 0; k++) {
+            r = sd_bus_message_open_container(m, 'v', "(ia{sv}av)");
+            if (r >= 0) r = append_item(m, k, 0);
+            if (r >= 0) r = sd_bus_message_close_container(m);
+        }
+    }
+    if (r >= 0) r = sd_bus_message_close_container(m);
+    return r < 0 ? r : sd_bus_message_close_container(m);
+}
+static int menu_get_layout(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    int parent = 0, depth = 0;
+    if (sd_bus_message_read(m, "ii", &parent, &depth) < 0) return -EINVAL;
+    sd_bus_message *reply = NULL;
+    int r = sd_bus_message_new_method_return(m, &reply);
+    if (r >= 0) r = sd_bus_message_append(reply, "u", 1u);
+    if (r >= 0) r = append_item(reply, parent == 0 ? -1 : menu_index(parent), depth != 0);
+    if (r >= 0) r = sd_bus_send(NULL, reply, NULL);
+    sd_bus_message_unref(reply);
+    return r;
+}
+static int menu_get_group(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    int ids[32], n = 0;
+    if (sd_bus_message_enter_container(m, 'a', "i") < 0) return -EINVAL;
+    int id;
+    while (sd_bus_message_read(m, "i", &id) > 0) if (n < 32) ids[n++] = id;
+    sd_bus_message_exit_container(m);
+    sd_bus_message *reply = NULL;
+    int r = sd_bus_message_new_method_return(m, &reply);
+    if (r >= 0) r = sd_bus_message_open_container(reply, 'a', "(ia{sv})");
+    for (int k = 0; r >= 0 && k < (n ? n : MENU_N + 1); k++) {
+        int want = n ? ids[k] : (k == 0 ? 0 : MENU[k - 1].id);
+        int i = want == 0 ? -1 : menu_index(want);
+        if (want != 0 && i < 0) continue;
+        r = sd_bus_message_open_container(reply, 'r', "ia{sv}");
+        if (r >= 0) r = sd_bus_message_append(reply, "i", want);
+        if (r >= 0) r = append_item_props(reply, i);
+        if (r >= 0) r = sd_bus_message_close_container(reply);
+    }
+    if (r >= 0) r = sd_bus_message_close_container(reply);
+    if (r >= 0) r = sd_bus_send(NULL, reply, NULL);
+    sd_bus_message_unref(reply);
+    return r;
+}
+static int menu_get_property(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    int id; const char *name;
+    if (sd_bus_message_read(m, "is", &id, &name) < 0) return -EINVAL;
+    int i = menu_index(id);
+    if (i >= 0 && !strcmp(name, "label")) return sd_bus_reply_method_return(m, "v", "s", menu_label(i) ? menu_label(i) : "");
+    if (i >= 0 && !strcmp(name, "enabled")) return sd_bus_reply_method_return(m, "v", "b", MENU[i].enabled);
+    return sd_bus_reply_method_return(m, "v", "s", "");
+}
+static void menu_clicked(int id, const char *event) {
+    int i = menu_index(id);
+    if (i >= 0 && MENU[i].action && !strcmp(event, "clicked")) redeye_post_action(MENU[i].action, 0);
+}
+static int menu_event(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    int id; const char *event;
+    if (sd_bus_message_read(m, "is", &id, &event) < 0) return -EINVAL;
+    menu_clicked(id, event);
+    return sd_bus_reply_method_return(m, "");
+}
+static int menu_event_group(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    if (sd_bus_message_enter_container(m, 'a', "(isvu)") < 0) return -EINVAL;
+    while (sd_bus_message_enter_container(m, 'r', "isvu") > 0) {
+        int id; const char *event;
+        if (sd_bus_message_read(m, "is", &id, &event) > 0) menu_clicked(id, event);
+        sd_bus_message_skip(m, "vu");
+        sd_bus_message_exit_container(m);
+    }
+    sd_bus_message_exit_container(m);
+    sd_bus_message *reply = NULL;
+    int r = sd_bus_message_new_method_return(m, &reply);
+    if (r >= 0) r = sd_bus_message_open_container(reply, 'a', "i");
+    if (r >= 0) r = sd_bus_message_close_container(reply);
+    if (r >= 0) r = sd_bus_send(NULL, reply, NULL);
+    sd_bus_message_unref(reply);
+    return r;
+}
+static int menu_about(sd_bus_message *m, void *ud, sd_bus_error *err) { (void)ud; (void)err; return sd_bus_reply_method_return(m, "b", 0); }
+static int menu_about_group(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    sd_bus_message *reply = NULL;
+    int r = sd_bus_message_new_method_return(m, &reply);
+    for (int k = 0; k < 2 && r >= 0; k++) {
+        r = sd_bus_message_open_container(reply, 'a', "i");
+        if (r >= 0) r = sd_bus_message_close_container(reply);
+    }
+    if (r >= 0) r = sd_bus_send(NULL, reply, NULL);
+    sd_bus_message_unref(reply);
+    return r;
+}
+static int menu_get(sd_bus *bus, const char *path, const char *iface, const char *prop, sd_bus_message *reply, void *ud, sd_bus_error *err) {
+    (void)bus; (void)path; (void)iface; (void)ud; (void)err;
+    if (!strcmp(prop, "Version")) return sd_bus_message_append(reply, "u", 3u);
+    if (!strcmp(prop, "TextDirection")) return sd_bus_message_append(reply, "s", "ltr");
+    if (!strcmp(prop, "Status")) return sd_bus_message_append(reply, "s", "normal");
+    if (!strcmp(prop, "IconThemePath")) {
+        int r = sd_bus_message_open_container(reply, 'a', "s");
+        return r < 0 ? r : sd_bus_message_close_container(reply);
+    }
+    return -ENOENT;
+}
+static const sd_bus_vtable menu_vtable[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_PROPERTY("Version", "u", menu_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("TextDirection", "s", menu_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("Status", "s", menu_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_PROPERTY("IconThemePath", "as", menu_get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+    SD_BUS_METHOD("GetLayout", "iias", "u(ia{sv}av)", menu_get_layout, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("GetGroupProperties", "aias", "a(ia{sv})", menu_get_group, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("GetProperty", "is", "v", menu_get_property, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("Event", "isvu", "", menu_event, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("EventGroup", "a(isvu)", "ai", menu_event_group, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("AboutToShow", "i", "b", menu_about, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("AboutToShowGroup", "ai", "aiai", menu_about_group, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_SIGNAL("LayoutUpdated", "ui", 0),
+    SD_BUS_SIGNAL("ItemsPropertiesUpdated", "a(ia{sv})a(ias)", 0),
+    SD_BUS_VTABLE_END,
+};
+
+static void tray_register(void) {
+    if (!g_tray) return;
+    const char *me = NULL;
+    if (sd_bus_get_unique_name(g_tray, &me) < 0 || !me) return;
+    // No reply needed: with no tray host running the call simply fails, and the item appears
+    // when one starts (see tray_watcher_changed).
+    sd_bus_message *m = NULL;
+    if (sd_bus_message_new_method_call(g_tray, &m, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                                       "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem") >= 0) {
+        sd_bus_message_set_auto_start(m, 0);
+        sd_bus_message_set_expect_reply(m, 0);
+        if (sd_bus_message_append(m, "s", me) >= 0) sd_bus_send(g_tray, m, NULL);
+    }
+    sd_bus_message_unref(m);
+    sd_bus_flush(g_tray);
+}
+static int tray_watcher_changed(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    const char *name, *old, *new_owner;
+    if (sd_bus_message_read(m, "sss", &name, &old, &new_owner) >= 0 && new_owner && *new_owner) tray_register();
+    return 0;
+}
+static void tray_stop(void) {
+    if (!g_tray) return;
+    sd_bus_flush(g_tray);
+    sd_bus_close(g_tray);
+    sd_bus_unref(g_tray);
+    g_tray = NULL;
+}
+static void tray_start(void) {
+    if (g_tray || g_hidden()) return;
+    if (sd_bus_open_user(&g_tray) < 0) { g_tray = NULL; return; }
+    if (sd_bus_add_object_vtable(g_tray, NULL, "/StatusNotifierItem", "org.kde.StatusNotifierItem", sni_vtable, NULL) < 0 ||
+        sd_bus_add_object_vtable(g_tray, NULL, "/MenuBar", "com.canonical.dbusmenu", menu_vtable, NULL) < 0) { tray_stop(); return; }
+    sd_bus_match_signal(g_tray, NULL, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged",
+                        tray_watcher_changed, NULL);
+    // Narrow the match to the watcher's name so other apps coming and going do not wake us.
+    sd_bus_add_match(g_tray, NULL, "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'", tray_watcher_changed, NULL);
+    tray_register();
+}
+
+// Shows or hides the tray item.
+void redeye_menu_icon(int32_t show) {
+    g_icon_wanted = show != 0;
+    st.icon = g_icon_wanted;
+    if (g_icon_wanted) tray_start(); else tray_stop();
+    settings_refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// One running instance, reachable from the command line
+
+static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    uint32_t action = 0;
+    if (sd_bus_message_read(m, "u", &action) < 0) return -EINVAL;
+    int ok = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SETTINGS || action == ACT_REOPEN;
+    if (ok) redeye_post_action(action, 0);
+    return sd_bus_reply_method_return(m, "b", ok);
+}
+static const sd_bus_vtable app_vtable[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_METHOD("Do", "u", "b", app_do, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_VTABLE_END,
+};
+
+// Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings).
+// 1 when it took the request, 0 when no Redeye is running.
+int32_t redeye_handoff(uint32_t action) {
+    if (getenv("REDEYE_STANDALONE")) return 0;
+    sd_bus *bus = NULL;
+    if (sd_bus_open_user(&bus) < 0) return 0;
+    sd_bus_message *m = NULL, *reply = NULL;
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    int took = 0;
+    if (sd_bus_message_new_method_call(bus, &m, BUS_NAME, BUS_PATH, BUS_NAME, "Do") >= 0) {
+        sd_bus_message_set_auto_start(m, 0);
+        if (sd_bus_message_append(m, "u", action) >= 0 && sd_bus_call(bus, m, 2000000, &err, &reply) >= 0) {
+            int ok = 0;
+            if (sd_bus_message_read(reply, "b", &ok) >= 0) took = ok != 0;
+        }
+    }
+    sd_bus_error_free(&err);
+    sd_bus_message_unref(reply);
+    sd_bus_message_unref(m);
+    sd_bus_flush_close_unref(bus);
+    return took;
+}
+
+// Starts the tray app. 0 ok, 1 when there is no Wayland session to run in. When Redeye is
+// already running this asks it to show Settings and exits: there is one Redeye per session.
+int32_t redeye_menu_open(const uint8_t *version, size_t len) {
+    snprintf(g_version, sizeof g_version, "%.*s", (int)len, (const char *)version);
+    if (rl_ensure() != 0) return 1;
+    if (sd_bus_open_user(&g_bus) >= 0) {
+        int r = sd_bus_request_name(g_bus, BUS_NAME, 0);
+        if (r == -EEXIST || r == -EALREADY) {
+            sd_bus_flush_close_unref(g_bus);
+            g_bus = NULL;
+            exit(redeye_handoff(ACT_REOPEN) ? 0 : 1);
+        }
+        sd_bus_add_object_vtable(g_bus, NULL, BUS_PATH, BUS_NAME, app_vtable, NULL);
+    } else g_bus = NULL;
+    struct sigaction sa = { .sa_handler = on_signal };
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    // Started by hand (not by the session at login): the core shows Settings when the tray item
+    // is hidden, so there is always a sign that Redeye is running.
+    if (!getenv("REDEYE_LOGIN")) redeye_post_action(ACT_LAUNCHED, 1);
+    return 0;
+}
+
+// Blocks until a menu item, a window control or another Redeye asks for something.
+uint32_t redeye_menu_event(void) {
+    for (;;) {
+        if (g_signal) { tray_stop(); return ACT_QUIT; }
+        if (g_qhead != g_qtail) {
+            uint32_t a = g_queue[g_qhead];
+            g_qhead = (g_qhead + 1) % 64;
+            if (a == ACT_QUIT) tray_stop();
+            return a;
+        }
+        if (rl_dpy) wl_display_dispatch_pending(rl_dpy);
+        bus_drain(&g_bus); bus_drain(&g_tray);
+        if (g_qhead != g_qtail) continue;
+        // "Copied" on the bind line's button goes back to "Copy" after a moment.
+        int wait = -1;
+        if (st.copied_at && st.win.open) {
+            uint64_t age = now_ms() - st.copied_at;
+            if (age >= 4000) { st.copied_at = 0; settings_refresh(); } else wait = (int)(4000 - age) + 20;
+        }
+        if (ui_wait(wait) < 0) { tray_stop(); return ACT_QUIT; }   // the compositor is gone
+    }
+}
+
+// Lets a menu finish closing and our windows settle before a capture, so they are not in it.
+void redeye_menu_settle(void) { ui_wait_for(250); }
+
+// A short desktop notification ("640 x 400 px, copied").
+static uint32_t g_notify_id;
+static int notify_done(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    uint32_t id = 0;
+    if (!sd_bus_message_is_method_error(m, NULL) && sd_bus_message_read(m, "u", &id) >= 0) g_notify_id = id;
+    return 0;
+}
+void redeye_menu_flash(const uint8_t *text_, size_t len) {
+    if (!g_bus || len == 0) return;
+    char body[256];
+    snprintf(body, sizeof body, "%.*s", (int)len, (const char *)text_);
+    sd_bus_message *m = NULL;
+    int r = sd_bus_message_new_method_call(g_bus, &m, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                                           "org.freedesktop.Notifications", "Notify");
+    if (r >= 0) r = sd_bus_message_append(m, "susss", "Redeye", g_notify_id, "", "Redeye", body);
+    if (r >= 0) r = sd_bus_message_append(m, "as", 0);
+    if (r >= 0) r = sd_bus_message_append(m, "a{sv}", 2, "urgency", "y", 0, "transient", "b", 1);
+    if (r >= 0) r = sd_bus_message_append(m, "i", 2500);
+    if (r >= 0) sd_bus_call_async(g_bus, NULL, m, notify_done, NULL, 2000000);
+    sd_bus_message_unref(m);
+    sd_bus_flush(g_bus);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The folder picker: the desktop portal, or zenity / kdialog when there is no portal
+
+static struct { int done; uint32_t response; char path[4096]; } pick;
+static int hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+static void uri_to_path(const char *uri, char *out, size_t cap) {
+    out[0] = 0;
+    if (strncmp(uri, "file://", 7) != 0) return;
+    const char *p = uri + 7;
+    p = strchr(p, '/');   // skips a host name, if any
+    if (!p) return;
+    size_t n = 0;
+    for (; *p && n + 1 < cap; p++) {
+        if (*p == '%' && hex(p[1]) >= 0 && hex(p[2]) >= 0) { out[n++] = (char)(hex(p[1]) * 16 + hex(p[2])); p += 2; }
+        else out[n++] = *p;
+    }
+    out[n] = 0;
+}
+static int pick_response(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    pick.done = 1;
+    if (sd_bus_message_read(m, "u", &pick.response) < 0) { pick.response = 2; return 0; }
+    if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0) return 0;
+    while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
+        const char *key = NULL;
+        sd_bus_message_read(m, "s", &key);
+        if (key && !strcmp(key, "uris") && sd_bus_message_enter_container(m, 'v', "as") > 0) {
+            if (sd_bus_message_enter_container(m, 'a', "s") > 0) {
+                const char *uri = NULL;
+                if (sd_bus_message_read(m, "s", &uri) > 0 && uri) uri_to_path(uri, pick.path, sizeof pick.path);
+                while (sd_bus_message_read(m, "s", &uri) > 0) {}
+                sd_bus_message_exit_container(m);
+            }
+            sd_bus_message_exit_container(m);
+        } else sd_bus_message_skip(m, "v");
+        sd_bus_message_exit_container(m);
+    }
+    sd_bus_message_exit_container(m);
+    return 0;
+}
+// 1 picked (path in pick.path), 0 cancelled, -1 no usable portal.
+static int pick_with_portal(void) {
+    if (!g_bus) return -1;
+    const char *me = NULL;
+    if (sd_bus_get_unique_name(g_bus, &me) < 0 || !me) return -1;
+    char sender[128], token[48], handle[256];
+    snprintf(sender, sizeof sender, "%s", me + 1);
+    for (char *c = sender; *c; c++) if (*c == '.') *c = '_';
+    snprintf(token, sizeof token, "redeye%u", (unsigned)now_ms());
+    snprintf(handle, sizeof handle, "/org/freedesktop/portal/desktop/request/%s/%s", sender, token);
+    memset(&pick, 0, sizeof pick);
+    sd_bus_slot *slot = NULL;
+    if (sd_bus_match_signal(g_bus, &slot, NULL, handle, "org.freedesktop.portal.Request", "Response", pick_response, NULL) < 0) return -1;
+    sd_bus_message *m = NULL, *reply = NULL;
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    int r = sd_bus_message_new_method_call(g_bus, &m, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+                                           "org.freedesktop.portal.FileChooser", "OpenFile");
+    if (r >= 0) r = sd_bus_message_append(m, "ss", "", "Where should Redeye save screenshots?");
+    if (r >= 0) r = sd_bus_message_append(m, "a{sv}", 3, "handle_token", "s", token, "directory", "b", 1, "modal", "b", 1);
+    if (r >= 0) r = sd_bus_call(g_bus, m, 5000000, &err, &reply);
+    sd_bus_error_free(&err);
+    sd_bus_message_unref(reply);
+    sd_bus_message_unref(m);
+    if (r < 0) { sd_bus_slot_unref(slot); return -1; }
+    // The dialog is another program's window; keep ours alive while it is open.
+    while (!pick.done && !g_signal) if (ui_wait(500) < 0) break;
+    sd_bus_slot_unref(slot);
+    if (!pick.done) return 0;
+    if (pick.response == 2) return -1;            // the portal itself failed
+    return (pick.response == 0 && pick.path[0]) ? 1 : 0;
+}
+static int pick_with_tool(void) {
+    const char *cmd = NULL;
+    if (on_path("zenity")) cmd = "zenity --file-selection --directory --title='Where should Redeye save screenshots?' 2>/dev/null";
+    else if (on_path("kdialog")) cmd = "kdialog --getexistingdirectory \"$HOME\" 2>/dev/null";
+    if (!cmd) return -1;
+    FILE *p = popen(cmd, "r");
+    if (!p) return -1;
+    int fd = fileno(p);
+    size_t n = 0;
+    pick.path[0] = 0;
+    for (;;) {
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        if (poll(&pfd, 1, 100) > 0) {
+            ssize_t got = read(fd, pick.path + n, sizeof pick.path - 1 - n);
+            if (got <= 0) break;
+            n += (size_t)got;
+        }
+        ui_wait(0);
+    }
+    pclose(p);
+    while (n > 0 && (pick.path[n - 1] == '\n' || pick.path[n - 1] == '\r')) n--;
+    pick.path[n] = 0;
+    return n > 0 ? 1 : 0;
+}
+// Asks for a folder. Writes its path to `out` and returns its length; 0 when cancelled.
+int64_t redeye_choose_folder(uint8_t *out, size_t cap) {
+    int r = getenv("REDEYE_NO_PORTAL") ? -1 : pick_with_portal();
+    if (r < 0) r = pick_with_tool();
+    if (r <= 0) return 0;
+    size_t n = strlen(pick.path);
+    if (n == 0 || n > cap) return 0;
+    memcpy(out, pick.path, n);
+    return (int64_t)n;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Start at login: an XDG autostart entry (~/.config/autostart/redeye.desktop), which sessions
+// managed by systemd or uwsm, and most desktops, run at login
+
+static void autostart_file(char *out, size_t cap) {
+    const char *cfg = getenv("XDG_CONFIG_HOME");
+    if (cfg && *cfg) snprintf(out, cap, "%s/autostart/redeye.desktop", cfg);
+    else snprintf(out, cap, "%s/.config/autostart/redeye.desktop", home());
+}
+static int32_t autostart_enabled(void) {
+    char p[1100];
+    autostart_file(p, sizeof p);
+    return access(p, F_OK) == 0 ? 1 : 0;
+}
+int32_t redeye_login_enabled(void) { return autostart_enabled(); }
+int32_t redeye_login_set(int32_t on) {
+    char p[1100], dir[1100];
+    autostart_file(p, sizeof p);
+    if (!on) return (unlink(p) == 0 || errno == ENOENT) ? 0 : 1;
+    snprintf(dir, sizeof dir, "%s", p);
+    char *slash = strrchr(dir, '/');
+    if (slash) *slash = 0;
+    make_dirs(dir);
+    FILE *f = fopen(p, "w");
+    if (!f) return 1;
+    fprintf(f, "[Desktop Entry]\nType=Application\nName=Redeye\nComment=Screenshots, without accounts\n"
+               "Exec=env REDEYE_LOGIN=1 \"%s\" app\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", exe_path());
+    return fclose(f) == 0 ? 0 : 1;
+}
+
+// Global shortcuts belong to the compositor on Wayland: Settings shows the line to add there.
+int32_t redeye_shortcut_set(const uint8_t *spec, size_t len) { (void)spec; (void)len; return 0; }
+int64_t redeye_shortcut_take(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }

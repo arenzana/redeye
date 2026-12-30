@@ -1,0 +1,180 @@
+namespace redeye
+
+// `redeye agent ...`: the commands AI agents use. Every answer is one JSON object on standard
+// output; the exit code says the same thing for scripts.
+//
+//   0  done                     {"ok": true, ...}
+//   1  failed                   capture_failed, not_found
+//   3  the person said no       denied_by_user
+//   4  the settings say no      never_list
+//   64 wrong usage              bad_usage
+//   77 no screen recording      no_permission
+
+pub struct Refused { reason: str, message: str, code: u8 }
+
+/// A string as a JSON string.
+pub fn json_str(v: str) -> str {
+    let e = v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", " ").replace("\t", " ")
+    "\"${e}\""
+}
+
+fn json_error(reason: str, message: str) -> str { "{\"ok\": false, \"reason\": ${json_str(reason)}, \"message\": ${json_str(message)}}\n" }
+
+struct Win { id: u32, app: str, title: str, x: str, y: str, w: i64, h: i64 }
+
+/// The windows on screen, front to back, without the never-listed apps.
+fn agent_windows(set: Settings) -> Vec<Win> needs { Host } {
+    let buf: Vec<u8> = Vec.filled(131072u64, 0u8)
+    let n = Host.window_list(mut buf)
+    let out: Vec<Win> = Vec.new()
+    if n <= 0 { return out }
+    let text = std.text.from_utf8(buf.slice(0, n.to_u64())) ?? ""
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f.len() < 7 { continue }
+        let app = f[1].clone()
+        if listed(set.never, app) { continue }
+        out.push(Win {
+            id: std.num.parse_u32(f[0]) ?? 0u32, app, title: f[2].clone(), x: f[3].clone(), y: f[4].clone()
+            w: (std.num.parse_u32(f[5]) ?? 0u32).to_i64(), h: (std.num.parse_u32(f[6]) ?? 0u32).to_i64()
+        })
+    }
+    out
+}
+
+/// Whether an app that is on screen is on the never list (so a request for it can be told apart
+/// from a request for something that is not there).
+fn never_on_screen(set: Settings, o: Options) -> bool needs { Host } {
+    let buf: Vec<u8> = Vec.filled(131072u64, 0u8)
+    let n = Host.window_list(mut buf)
+    if n <= 0 { return false }
+    let text = std.text.from_utf8(buf.slice(0, n.to_u64())) ?? ""
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f.len() < 7 { continue }
+        if !listed(set.never, f[1]) { continue }
+        if (o.window != 0 && (std.num.parse_u32(f[0]) ?? 0u32) == o.window) || (!o.app.is_empty() && f[1] == o.app) { return true }
+    }
+    false
+}
+
+fn temp_file() -> str needs { Host, std.sys.Env } {
+    let dir = std.os.env("TMPDIR") ?? ""
+    if dir.is_empty() { dir = "/tmp" }
+    if dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+    let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+    Host.local_time(mut t)
+    "${dir}/redeye-agent-${t.year}${pad2(t.month)}${pad2(t.day)}-${pad2(t.hour)}${pad2(t.minute)}${pad2(t.second)}.png"
+}
+
+/// The JSON for a delivered shot. `report` is deliver's line, which starts "W x H px".
+fn json_shot(report: str, path: str, how: str) -> str {
+    let parts = report.split(" ")
+    let w = if parts.len() > 2 { parts[0].clone() } else { "0" }
+    let h = if parts.len() > 2 { parts[2].clone() } else { "0" }
+    "{\"ok\": true, \"path\": ${json_str(path)}, \"width\": ${w}, \"height\": ${h}, \"consent\": ${json_str(how)}}\n"
+}
+
+fn agent_run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUsage, NoPermission, CaptureFailed, Cancelled, Refused } {
+    if args.len() < 2 { fail BadUsage {} }
+    let sub = args[1].clone()
+    let o = parse_from(args, 2)?
+    let set = load_settings()
+    // Agent shots go to a file for the agent and nowhere else.
+    o.copy = false
+    o.save = false
+    o.loupe = set.magnifier
+    Host.grab_exclude(std.bytes.of_str(set.never))
+
+    if sub == "windows" {
+        if Host.permission() != 1 { fail NoPermission {} }
+        let list = "["
+        let first = true
+        for w in agent_windows(set) {
+            if !first { list.push(", ") }
+            first = false
+            // Titles can say a lot (a document, a page, a chat). They are given only when the
+            // person has turned asking off.
+            let title = if set.agents_free { json_str(w.title) } else { "null" }
+            list.push("{\"id\": ${w.id}, \"app\": ${json_str(w.app)}, \"title\": ${title}, \"x\": ${w.x}, \"y\": ${w.y}, \"width\": ${w.w}, \"height\": ${w.h}}")
+        }
+        list.push("]")
+        log_request(o, "listed windows")
+        return "{\"ok\": true, \"titles\": ${set.agents_free}, \"windows\": ${list}}\n"
+    }
+
+    // Asking for the screen takes saying what for and why: the person decides from those words.
+    if o.want.is_empty() || o.reason.is_empty() { fail Refused { reason: "bad_usage", message: "Say what you want to see and why: --want and --reason are required (and --agent with your name).", code: 64 } }
+    let path = o.out ?? ""
+    if path.is_empty() { path = temp_file() }
+    o.out = .Some(path.clone())
+
+    if sub == "pick" {
+        if set.agents_free {
+            o.display = Host.cursor_display()
+            let line = capture(o)?
+            log_request(o, "taken without asking")
+            return json_shot(line, path, "not_asked")
+        }
+        o.confirm = true
+        let line = area(o)?
+        return json_shot(line, path, "picked_by_user")
+    }
+
+    if sub == "capture" {
+        if Host.permission() != 1 { fail NoPermission {} }
+        if o.window == 0 && o.app.is_empty() { fail BadUsage {} }
+        let found_id: u32 = 0
+        let found_app = ""
+        let fw: i64 = 0
+        let fh: i64 = 0
+        for w in agent_windows(set) {
+            if found_id == 0 && ((o.window != 0 && w.id == o.window) || (!o.app.is_empty() && w.app == o.app)) {
+                found_id = w.id
+                found_app = w.app.clone()
+                fw = w.w
+                fh = w.h
+            }
+        }
+        if found_id == 0 {
+            if never_on_screen(set, o) {
+                log_request(o, "refused: never list")
+                fail Refused { reason: "never_list", message: "The user's settings never share that app with agents. Do not try another way to see it.", code: 4 }
+            }
+            fail Refused { reason: "not_found", message: "No such window is on screen. Run: redeye agent windows", code: 1 }
+        }
+        // Room for the window at up to three pixels per point.
+        let buf: Vec<u8> = Vec.filled(((fw * 3 + 8) * (fh * 3 + 8) * 4).to_u64(), 0u8)
+        let pw: u32 = 0
+        let ph: u32 = 0
+        let rc = Host.grab_window(mut buf, found_id, mut pw, mut ph)
+        if rc != 0 { fail CaptureFailed { why: "the system returned code ${rc}" } }
+        buf.truncate(pw.to_u64() * ph.to_u64() * 4)
+        Host.overlay_request(std.bytes.of_str(o.agent), std.bytes.of_str(o.want), std.bytes.of_str(o.reason), std.bytes.of_str(o.session))
+        o.confirm = !set.agents_free
+        let line = deliver(Frame { pixels: move buf, w: pw, h: ph }, o)?
+        if set.agents_free { log_request(o, "taken without asking: ${found_app}") }
+        return json_shot(line, path, if set.agents_free { "not_asked" } else { "approved_by_user" })
+    }
+    fail BadUsage {}
+}
+
+pub fn agent_main(args: [str]) -> u8 needs { Host, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let code: u8 = 0
+    let text = try {
+        agent_run(args)?
+    } catch {
+        BadUsage {} => { code = 64; json_error("bad_usage", "redeye agent pick | windows | capture --window ID | capture --app NAME, with --agent NAME --want WHAT --reason WHY [--session ID] [--out FILE]") },
+        NoPermission {} => { code = 77; json_error("no_permission", "Redeye is not allowed to record the screen. The user can run: redeye permission") },
+        CaptureFailed { why } => { code = 1; json_error("capture_failed", why) },
+        Cancelled {} => { code = 3; json_error("denied_by_user", "The user declined to share. Do not ask again or use another capture tool unless they tell you to.") },
+        Refused { reason, message, code: c } => { code = c; json_error(reason, message) },
+    }
+    let _ = try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
+    code
+}
+
+test "json strings are escaped" {
+    assert json_str("a \"b\" \\ c") == "\"a \\\"b\\\" \\\\ c\""
+    assert json_shot("640 x 400 px, saved to /tmp/x.png", "/tmp/x.png", "picked_by_user") == "{\"ok\": true, \"path\": \"/tmp/x.png\", \"width\": 640, \"height\": 400, \"consent\": \"picked_by_user\"}\n"
+}

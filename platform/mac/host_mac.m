@@ -47,10 +47,16 @@ int32_t redeye_display_info(uint32_t index, int64_t *x, int64_t *y, int64_t *w, 
     return 0;
 }
 
+int redeye_grab_has_exclusions(void);
+int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
+                             uint32_t *out_w, uint32_t *out_h);
+
 // Captures a rect given in points into straight RGBA, top row first, and reports the pixel size.
 // 0 ok, 1 unsupported system, 2 timed out, 3 capture failed (usually no permission), 4 buffer too small.
 int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
+    // Apps on the never-capture list are left out of the picture itself.
+    if (redeye_grab_has_exclusions()) return redeye_grab_filtered(buf, len, x, y, w, h, out_w, out_h);
     if (@available(macOS 15.2, *)) {
         __block CGImageRef img = NULL;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);

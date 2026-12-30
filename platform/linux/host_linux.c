@@ -32,6 +32,8 @@
 #include "protocols/wlr-data-control-unstable-v1.h"
 #include "protocols/xdg-output-unstable-v1.h"
 #include "protocols/viewporter.h"
+#include "protocols/xdg-shell.h"
+#include "redeye_linux.h"
 
 typedef struct { uint32_t kind, key; double x, y; } RedeyeEvent;
 typedef struct { uint32_t year, month, day, hour, minute, second; } RedeyeStamp;
@@ -40,58 +42,54 @@ enum { KEY_ESCAPE = 1, KEY_SPACE = 2 };
 enum { EVDEV_ESC = 1, EVDEV_SPACE = 57, BTN_LEFT_ = 0x110, BTN_RIGHT_ = 0x111 };
 
 // REDEYE_DEBUG=1 prints input and surface events to stderr.
-static int dbg(void) { static int v = -1; if (v < 0) v = getenv("REDEYE_DEBUG") != NULL; return v; }
+int rl_debug(void);
+static int dbg(void) { return rl_debug(); }
+int rl_debug(void) { static int v = -1; if (v < 0) v = getenv("REDEYE_DEBUG") != NULL; return v; }
 
 // ---------------------------------------------------------------------------------------------
 // Connection and outputs
 
-#define MAX_OUTPUTS 16
-typedef struct {
-    struct wl_output *out;
-    struct zxdg_output_v1 *xdg;
-    int32_t lx, ly, lw, lh;      // logical geometry (xdg-output)
-    int32_t mode_w, mode_h, px, py, int_scale, transform;
-    char name[64];
-} Output;
-
-static struct wl_display *g_dpy;
+struct wl_display *rl_dpy;
 static struct wl_registry *g_reg;
-static struct wl_compositor *g_comp;
-static struct wl_shm *g_shm;
-static struct wl_seat *g_seat;
+struct wl_compositor *rl_comp;
+struct wl_shm *rl_shm;
+struct wl_seat *rl_seat;
 static struct zxdg_output_manager_v1 *g_xdg_mgr;
-static struct zwlr_layer_shell_v1 *g_layer_shell;
+struct zwlr_layer_shell_v1 *rl_layer_shell;
 static struct zwlr_screencopy_manager_v1 *g_screencopy;
 static uint32_t g_screencopy_ver;
-static struct wp_viewporter *g_viewporter;
-static Output g_out[MAX_OUTPUTS];
-static int g_nout;
+struct wp_viewporter *rl_viewporter;
+struct xdg_wm_base *rl_wm_base;
+struct wl_data_device_manager *rl_data_mgr;
+RlOutput rl_out[RL_MAX_OUTPUTS];
+int rl_nout;
+int rl_last_output;
 
 static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph,
                          int32_t sub, const char *make, const char *model, int32_t transform) {
     (void)o; (void)pw; (void)ph; (void)sub; (void)make; (void)model;
-    Output *u = d; u->px = x; u->py = y; u->transform = transform;
+    RlOutput *u = d; u->px = x; u->py = y; u->transform = transform;
 }
 static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t refresh) {
     (void)o; (void)refresh;
-    Output *u = d;
+    RlOutput *u = d;
     if (flags & WL_OUTPUT_MODE_CURRENT) { u->mode_w = w; u->mode_h = h; }
 }
 static void out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
-static void out_scale(void *d, struct wl_output *o, int32_t f) { (void)o; ((Output *)d)->int_scale = f; }
+static void out_scale(void *d, struct wl_output *o, int32_t f) { (void)o; ((RlOutput *)d)->int_scale = f; }
 static void out_name(void *d, struct wl_output *o, const char *name) {
-    (void)o; snprintf(((Output *)d)->name, sizeof ((Output *)d)->name, "%s", name);
+    (void)o; snprintf(((RlOutput *)d)->name, sizeof ((RlOutput *)d)->name, "%s", name);
 }
 static void out_desc(void *d, struct wl_output *o, const char *s) { (void)d; (void)o; (void)s; }
 static const struct wl_output_listener out_listener = {
     out_geometry, out_mode, out_done, out_scale, out_name, out_desc,
 };
 
-static void xo_pos(void *d, struct zxdg_output_v1 *x, int32_t lx, int32_t ly) { (void)x; Output *u = d; u->lx = lx; u->ly = ly; }
-static void xo_size(void *d, struct zxdg_output_v1 *x, int32_t w, int32_t h) { (void)x; Output *u = d; u->lw = w; u->lh = h; }
+static void xo_pos(void *d, struct zxdg_output_v1 *x, int32_t lx, int32_t ly) { (void)x; RlOutput *u = d; u->lx = lx; u->ly = ly; }
+static void xo_size(void *d, struct zxdg_output_v1 *x, int32_t w, int32_t h) { (void)x; RlOutput *u = d; u->lw = w; u->lh = h; }
 static void xo_done(void *d, struct zxdg_output_v1 *x) { (void)d; (void)x; }
 static void xo_name(void *d, struct zxdg_output_v1 *x, const char *name) {
-    (void)x; Output *u = d;
+    (void)x; RlOutput *u = d;
     if (!u->name[0]) snprintf(u->name, sizeof u->name, "%s", name);
 }
 static void xo_desc(void *d, struct zxdg_output_v1 *x, const char *s) { (void)d; (void)x; (void)s; }
@@ -99,25 +97,25 @@ static const struct zxdg_output_v1_listener xo_listener = { xo_pos, xo_size, xo_
 
 // Keyboards and pointers come and go (a dock, a virtual keyboard): follow the seat's capabilities.
 static uint32_t g_caps;
-static void ov_sync_input(void);
-static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) { (void)d; (void)seat; g_caps = caps; ov_sync_input(); }
+static void sync_input(void);
+static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) { (void)d; (void)seat; g_caps = caps; sync_input(); }
 static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d; (void)seat; (void)name; }
 static const struct wl_seat_listener seat_listener = { seat_caps, seat_name };
 
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
     (void)d;
     if (!strcmp(iface, wl_compositor_interface.name)) {
-        g_comp = wl_registry_bind(r, name, &wl_compositor_interface, ver < 4 ? ver : 4);
+        rl_comp = wl_registry_bind(r, name, &wl_compositor_interface, ver < 4 ? ver : 4);
     } else if (!strcmp(iface, wl_shm_interface.name)) {
-        g_shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+        rl_shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
     } else if (!strcmp(iface, wl_seat_interface.name)) {
-        if (!g_seat) {
-            g_seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5);
-            wl_seat_add_listener(g_seat, &seat_listener, NULL);
+        if (!rl_seat) {
+            rl_seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5);
+            wl_seat_add_listener(rl_seat, &seat_listener, NULL);
         }
     } else if (!strcmp(iface, wl_output_interface.name)) {
-        if (g_nout < MAX_OUTPUTS) {
-            Output *u = &g_out[g_nout++];
+        if (rl_nout < RL_MAX_OUTPUTS) {
+            RlOutput *u = &rl_out[rl_nout++];
             memset(u, 0, sizeof *u);
             u->int_scale = 1;
             u->out = wl_registry_bind(r, name, &wl_output_interface, ver < 4 ? ver : 4);
@@ -126,42 +124,48 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
     } else if (!strcmp(iface, zxdg_output_manager_v1_interface.name)) {
         g_xdg_mgr = wl_registry_bind(r, name, &zxdg_output_manager_v1_interface, ver < 3 ? ver : 3);
     } else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name)) {
-        g_layer_shell = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
+        rl_layer_shell = wl_registry_bind(r, name, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
     } else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name)) {
         g_screencopy_ver = ver < 3 ? ver : 3;
         g_screencopy = wl_registry_bind(r, name, &zwlr_screencopy_manager_v1_interface, g_screencopy_ver);
+    } else if (!strcmp(iface, xdg_wm_base_interface.name)) {
+        rl_wm_base = wl_registry_bind(r, name, &xdg_wm_base_interface, ver < 2 ? ver : 2);
+    } else if (!strcmp(iface, wl_data_device_manager_interface.name)) {
+        rl_data_mgr = wl_registry_bind(r, name, &wl_data_device_manager_interface, ver < 3 ? ver : 3);
     } else if (!strcmp(iface, wp_viewporter_interface.name)) {
-        g_viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
+        rl_viewporter = wl_registry_bind(r, name, &wp_viewporter_interface, 1);
     }
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
 static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
 
+static int ensure(void);
+int rl_ensure(void) { return ensure(); }
 // Connects once. 0 when a Wayland session with at least one output is there.
 static int ensure(void) {
     static int tried, ok;
     if (tried) return ok ? 0 : 1;
     tried = 1;
-    g_dpy = wl_display_connect(NULL);
-    if (!g_dpy) return 1;
-    g_reg = wl_display_get_registry(g_dpy);
+    rl_dpy = wl_display_connect(NULL);
+    if (!rl_dpy) return 1;
+    g_reg = wl_display_get_registry(rl_dpy);
     wl_registry_add_listener(g_reg, &reg_listener, NULL);
-    wl_display_roundtrip(g_dpy);
+    wl_display_roundtrip(rl_dpy);
     if (g_xdg_mgr) {
-        for (int i = 0; i < g_nout; i++) {
-            g_out[i].xdg = zxdg_output_manager_v1_get_xdg_output(g_xdg_mgr, g_out[i].out);
-            zxdg_output_v1_add_listener(g_out[i].xdg, &xo_listener, &g_out[i]);
+        for (int i = 0; i < rl_nout; i++) {
+            rl_out[i].xdg = zxdg_output_manager_v1_get_xdg_output(g_xdg_mgr, rl_out[i].out);
+            zxdg_output_v1_add_listener(rl_out[i].xdg, &xo_listener, &rl_out[i]);
         }
     }
-    wl_display_roundtrip(g_dpy);
-    for (int i = 0; i < g_nout; i++) {
-        Output *u = &g_out[i];
+    wl_display_roundtrip(rl_dpy);
+    for (int i = 0; i < rl_nout; i++) {
+        RlOutput *u = &rl_out[i];
         if (u->lw <= 0 || u->lh <= 0) {   // no xdg-output: derive from the mode and integer scale
             int s = u->int_scale > 0 ? u->int_scale : 1;
             u->lx = u->px; u->ly = u->py; u->lw = u->mode_w / s; u->lh = u->mode_h / s;
         }
     }
-    ok = g_nout > 0 && g_comp && g_shm;
+    ok = rl_nout > 0 && rl_comp && rl_shm;
     return ok ? 0 : 1;
 }
 
@@ -169,11 +173,11 @@ int32_t redeye_permission(void) { return 1; }
 int32_t redeye_request_permission(void) { return 1; }
 int32_t redeye_in_bundle(void) { return 0; }
 
-int32_t redeye_display_count(void) { return ensure() ? 0 : g_nout; }
+int32_t redeye_display_count(void) { return ensure() ? 0 : rl_nout; }
 
 int32_t redeye_display_info(uint32_t index, int64_t *x, int64_t *y, int64_t *w, int64_t *h, double *scale) {
-    if (ensure() || index >= (uint32_t)g_nout) return 1;
-    Output *u = &g_out[index];
+    if (ensure() || index >= (uint32_t)rl_nout) return 1;
+    RlOutput *u = &rl_out[index];
     *x = u->lx; *y = u->ly; *w = u->lw; *h = u->lh;
     // A rotated output reports its mode unrotated; compare the matching sides.
     int mw = u->mode_w, lw = u->lw;
@@ -185,6 +189,8 @@ int32_t redeye_display_info(uint32_t index, int64_t *x, int64_t *y, int64_t *w, 
 // ---------------------------------------------------------------------------------------------
 // Shared memory buffers
 
+static int shm_file(size_t size);
+int rl_shm_file(size_t size) { return shm_file(size); }
 static int shm_file(size_t size) {
     int fd = memfd_create("redeye", MFD_CLOEXEC);
     if (fd < 0) return -1;
@@ -210,7 +216,7 @@ static void shot_start_copy(Shot *s, struct zwlr_screencopy_frame_v1 *f) {
     if (fd < 0) { s->failed = 1; return; }
     s->data = mmap(NULL, s->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (s->data == MAP_FAILED) { s->data = NULL; close(fd); s->failed = 1; return; }
-    struct wl_shm_pool *pool = wl_shm_create_pool(g_shm, fd, (int32_t)s->size);
+    struct wl_shm_pool *pool = wl_shm_create_pool(rl_shm, fd, (int32_t)s->size);
     s->buffer = wl_shm_pool_create_buffer(pool, 0, (int32_t)s->w, (int32_t)s->h, (int32_t)s->stride, s->format);
     wl_shm_pool_destroy(pool);
     close(fd);
@@ -266,31 +272,32 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     if (ensure() || !g_screencopy) return 1;
     if (w <= 0 || h <= 0) return 3;
     // The output that holds the middle of the rectangle; else the first one it touches.
-    Output *u = NULL;
+    RlOutput *u = NULL;
     int64_t mx = x + w / 2, my = y + h / 2;
-    for (int i = 0; i < g_nout && !u; i++) {
-        Output *c = &g_out[i];
+    for (int i = 0; i < rl_nout && !u; i++) {
+        RlOutput *c = &rl_out[i];
         if (mx >= c->lx && mx < c->lx + c->lw && my >= c->ly && my < c->ly + c->lh) u = c;
     }
-    for (int i = 0; i < g_nout && !u; i++) {
-        Output *c = &g_out[i];
+    for (int i = 0; i < rl_nout && !u; i++) {
+        RlOutput *c = &rl_out[i];
         if (x < c->lx + c->lw && x + w > c->lx && y < c->ly + c->lh && y + h > c->ly) u = c;
     }
     if (!u) return 3;
+    rl_last_output = (int)(u - rl_out);
 
     Shot s = {0};
     struct zwlr_screencopy_frame_v1 *f = zwlr_screencopy_manager_v1_capture_output(g_screencopy, 0, u->out);
     zwlr_screencopy_frame_v1_add_listener(f, &sc_listener, &s);
-    wl_display_flush(g_dpy);
+    wl_display_flush(rl_dpy);
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = 0;
     while (!s.done && !s.failed) {
-        struct pollfd pfd = { wl_display_get_fd(g_dpy), POLLIN, 0 };
-        while (wl_display_prepare_read(g_dpy) != 0) wl_display_dispatch_pending(g_dpy);
-        wl_display_flush(g_dpy);
+        struct pollfd pfd = { wl_display_get_fd(rl_dpy), POLLIN, 0 };
+        while (wl_display_prepare_read(rl_dpy) != 0) wl_display_dispatch_pending(rl_dpy);
+        wl_display_flush(rl_dpy);
         int pr = poll(&pfd, 1, 500);
-        if (pr > 0) wl_display_read_events(g_dpy); else wl_display_cancel_read(g_dpy);
-        if (wl_display_dispatch_pending(g_dpy) < 0) { s.failed = 1; break; }
+        if (pr > 0) wl_display_read_events(rl_dpy); else wl_display_cancel_read(rl_dpy);
+        if (wl_display_dispatch_pending(rl_dpy) < 0) { s.failed = 1; break; }
         struct timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
         if (t1.tv_sec - t0.tv_sec >= 5) { rc = 2; break; }
     }
@@ -321,14 +328,14 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     if (s.buffer) wl_buffer_destroy(s.buffer);
     if (s.data) munmap(s.data, s.size);
     zwlr_screencopy_frame_v1_destroy(f);
-    wl_display_flush(g_dpy);
+    wl_display_flush(rl_dpy);
     return rc;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Clipboard (data-control), served by a background process until something else is copied
 
-typedef struct { const uint8_t *png; size_t len; int cancelled; struct zwlr_data_control_manager_v1 *mgr; struct wl_seat *seat; } Clip;
+typedef struct { const uint8_t *png; size_t len; int cancelled; const char *mime; struct zwlr_data_control_manager_v1 *mgr; struct wl_seat *seat; } Clip;
 
 static void clip_send(void *d, struct zwlr_data_control_source_v1 *src, const char *mime, int32_t fd) {
     (void)src; (void)mime;
@@ -356,8 +363,8 @@ static const struct wl_registry_listener clip_reg_listener = { clip_global, reg_
 
 // Runs in the background process. Reports through `ready_fd`: 'k' once the selection is ours,
 // 'n' if it cannot be.
-static void clip_serve(const uint8_t *png, size_t len, int ready_fd) {
-    Clip c = { png, len, 0, NULL, NULL };
+static void clip_serve(const char *mime, const uint8_t *png, size_t len, int ready_fd) {
+    Clip c = { png, len, 0, mime, NULL, NULL };
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) { (void)!write(ready_fd, "n", 1); _exit(1); }
     struct wl_registry *reg = wl_display_get_registry(dpy);
@@ -367,7 +374,11 @@ static void clip_serve(const uint8_t *png, size_t len, int ready_fd) {
     struct zwlr_data_control_device_v1 *dev = zwlr_data_control_manager_v1_get_data_device(c.mgr, c.seat);
     struct zwlr_data_control_source_v1 *src = zwlr_data_control_manager_v1_create_data_source(c.mgr);
     zwlr_data_control_source_v1_add_listener(src, &clip_listener, &c);
-    zwlr_data_control_source_v1_offer(src, "image/png");
+    zwlr_data_control_source_v1_offer(src, mime);
+    if (!strncmp(mime, "text/plain", 10)) {
+        zwlr_data_control_source_v1_offer(src, "text/plain");
+        zwlr_data_control_source_v1_offer(src, "UTF8_STRING");
+    }
     zwlr_data_control_device_v1_set_selection(dev, src);
     if (wl_display_roundtrip(dpy) < 0) { (void)!write(ready_fd, "n", 1); _exit(1); }
     (void)!write(ready_fd, "k", 1);
@@ -376,21 +387,23 @@ static void clip_serve(const uint8_t *png, size_t len, int ready_fd) {
     _exit(0);
 }
 
-static int clip_wl_copy(const uint8_t *png, size_t len) {
+static int clip_wl_copy(const char *mime, const uint8_t *png, size_t len) {
     if (access("/usr/bin/wl-copy", X_OK) != 0 && access("/usr/local/bin/wl-copy", X_OK) != 0) return 1;
-    FILE *p = popen("wl-copy --type image/png", "w");
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "wl-copy --type '%s'", mime);
+    FILE *p = popen(cmd, "w");
     if (!p) return 1;
     size_t n = fwrite(png, 1, len, p);
     int st = pclose(p);
     return (n == len && st == 0) ? 0 : 1;
 }
 
-int32_t redeye_copy_png(const uint8_t *png, size_t len) {
+int rl_copy(const char *mime, const uint8_t *png, size_t len) {
     int pipefd[2];
-    if (getenv("REDEYE_CLIPBOARD_WLCOPY") || pipe(pipefd) != 0) return clip_wl_copy(png, len);
+    if (getenv("REDEYE_CLIPBOARD_WLCOPY") || pipe(pipefd) != 0) return clip_wl_copy(mime, png, len);
     signal(SIGPIPE, SIG_IGN);
     pid_t pid = fork();
-    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); return clip_wl_copy(png, len); }
+    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); return clip_wl_copy(mime, png, len); }
     if (pid == 0) {
         // Fork twice so the server is not our child and outlives us without becoming a zombie.
         pid_t inner = fork();
@@ -400,7 +413,7 @@ int32_t redeye_copy_png(const uint8_t *png, size_t len) {
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
         for (int fd = 3; fd < 256; fd++) if (fd != pipefd[1]) close(fd);
-        clip_serve(png, len, pipefd[1]);
+        clip_serve(mime, png, len, pipefd[1]);
         _exit(0);
     }
     close(pipefd[1]);
@@ -411,8 +424,10 @@ int32_t redeye_copy_png(const uint8_t *png, size_t len) {
     if (poll(&pfd, 1, 3000) > 0) (void)!read(pipefd[0], &ok, 1);
     close(pipefd[0]);
     if (ok == 'k') return 0;
-    return clip_wl_copy(png, len);
+    return clip_wl_copy(mime, png, len);
 }
+
+int32_t redeye_copy_png(const uint8_t *png, size_t len) { return rl_copy("image/png", png, len); }
 
 // ---------------------------------------------------------------------------------------------
 // Files and time
@@ -578,8 +593,8 @@ uint32_t redeye_cursor_display(void) {
     if (!r) return 0;
     double cx = js_num(js_get(r, "x"), -1e9), cy = js_num(js_get(r, "y"), -1e9);
     free(r);
-    for (int i = 0; i < g_nout; i++) {
-        Output *u = &g_out[i];
+    for (int i = 0; i < rl_nout; i++) {
+        RlOutput *u = &rl_out[i];
         if (cx >= u->lx && cx < u->lx + u->lw && cy >= u->ly && cy < u->ly + u->lh) return (uint32_t)i;
     }
     return 0;
@@ -595,8 +610,8 @@ static int win_cmp(const void *a, const void *b) {
 // Windows on display `index`, front to back, as x,y,w,h in points relative to that display.
 // Returns how many were written (at most cap / 4). Hyprland only; elsewhere none.
 int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
-    if (ensure() || index >= (uint32_t)g_nout) return 0;
-    Output *u = &g_out[index];
+    if (ensure() || index >= (uint32_t)rl_nout) return 0;
+    RlOutput *u = &rl_out[index];
     char *mons = hypr_request("j/monitors");
     if (!mons) return 0;
     const char *mon = NULL;
@@ -654,15 +669,10 @@ typedef struct { struct wl_buffer *buf; void *data; size_t size; int busy; cairo
 
 static struct {
     int open, configured, closed;
-    Output *out;
+    RlOutput *out;
     struct wl_surface *surf;
     struct zwlr_layer_surface_v1 *layer;
     struct wp_viewport *viewport;
-    struct wl_pointer *pointer;
-    struct wl_keyboard *keyboard;
-    struct wl_surface *cursor_surf;
-    struct wl_cursor_theme *cursor_theme;
-    struct wl_cursor *cursor;
     struct wl_callback *frame_cb;
     uint32_t pw, ph;          // buffer size in pixels (the frozen frame's size)
     int32_t lw, lh;           // surface size in logical points
@@ -719,6 +729,193 @@ static void chip(cairo_t *cr, const char *text, double x, double y, const char *
     g_object_unref(lay);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The agent request card: who is asking for a screenshot, what they want and why, drawn next to
+// the pointer while the person picks. What the agent says about itself is labeled as said; what
+// Redeye found out by looking at the calling process is labeled as seen.
+
+static char rq_agent[128], rq_want[400], rq_reason[600], rq_session[200];
+static void rq_copy(char *dst, size_t cap, const uint8_t *p, size_t n) {
+    if (!p) n = 0;
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, p, n);
+    dst[n] = 0;
+    // A cut can land inside a UTF-8 character: drop the broken tail. Anything still invalid is
+    // not shown at all.
+    for (int i = 0; i < 4 && n > 0 && !g_utf8_validate(dst, -1, NULL); i++) dst[--n] = 0;
+    if (!g_utf8_validate(dst, -1, NULL)) dst[0] = 0;
+}
+// Called before the overlay opens. All empty: an ordinary capture, no card.
+void redeye_overlay_request(const uint8_t *a, size_t an, const uint8_t *w, size_t wn,
+                            const uint8_t *r, size_t rn, const uint8_t *s, size_t sn) {
+    rq_copy(rq_agent, sizeof rq_agent, a, an);
+    rq_copy(rq_want, sizeof rq_want, w, wn);
+    rq_copy(rq_reason, sizeof rq_reason, r, rn);
+    rq_copy(rq_session, sizeof rq_session, s, sn);
+}
+static int rq_active(void) { return rq_agent[0] || rq_want[0] || rq_reason[0] || rq_session[0]; }
+
+// The chain of programs that started this one, nearest first, up to the login session.
+static void caller_chain(char *out, size_t cap) {
+    out[0] = 0;
+    size_t n = 0;
+    char last[64] = "";
+    pid_t pid = getppid();
+    for (int i = 0; i < 8 && pid > 1; i++) {
+        char path[64], name[64] = "", stat[512];
+        snprintf(path, sizeof path, "/proc/%d/comm", (int)pid);
+        FILE *f = fopen(path, "r");
+        if (f) { if (fgets(name, sizeof name, f)) name[strcspn(name, "\n")] = 0; fclose(f); }
+        snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+        f = fopen(path, "r");
+        if (!f) break;
+        size_t got = fread(stat, 1, sizeof stat - 1, f);
+        fclose(f);
+        stat[got] = 0;
+        // The parent pid is the second field after the name, which ends at the last ")".
+        char *close_paren = strrchr(stat, ')');
+        int ppid = 0;
+        if (!close_paren || sscanf(close_paren + 1, " %*c %d", &ppid) != 1) break;
+        if (name[0] && strcmp(name, last) != 0 && g_utf8_validate(name, -1, NULL)) {
+            int w = snprintf(out + n, cap - n, "%s%s", n ? "  \u2039  " : "", name);
+            if (w < 0 || (size_t)w >= cap - n) { out[n] = 0; break; }
+            n += (size_t)w;
+            snprintf(last, sizeof last, "%s", name);
+        }
+        pid = (pid_t)ppid;
+    }
+    if (!out[0]) snprintf(out, cap, "unknown");
+}
+static void caller_folder(char *out, size_t cap) {
+    char buf[4096];
+    out[0] = 0;
+    if (!getcwd(buf, sizeof buf)) return;
+    const char *h = getenv("HOME");
+    size_t hl = h ? strlen(h) : 0;
+    if (hl > 1 && !strncmp(buf, h, hl) && (buf[hl] == '/' || buf[hl] == 0)) snprintf(out, cap, "~%s", buf + hl);
+    else snprintf(out, cap, "%s", buf);
+}
+// "chain\nfolder" for the log. Returns the length, or -1 when it does not fit.
+int64_t redeye_caller(uint8_t *out, size_t cap) {
+    char chain[600], folder[4100], both[4800];
+    caller_chain(chain, sizeof chain);
+    caller_folder(folder, sizeof folder);
+    int n = snprintf(both, sizeof both, "%s\n%s", chain, folder);
+    if (n < 0 || (size_t)n > cap || (size_t)n >= sizeof both) return -1;
+    memcpy(out, both, (size_t)n);
+    return n;
+}
+
+#define RQ_W 340.0
+#define RQ_PAD 16.0
+static void rq_color(cairo_t *cr, uint32_t c) {
+    cairo_set_source_rgb(cr, ((c >> 16) & 0xFF) / 255.0, ((c >> 8) & 0xFF) / 255.0, (c & 0xFF) / 255.0);
+}
+// One piece of card text at x,y, at most `max_lines` lines of width w. Returns its height.
+static double rq_text(cairo_t *cr, int draw, const char *str, double x, double y, double w, const char *family, double size,
+                      PangoWeight weight, uint32_t color, int max_lines, int middle) {
+    PangoLayout *lay = pango_cairo_create_layout(cr);
+    PangoFontDescription *fd = pango_font_description_new();
+    pango_font_description_set_family(fd, family);
+    pango_font_description_set_absolute_size(fd, size * PANGO_SCALE);
+    pango_font_description_set_weight(fd, weight);
+    pango_layout_set_font_description(lay, fd);
+    pango_layout_set_width(lay, (int)(w * PANGO_SCALE));
+    pango_layout_set_wrap(lay, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_height(lay, -max_lines);
+    pango_layout_set_ellipsize(lay, middle ? PANGO_ELLIPSIZE_MIDDLE : PANGO_ELLIPSIZE_END);
+    pango_layout_set_spacing(lay, 2 * PANGO_SCALE);
+    pango_layout_set_text(lay, str, -1);
+    int tw, th;
+    pango_layout_get_pixel_size(lay, &tw, &th);
+    if (draw) {
+        rq_color(cr, color);
+        cairo_move_to(cr, x, y);
+        pango_cairo_show_layout(cr, lay);
+    }
+    pango_font_description_free(fd);
+    g_object_unref(lay);
+    return th;
+}
+// Lays the card out with its corner at ox,oy; draws it when `draw` is set. Returns the height.
+static double rq_card(cairo_t *cr, double ox, double oy, int draw) {
+    const uint32_t white = 0xFFFFFF, soft = 0xB8BDC7, dim = 0x80858F, red = 0xFF5A5F, line = 0x2A2D33;
+    const char *sans = "Inter, sans-serif", *mono = "JetBrains Mono, JetBrainsMono Nerd Font, monospace";
+    double inner = RQ_W - 2 * RQ_PAD, x = ox + RQ_PAD, y = oy + RQ_PAD;
+    char buf[700];
+    y += rq_text(cr, draw, "SCREENSHOT REQUEST", x, y, inner, sans, 10, PANGO_WEIGHT_SEMIBOLD, red, 1, 1) + 6;
+    snprintf(buf, sizeof buf, "%s wants to see", rq_agent[0] ? rq_agent : "A program");
+    y += rq_text(cr, draw, buf, x, y, inner, sans, 13, PANGO_WEIGHT_NORMAL, soft, 1, 1) + 3;
+    y += rq_text(cr, draw, rq_want[0] ? rq_want : "part of your screen (it did not say what)", x, y, inner, sans, 15,
+                 PANGO_WEIGHT_SEMIBOLD, white, 3, 0) + 12;
+    y += rq_text(cr, draw, "Why", x, y, inner, sans, 11, PANGO_WEIGHT_MEDIUM, dim, 1, 1) + 3;
+    y += rq_text(cr, draw, rq_reason[0] ? rq_reason : "No reason given", x, y, inner, sans, 13, PANGO_WEIGHT_NORMAL,
+                 rq_reason[0] ? white : soft, 4, 0) + 12;
+    if (draw) { rq_color(cr, line); cairo_rectangle(cr, x, y, inner, 1); cairo_fill(cr); }
+    y += 11;
+    char chain[600], folder[4100];
+    caller_chain(chain, sizeof chain);
+    caller_folder(folder, sizeof folder);
+    const char *rows[3][2] = { { "Started by", chain }, { "Folder", folder }, { "Session", rq_session[0] ? rq_session : "not given" } };
+    for (int i = 0; i < 3; i++) {
+        rq_text(cr, draw, rows[i][0], x, y, 74, sans, 11, PANGO_WEIGHT_NORMAL, dim, 1, 1);
+        y += rq_text(cr, draw, rows[i][1], x + 78, y, inner - 78, mono, 11, PANGO_WEIGHT_NORMAL, soft, 1, 1) + 5;
+    }
+    y += 3;
+    y += rq_text(cr, draw, "Agent, request and session are what it says. Started by and folder are what Redeye sees.", x, y, inner,
+                 sans, 10, PANGO_WEIGHT_NORMAL, dim, 2, 0) + 12;
+    if (draw) { rq_color(cr, line); cairo_rectangle(cr, x, y, inner, 1); cairo_fill(cr); }
+    y += 10;
+    y += rq_text(cr, draw, "Drag or click to share only that.  Esc to refuse.", x, y, inner, sans, 12, PANGO_WEIGHT_MEDIUM, white, 1, 1) + RQ_PAD;
+    return y - oy;
+}
+// Draws the card beside the pointer: on the side the magnifier is not using, kept on screen.
+static void rq_draw(cairo_t *cr, double bw, double bh, double px, double py, int loupe_right) {
+    if (!rq_active()) return;
+    double h = rq_card(cr, 0, 0, 0);
+    double x = loupe_right ? px - 24 - RQ_W : px + 24;
+    if (x < 8) x = px + 24;
+    if (x + RQ_W > bw - 8) x = px - 24 - RQ_W;
+    if (x < 8) x = 8;
+    double y = py + 24;
+    if (y + h > bh - 8) y = py - 24 - h;
+    if (y < 8) y = 8;
+    double r = 10;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + RQ_W - r, y + r, r, -1.5708, 0);
+    cairo_arc(cr, x + RQ_W - r, y + h - r, r, 0, 1.5708);
+    cairo_arc(cr, x + r, y + h - r, r, 1.5708, 3.14159);
+    cairo_arc(cr, x + r, y + r, r, 3.14159, 4.71239);
+    cairo_close_path(cr);
+    cairo_set_source_rgba(cr, 0.09, 0.098, 0.11, 0.98);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgb(cr, 0.227, 0.243, 0.275);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    rq_card(cr, x, y, 1);
+}
+// Test aid: the card alone, as a PNG.
+int32_t redeye_request_snapshot(const uint8_t *path, size_t n) {
+    if (n == 0 || n >= 4096) return 1;
+    char p[4096];
+    memcpy(p, path, n); p[n] = 0;
+    cairo_surface_t *probe = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    cairo_t *pc = cairo_create(probe);
+    double h = rq_card(pc, 0, 0, 0);
+    cairo_destroy(pc); cairo_surface_destroy(probe);
+    double bw = RQ_W + 32 + 48, bh = h + 32 + 48;
+    cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)(bw * 2), (int)(bh * 2));
+    cairo_t *cr = cairo_create(cs);
+    cairo_scale(cr, 2, 2);
+    cairo_set_source_rgb(cr, 0.36, 0.38, 0.42);
+    cairo_paint(cr);
+    rq_draw(cr, bw, bh, 8, 0, 0);
+    cairo_destroy(cr);
+    cairo_status_t st = cairo_surface_write_to_png(cs, p);
+    cairo_surface_destroy(cs);
+    return st == CAIRO_STATUS_SUCCESS ? 0 : 1;
+}
+
 static void ov_paint(cairo_t *cr) {
     double sx = (double)ov.pw / (double)ov.lw, sy = (double)ov.ph / (double)ov.lh;   // pixels per point
     // The frozen frame, pixel for pixel.
@@ -751,10 +948,11 @@ static void ov_paint(cairo_t *cr) {
     }
 
     // Loupe: the frame around the pointer, eight times larger, unsmoothed.
+    int loupe_right = 1;
     if (ov.cx >= 0) {
         double cx = ov.cx, cy = ov.cy;
         double lx = cx + 24, ly = cy + 24;
-        if (lx + LOUPE > ov.lw - 8) lx = cx - 24 - LOUPE;
+        if (lx + LOUPE > ov.lw - 8) { lx = cx - 24 - LOUPE; loupe_right = 0; }
         if (ly + LOUPE + 34 > ov.lh - 8) ly = cy - 24 - LOUPE - 34;
         double mx = lx + LOUPE / 2, my = ly + LOUPE / 2;
         cairo_save(cr);
@@ -781,6 +979,14 @@ static void ov_paint(cairo_t *cr) {
         chip(cr, text, lx, ly + LOUPE + 8, "monospace", 12, 9, 5, 4, 1, 1, 1, 1);
     }
 
+    // An agent asked for this shot: say who, what and why, next to the pointer (which is tracked
+    // from the input even when the magnifier is off), on the side the magnifier does not use.
+    if (rq_active()) {
+        double px = ov.cx >= 0 ? ov.cx : ov.px, py = ov.cx >= 0 ? ov.cy : ov.py;
+        if (ov.cx < 0) loupe_right = px + 24 + LOUPE <= ov.lw - 8;
+        rq_draw(cr, ov.lw, ov.lh, px, py, loupe_right);
+    }
+
     // Key hints.
     chip(cr, "Drag an area     Click a window     Space  whole screen     Esc or right click  cancel",
          ov.lw / 2.0, ov.lh - 28 - 38, "sans", 13, 18, 10, 8, 0.835, 0.843, 0.863, 2);
@@ -799,7 +1005,7 @@ static OvBuf *ov_buffer(void) {
             if (fd < 0) return NULL;
             b->data = mmap(NULL, b->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
             if (b->data == MAP_FAILED) { b->data = NULL; close(fd); return NULL; }
-            struct wl_shm_pool *pool = wl_shm_create_pool(g_shm, fd, (int32_t)b->size);
+            struct wl_shm_pool *pool = wl_shm_create_pool(rl_shm, fd, (int32_t)b->size);
             b->buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)ov.pw, (int32_t)ov.ph, (int32_t)ov.pw * 4, WL_SHM_FORMAT_XRGB8888);
             wl_shm_pool_destroy(pool);
             close(fd);
@@ -831,7 +1037,7 @@ static void ov_draw(void) {
     ov.frame_cb = wl_surface_frame(ov.surf);
     wl_callback_add_listener(ov.frame_cb, &frame_listener, NULL);
     wl_surface_commit(ov.surf);
-    wl_display_flush(g_dpy);
+    wl_display_flush(rl_dpy);
 }
 static void ov_frame_done(void *d, struct wl_callback *cb, uint32_t t) {
     (void)d; (void)t;
@@ -851,36 +1057,80 @@ static void layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t s
 static void layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; ov.closed = 1; }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { layer_configure, layer_closed };
 
-static void set_cursor(uint32_t serial) {
-    if (!ov.pointer || !ov.cursor || !ov.cursor_surf) return;
-    struct wl_cursor_image *img = ov.cursor->images[0];
-    wl_pointer_set_cursor(ov.pointer, serial, ov.cursor_surf, (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
-    wl_surface_attach(ov.cursor_surf, wl_cursor_image_get_buffer(img), 0, 0);
-    wl_surface_damage(ov.cursor_surf, 0, 0, (int32_t)img->width, (int32_t)img->height);
-    wl_surface_commit(ov.cursor_surf);
+// ---------------------------------------------------------------------------------------------
+// Input: one pointer and one keyboard for the process, routed to whichever of our surfaces has
+// the focus (the capture overlay here; Settings, the walkthrough and the preview in ui_linux.c).
+
+typedef struct { struct wl_surface *surf; RlPointerFn ptr; RlKeyFn key; void *ud; const char *cursor; } Target;
+static Target g_targets[8];
+static Target *g_ptr_focus, *g_kb_focus;
+static struct wl_pointer *g_pointer;
+static struct wl_keyboard *g_keyboard;
+static double g_px, g_py;
+static struct wl_cursor_theme *g_cursor_theme;
+static struct wl_surface *g_cursor_surf;
+
+static Target *target_for(struct wl_surface *s) {
+    for (int i = 0; i < 8; i++) if (g_targets[i].surf && g_targets[i].surf == s) return &g_targets[i];
+    return NULL;
+}
+void rl_input_add(struct wl_surface *surf, RlPointerFn ptr, RlKeyFn key, void *ud, const char *cursor) {
+    for (int i = 0; i < 8; i++) {
+        if (!g_targets[i].surf) { g_targets[i] = (Target){ surf, ptr, key, ud, cursor }; return; }
+    }
+}
+void rl_input_remove(struct wl_surface *surf) {
+    Target *t = target_for(surf);
+    if (!t) return;
+    if (g_ptr_focus == t) g_ptr_focus = NULL;
+    if (g_kb_focus == t) g_kb_focus = NULL;
+    memset(t, 0, sizeof *t);
+}
+
+static void set_cursor(uint32_t serial, const char *name) {
+    if (!g_pointer) return;
+    if (!g_cursor_theme) {
+        const char *size_env = getenv("XCURSOR_SIZE");
+        int csize = size_env ? atoi(size_env) : 24;
+        g_cursor_theme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), csize > 0 ? csize : 24, rl_shm);
+        if (g_cursor_theme) g_cursor_surf = wl_compositor_create_surface(rl_comp);
+    }
+    if (!g_cursor_theme || !g_cursor_surf) return;
+    struct wl_cursor *c = wl_cursor_theme_get_cursor(g_cursor_theme, name);
+    if (!c) c = wl_cursor_theme_get_cursor(g_cursor_theme, "default");
+    if (!c) c = wl_cursor_theme_get_cursor(g_cursor_theme, "left_ptr");
+    if (!c) return;
+    struct wl_cursor_image *img = c->images[0];
+    wl_pointer_set_cursor(g_pointer, serial, g_cursor_surf, (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
+    wl_surface_attach(g_cursor_surf, wl_cursor_image_get_buffer(img), 0, 0);
+    wl_surface_damage(g_cursor_surf, 0, 0, (int32_t)img->width, (int32_t)img->height);
+    wl_surface_commit(g_cursor_surf);
 }
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s, wl_fixed_t x, wl_fixed_t y) {
     (void)d; (void)p;
-    if (s != ov.surf) return;
-    set_cursor(serial);
-    ov.px = wl_fixed_to_double(x); ov.py = wl_fixed_to_double(y);
-    if (dbg()) fprintf(stderr, "redeye: pointer enter %.0f,%.0f\n", ov.px, ov.py);
-    ov_push(ov.down ? EV_DRAG : EV_MOVE, 0, ov.px, ov.py);
+    g_ptr_focus = target_for(s);
+    if (!g_ptr_focus) return;
+    set_cursor(serial, g_ptr_focus->cursor ? g_ptr_focus->cursor : "default");
+    g_px = wl_fixed_to_double(x); g_py = wl_fixed_to_double(y);
+    if (dbg()) fprintf(stderr, "redeye: pointer enter %.0f,%.0f\n", g_px, g_py);
+    if (g_ptr_focus->ptr) g_ptr_focus->ptr(g_ptr_focus->ud, RL_ENTER, g_px, g_py, 0, serial);
 }
-static void ptr_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) { (void)d; (void)p; (void)serial; (void)s; }
+static void ptr_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s) {
+    (void)d; (void)p; (void)s;
+    Target *t = g_ptr_focus;
+    g_ptr_focus = NULL;
+    if (t && t->ptr) t->ptr(t->ud, RL_LEAVE, g_px, g_py, 0, serial);
+}
 static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     (void)d; (void)p; (void)t;
-    ov.px = wl_fixed_to_double(x); ov.py = wl_fixed_to_double(y);
-    ov_push(ov.down ? EV_DRAG : EV_MOVE, 0, ov.px, ov.py);
+    g_px = wl_fixed_to_double(x); g_py = wl_fixed_to_double(y);
+    if (g_ptr_focus && g_ptr_focus->ptr) g_ptr_focus->ptr(g_ptr_focus->ud, RL_MOTION, g_px, g_py, 0, 0);
 }
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t, uint32_t button, uint32_t state) {
-    (void)d; (void)p; (void)serial; (void)t;
+    (void)d; (void)p; (void)t;
     int pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
-    if (dbg()) fprintf(stderr, "redeye: button 0x%x %s at %.0f,%.0f\n", button, pressed ? "down" : "up", ov.px, ov.py);
-    if (button == BTN_RIGHT_) { if (pressed) ov_push(EV_KEY, KEY_ESCAPE, 0, 0); return; }
-    if (button != BTN_LEFT_) return;
-    if (pressed && !ov.down) { ov.down = 1; ov_push(EV_DOWN, 0, ov.px, ov.py); }
-    else if (!pressed && ov.down) { ov.down = 0; ov_push(EV_UP, 0, ov.px, ov.py); }
+    if (dbg()) fprintf(stderr, "redeye: button 0x%x %s at %.0f,%.0f\n", button, pressed ? "down" : "up", g_px, g_py);
+    if (g_ptr_focus && g_ptr_focus->ptr) g_ptr_focus->ptr(g_ptr_focus->ud, pressed ? RL_DOWN : RL_UP, g_px, g_py, button, serial);
 }
 static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) { (void)d; (void)p; (void)t; (void)a; (void)v; }
 static void ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
@@ -923,18 +1173,22 @@ static void kb_keymap(void *d, struct wl_keyboard *k, uint32_t format, int32_t f
 }
 static void kb_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {
     (void)d; (void)k; (void)serial; (void)keys;
-    if (dbg()) fprintf(stderr, "redeye: keyboard enter%s\n", s == ov.surf ? "" : " (other surface)");
+    g_kb_focus = target_for(s);
+    if (dbg()) fprintf(stderr, "redeye: keyboard enter%s\n", g_kb_focus ? "" : " (other surface)");
 }
-static void kb_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) { (void)d; (void)k; (void)serial; (void)s; }
+static void kb_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
+    (void)d; (void)k; (void)serial; (void)s; g_kb_focus = NULL;
+}
 static void kb_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t t, uint32_t key, uint32_t state) {
     (void)d; (void)k; (void)serial; (void)t;
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
     // What the key means in the user's layout (so a remapped Esc works); with no keymap, the
     // physical Esc and Space keys.
     xkb_keysym_t sym = g_xkb_state ? xkb_state_key_get_one_sym(g_xkb_state, key + 8) : XKB_KEY_NoSymbol;
+    if (!g_xkb_state) sym = key == EVDEV_ESC ? XKB_KEY_Escape : key == EVDEV_SPACE ? XKB_KEY_space : XKB_KEY_NoSymbol;
+    int shift = g_xkb_state && xkb_state_mod_name_is_active(g_xkb_state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0;
     if (dbg()) fprintf(stderr, "redeye: key %u sym 0x%x\n", key, (unsigned)sym);
-    if (sym == XKB_KEY_Escape || (!g_xkb_state && key == EVDEV_ESC)) ov_push(EV_KEY, KEY_ESCAPE, 0, 0);
-    else if (sym == XKB_KEY_space || (!g_xkb_state && key == EVDEV_SPACE)) ov_push(EV_KEY, KEY_SPACE, 0, 0);
+    if (g_kb_focus && g_kb_focus->key) g_kb_focus->key(g_kb_focus->ud, sym, shift);
 }
 static void kb_mods(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
     (void)d; (void)k; (void)serial;
@@ -944,32 +1198,54 @@ static void kb_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t dela
 static const struct wl_keyboard_listener kb_listener = { kb_keymap, kb_enter, kb_leave, kb_key, kb_mods, kb_repeat };
 
 // Takes or gives up the pointer and keyboard to match what the seat has right now.
-static void ov_sync_input(void) {
-    if (!ov.open || !g_seat) return;
+static void sync_input(void) {
+    if (!rl_seat) return;
     int want_ptr = (g_caps & WL_SEAT_CAPABILITY_POINTER) != 0, want_kb = (g_caps & WL_SEAT_CAPABILITY_KEYBOARD) != 0;
-    if (want_ptr && !ov.pointer) {
-        ov.pointer = wl_seat_get_pointer(g_seat);
-        wl_pointer_add_listener(ov.pointer, &ptr_listener, NULL);
-    } else if (!want_ptr && ov.pointer) {
-        wl_pointer_release(ov.pointer); ov.pointer = NULL;
+    if (want_ptr && !g_pointer) {
+        g_pointer = wl_seat_get_pointer(rl_seat);
+        wl_pointer_add_listener(g_pointer, &ptr_listener, NULL);
+    } else if (!want_ptr && g_pointer) {
+        wl_pointer_release(g_pointer); g_pointer = NULL; g_ptr_focus = NULL;
     }
-    if (want_kb && !ov.keyboard) {
-        ov.keyboard = wl_seat_get_keyboard(g_seat);
-        wl_keyboard_add_listener(ov.keyboard, &kb_listener, NULL);
-    } else if (!want_kb && ov.keyboard) {
-        wl_keyboard_release(ov.keyboard); ov.keyboard = NULL;
+    if (want_kb && !g_keyboard) {
+        g_keyboard = wl_seat_get_keyboard(rl_seat);
+        wl_keyboard_add_listener(g_keyboard, &kb_listener, NULL);
+    } else if (!want_kb && g_keyboard) {
+        wl_keyboard_release(g_keyboard); g_keyboard = NULL; g_kb_focus = NULL;
     }
     if (dbg()) fprintf(stderr, "redeye: seat has%s%s\n", want_ptr ? " pointer" : "", want_kb ? " keyboard" : "");
 }
 
+// The overlay's share of the input.
+static void ov_pointer(void *ud, int kind, double x, double y, uint32_t button, uint32_t serial) {
+    (void)ud; (void)serial;
+    if (kind == RL_ENTER || kind == RL_MOTION) {
+        ov.px = x; ov.py = y;
+        ov_push(ov.down ? EV_DRAG : EV_MOVE, 0, x, y);
+    } else if (kind == RL_DOWN || kind == RL_UP) {
+        int pressed = kind == RL_DOWN;
+        if (button == BTN_RIGHT_) { if (pressed) ov_push(EV_KEY, KEY_ESCAPE, 0, 0); return; }
+        if (button != BTN_LEFT_) return;
+        if (pressed && !ov.down) { ov.down = 1; ov_push(EV_DOWN, 0, ov.px, ov.py); }
+        else if (!pressed && ov.down) { ov.down = 0; ov_push(EV_UP, 0, ov.px, ov.py); }
+    }
+}
+static void ov_key(void *ud, xkb_keysym_t sym, int shift) {
+    (void)ud; (void)shift;
+    if (sym == XKB_KEY_Escape) ov_push(EV_KEY, KEY_ESCAPE, 0, 0);
+    else if (sym == XKB_KEY_space) ov_push(EV_KEY, KEY_SPACE, 0, 0);
+}
+
 // Reads and dispatches Wayland events for up to `ms` milliseconds (-1: until something arrives).
-static int pump(int ms) {
-    while (wl_display_prepare_read(g_dpy) != 0) wl_display_dispatch_pending(g_dpy);
-    wl_display_flush(g_dpy);
-    struct pollfd pfd = { wl_display_get_fd(g_dpy), POLLIN, 0 };
+int rl_pump(int ms);
+static int pump(int ms) { return rl_pump(ms); }
+int rl_pump(int ms) {
+    while (wl_display_prepare_read(rl_dpy) != 0) wl_display_dispatch_pending(rl_dpy);
+    wl_display_flush(rl_dpy);
+    struct pollfd pfd = { wl_display_get_fd(rl_dpy), POLLIN, 0 };
     int pr = poll(&pfd, 1, ms);
-    if (pr > 0) wl_display_read_events(g_dpy); else wl_display_cancel_read(g_dpy);
-    return wl_display_dispatch_pending(g_dpy);
+    if (pr > 0) wl_display_read_events(rl_dpy); else wl_display_cancel_read(rl_dpy);
+    return wl_display_dispatch_pending(rl_dpy);
 }
 static void pump_for(int ms) {
     struct timespec t0, t1;
@@ -988,10 +1264,10 @@ void redeye_overlay_close(void);
 // 2 the compositor has no layer-shell (or never showed the surface), 3 bad frame or no memory.
 int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32_t ph, uint32_t index) {
     if ((size_t)pw * ph * 4 > len || pw == 0 || ph == 0) return 3;
-    if (ensure() || index >= (uint32_t)g_nout) return 1;
-    if (!g_layer_shell) return 2;
+    if (ensure() || index >= (uint32_t)rl_nout) return 1;
+    if (!rl_layer_shell) return 2;
     memset(&ov, 0, sizeof ov);
-    ov.out = &g_out[index];
+    ov.out = &rl_out[index];
     ov.pw = pw; ov.ph = ph;
     ov.lw = ov.out->lw; ov.lh = ov.out->lh;
     ov.cx = -1; ov.cy = -1;
@@ -1005,31 +1281,22 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     }
     ov.frame = cairo_image_surface_create_for_data(ov.frame_px, CAIRO_FORMAT_RGB24, (int)pw, (int)ph, (int)pw * 4);
 
-    ov.surf = wl_compositor_create_surface(g_comp);
-    ov.layer = zwlr_layer_shell_v1_get_layer_surface(g_layer_shell, ov.surf, ov.out->out,
+    ov.surf = wl_compositor_create_surface(rl_comp);
+    ov.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, ov.surf, ov.out->out,
                                                      ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "redeye");
     zwlr_layer_surface_v1_add_listener(ov.layer, &layer_listener, NULL);
     zwlr_layer_surface_v1_set_anchor(ov.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
                                                ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
     zwlr_layer_surface_v1_set_exclusive_zone(ov.layer, -1);
     zwlr_layer_surface_v1_set_keyboard_interactivity(ov.layer, 1);   // exclusive
-    if (g_viewporter) ov.viewport = wp_viewporter_get_viewport(g_viewporter, ov.surf);
+    if (rl_viewporter) ov.viewport = wp_viewporter_get_viewport(rl_viewporter, ov.surf);
     else if (ov.lw > 0) wl_surface_set_buffer_scale(ov.surf, (int32_t)((pw + (uint32_t)ov.lw / 2) / (uint32_t)ov.lw));
 
-    if (g_seat) {
-        const char *size_env = getenv("XCURSOR_SIZE");
-        int csize = size_env ? atoi(size_env) : 24;
-        ov.cursor_theme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), csize > 0 ? csize : 24, g_shm);
-        if (ov.cursor_theme) {
-            ov.cursor = wl_cursor_theme_get_cursor(ov.cursor_theme, "crosshair");
-            if (!ov.cursor) ov.cursor = wl_cursor_theme_get_cursor(ov.cursor_theme, "left_ptr");
-        }
-        if (ov.cursor) ov.cursor_surf = wl_compositor_create_surface(g_comp);
-    }
+    rl_input_add(ov.surf, ov_pointer, ov_key, NULL, "crosshair");
+    rl_last_output = (int)index;
 
     wl_surface_commit(ov.surf);   // the first commit, without a buffer, asks for a configure
     ov.open = 1;
-    ov_sync_input();
     for (int i = 0; i < 100 && !ov.configured && !ov.closed; i++) {
         if (pump(50) < 0) break;
     }
@@ -1096,10 +1363,7 @@ void redeye_overlay_show(int64_t x, int64_t y, int64_t w, int64_t h, double cx, 
 void redeye_overlay_close(void) {
     if (!ov.open) return;
     if (ov.frame_cb) wl_callback_destroy(ov.frame_cb);
-    if (ov.cursor_surf) wl_surface_destroy(ov.cursor_surf);
-    if (ov.cursor_theme) wl_cursor_theme_destroy(ov.cursor_theme);
-    if (ov.pointer) wl_pointer_release(ov.pointer);
-    if (ov.keyboard) wl_keyboard_release(ov.keyboard);
+    if (ov.surf) rl_input_remove(ov.surf);
     if (ov.viewport) wp_viewport_destroy(ov.viewport);
     if (ov.layer) zwlr_layer_surface_v1_destroy(ov.layer);
     if (ov.surf) wl_surface_destroy(ov.surf);
@@ -1113,74 +1377,17 @@ void redeye_overlay_close(void) {
     free(ov.frame_px);
     memset(&ov, 0, sizeof ov);
     // Make sure the overlay is gone from the screen before the caller goes on.
-    wl_display_roundtrip(g_dpy);
+    wl_display_roundtrip(rl_dpy);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Not on Linux yet: the tray item, the settings window and the first-run walkthrough.
-// `redeye app` exits because redeye_menu_open fails; the command line, a compositor keybind and
-// the Switchblade pack are the controls for now.
-
-int32_t redeye_menu_open(const uint8_t *version, size_t len) { (void)version; (void)len; return 1; }
-void redeye_menu_state(int32_t copy, int32_t save, int32_t login, int32_t allowed, const uint8_t *folder, size_t len) {
-    (void)copy; (void)save; (void)login; (void)allowed; (void)folder; (void)len;
-}
-uint32_t redeye_menu_event(void) { return 9; }   // quit
-void redeye_menu_flash(const uint8_t *text, size_t len) { (void)text; (void)len; }
-void redeye_menu_settle(void) {}
-void redeye_menu_icon(int32_t show) { (void)show; }
-// The corner preview is not built on Linux yet.
-void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) { (void)png; (void)len; (void)saved; }
-int32_t redeye_thumb_save(const uint8_t *path, size_t len) { (void)path; (void)len; return 1; }
-void redeye_thumb_close(void) {}
-void redeye_settings_flag(uint32_t which, int32_t on) { (void)which; (void)on; }
-void redeye_post_action(uint32_t action, int32_t only_if_idle) { (void)action; (void)only_if_idle; }
-int64_t redeye_choose_folder(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-int32_t redeye_settings_open(void) { return 1; }
-void redeye_settings_close(void) {}
-// Global shortcuts belong to the compositor on Wayland: bind a key to `redeye area` there.
-int32_t redeye_shortcut_set(const uint8_t *spec, size_t len) { (void)spec; (void)len; return 0; }
-int64_t redeye_shortcut_take(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-
-void redeye_open_folder(const uint8_t *path, size_t len) {
-    if (len == 0 || len >= 4096) return;
-    char p[4096];
-    memcpy(p, path, len); p[len] = 0;
-    pid_t pid = fork();
-    if (pid == 0) {
-        if (fork() == 0) {
-            setsid();
-            int nul = open("/dev/null", O_RDWR);
-            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
-            execlp("xdg-open", "xdg-open", p, (char *)NULL);
-            _exit(127);
-        }
-        _exit(0);
-    }
-    if (pid > 0) waitpid(pid, NULL, 0);
-}
-
-int32_t redeye_login_enabled(void) { return 0; }
-int32_t redeye_login_set(int32_t on) { (void)on; return 1; }
-int32_t redeye_onboard_open(void) { return 1; }
-void redeye_onboard_show(uint32_t index, const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len,
-                         const uint8_t *primary, size_t primary_len, const uint8_t *secondary, size_t secondary_len,
-                         const uint8_t *check, size_t check_len, int32_t check_on) {
-    (void)index; (void)title; (void)title_len; (void)body; (void)body_len; (void)primary; (void)primary_len;
-    (void)secondary; (void)secondary_len; (void)check; (void)check_len; (void)check_on;
-}
-void redeye_onboard_close(void) {}
-int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) { (void)path; (void)len; return 1; }
-void redeye_open_privacy_settings(void) {}
-void redeye_relaunch(void) {}
-
-// The agent request card is not drawn on this system yet; the request is still logged.
-void redeye_overlay_request(const uint8_t *a, size_t an, const uint8_t *w, size_t wn,
-                            const uint8_t *r, size_t rn, const uint8_t *s, size_t sn) {
-    (void)a; (void)an; (void)w; (void)wn; (void)r; (void)rn; (void)s; (void)sn;
-}
-int64_t redeye_caller(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-int32_t redeye_request_snapshot(const uint8_t *path, size_t n) { (void)path; (void)n; return 1; }
-
+// ---- Stubs carried from the parent tree (not built on Linux yet) ----
 // No confirm step on this system yet: the pick itself is the consent.
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) { (void)png; (void)len; return 1; }
+
+// The agent commands' window list, single-window capture and never-capture list are not built
+// on this system yet.
+void redeye_grab_exclude(const uint8_t *names, size_t n) { (void)names; (void)n; }
+int64_t redeye_window_list(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_w, uint32_t *out_h) {
+    (void)buf; (void)len; (void)id; (void)out_w; (void)out_h; return 1;
+}

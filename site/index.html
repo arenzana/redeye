@@ -203,12 +203,12 @@ footer{border-top:1px solid var(--line);padding:38px 0 60px;font-size:14.5px;col
           <li>Every request is logged on your computer, shared or refused.</li>
           <li>Everything stays on your computer. No account on either side.</li>
         </ul>
-        <p class="note">Works today through the <a href="https://github.com/arenzana/redeye/blob/main/integrations/skill/redeye/SKILL.md">agent skill</a>. Per-agent permissions, a never-capture list, a log and an MCP server are <a href="https://github.com/arenzana/redeye/blob/main/docs/AI.md">designed and not built yet</a>.</p>
+        <p class="note">Works today through the <a href="https://github.com/arenzana/redeye/blob/main/integrations/skill/redeye/SKILL.md">agent skill</a>. Apps on your never list (password managers by default) are left out of the picture itself. Per-agent permissions and an MCP server are <a href="https://github.com/arenzana/redeye/blob/main/docs/AI.md">designed and not built yet</a>.</p>
       </div>
       <div>
 <img src="img/agent-request.png" alt="The request card: Claude Code wants to see the Settings window, with the reason, the programs that started the request, the folder and the session" style="width:100%;max-width:380px;border-radius:12px;display:block">
 <pre style="margin-top:18px"><span class="c"># what the agent runs</span>
-redeye area --no-copy --out shot.png \
+redeye agent pick \
   --agent "Claude Code" \
   --want "the Settings window" \
   --reason "Checking the new checkbox"</pre>
@@ -256,7 +256,9 @@ redeye area --no-copy --out shot.png \
         <tr><td>Corner preview</td><td>Yes</td><td class="no">Not yet</td><td class="no">Not yet</td></tr>
         <tr><td>Agent skill: the agent asks, you pick</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
         <tr><td>Request card by the pointer, request log</td><td>Yes</td><td class="no">Log only</td><td class="no">Log only</td></tr>
-        <tr><td>Agent permissions, never-capture list, log, MCP server</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
+        <tr><td>Agent commands with JSON answers: pick, list windows, one window</td><td>Yes</td><td class="no">In progress</td><td class="no">In progress</td></tr>
+        <tr><td>Never-capture list</td><td>Yes</td><td class="no">In progress</td><td class="no">In progress</td></tr>
+        <tr><td>Per-agent permissions, MCP server</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
         <tr><td>Signed build</td><td>Developer ID, notarized</td><td class="no">Not signed: SmartScreen will warn</td><td class="no">Not applicable</td></tr>
         <tr><td>Mark-up editor, pin, history, text capture, self-update</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
       </tbody>

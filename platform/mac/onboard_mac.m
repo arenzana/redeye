@@ -383,6 +383,8 @@ void redeye_settings_flag(uint32_t which, int32_t on) {
         g_set_loupe.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     }
 }
+// Linux only (a keybind handing a capture to the running tray app); here the hotkey is ours.
+int32_t redeye_handoff(uint32_t action) { (void)action; return 0; }
 static NSButton *g_set_icon;
 static int g_set_icon_on = 1;
 enum { ACT_ICON = 15 };

@@ -172,6 +172,21 @@ void redeye_thumb_close(void) {
     // The temporary file stays until the next shot or quit: a drop target may still be reading it.
 }
 
+int redeye_request_active(void);
+int redeye_request_was_seen(void);
+CGFloat redeye_request_card_width(void);
+CGFloat redeye_request_card_height(void);
+void redeye_request_draw_in(NSRect box);
+void redeye_request_footer(NSString *text);
+
+@interface RedeyeCardView : NSView
+@end
+@implementation RedeyeCardView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty { (void)dirty; redeye_request_draw_in(self.bounds); }
+@end
+static NSPanel *g_card;
+
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
 // else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel.
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
@@ -210,14 +225,43 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         NSRect vf = screen.visibleFrame;
         [g_panel setFrameOrigin:NSMakePoint(NSMinX(vf) + 20, NSMinY(vf) + 20)];
 
+        // No picker came first (a window was asked for by name): put the request card above
+        // the preview, so who is asking and why is on screen with the two choices.
+        RedeyeCardView *cardView = nil;
+        if (redeye_request_active() && !redeye_request_was_seen()) {
+            redeye_request_footer(@"Nothing is shared until you choose below.");
+            CGFloat cw = redeye_request_card_width(), ch = redeye_request_card_height();
+            g_card = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, cw, ch)
+                          styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                            backing:NSBackingStoreBuffered defer:NO];
+            g_card.releasedWhenClosed = NO;
+            g_card.opaque = NO;
+            g_card.backgroundColor = NSColor.clearColor;
+            g_card.hasShadow = YES;
+            g_card.level = NSStatusWindowLevel;
+            g_card.hidesOnDeactivate = NO;
+            g_card.ignoresMouseEvents = YES;
+            g_card.collectionBehavior = g_panel.collectionBehavior;
+            cardView = [[RedeyeCardView alloc] initWithFrame:NSMakeRect(0, 0, cw, ch)];
+            g_card.contentView = cardView;
+            [g_card setFrameOrigin:NSMakePoint(NSMinX(vf) + 20, NSMinY(vf) + 20 + H + 10)];
+        }
+
         const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
         if (shot) {
             [root layoutSubtreeIfNeeded];
             NSBitmapImageRep *r = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
             [root cacheDisplayInRect:root.bounds toBitmapImageRep:r];
             [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(shot) atomically:YES];
+            if (cardView) {
+                NSBitmapImageRep *cr = [cardView bitmapImageRepForCachingDisplayInRect:cardView.bounds];
+                [cardView cacheDisplayInRect:cardView.bounds toBitmapImageRep:cr];
+                [[cr representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                    writeToFile:[@(shot) stringByAppendingString:@".card.png"] atomically:YES];
+            }
         }
-        if (getenv("REDEYE_ONBOARD_HIDDEN")) { redeye_thumb_close(); return 0; }
+        if (getenv("REDEYE_ONBOARD_HIDDEN")) { redeye_thumb_close(); g_card = nil; return 0; }
+        [g_card orderFrontRegardless];
 
         g_answer = -1;
         [g_panel orderFrontRegardless];
@@ -229,6 +273,8 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
             }
         }
         int answer = g_answer;
+        [g_card orderOut:nil];
+        g_card = nil;
         redeye_thumb_close();
         NSEvent *e;
         while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]

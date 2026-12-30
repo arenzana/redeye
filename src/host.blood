@@ -42,10 +42,15 @@ pub extern service Host {
     fn thumb_save(path: [u8]) -> i32 = "redeye_thumb_save"
     fn thumb_close() = "redeye_thumb_close"
     fn thumb_confirm(png: [u8]) -> i32 = "redeye_thumb_confirm"
+    fn grab_exclude(names: [u8]) = "redeye_grab_exclude"
+    fn window_list(mut out: [u8]) -> i64 = "redeye_window_list"
+    fn grab_window(mut buf: [u8], id: u32, mut out_w: u32, mut out_h: u32) -> i32 = "redeye_grab_window"
     fn settings_flag(which: u32, on: i32) = "redeye_settings_flag"
     fn menu_icon(show: i32) = "redeye_menu_icon"
     fn shortcut_set(spec: [u8]) -> i32 = "redeye_shortcut_set"
     fn shortcut_take(mut out: [u8]) -> i64 = "redeye_shortcut_take"
+    /// Linux: asks the Redeye already running in this session to do an action. 1 when it took it.
+    fn handoff(action: u32) -> i32 = "redeye_handoff"
 }
 
 pub struct Display { bounds: Rect, scale: f64 }

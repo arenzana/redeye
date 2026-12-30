@@ -8,6 +8,8 @@
 #include <unistd.h>
 
 static NSString *g_agent, *g_want, *g_reason, *g_session;
+static NSString *g_footer;   // the card's last line; nil for the picker's wording
+void redeye_request_footer(NSString *text) { g_footer = text; }
 
 static NSString *text_of(const uint8_t *p, size_t n) {
     if (!p || n == 0) return @"";
@@ -134,7 +136,7 @@ static CGFloat card(NSPoint o, BOOL draw) {
 
     if (draw) { [rgb(0.165, 0.176, 0.2) setFill]; NSRectFill(NSMakeRect(o.x + kPad, y, inner, 1)); }
     y += 10;
-    TEXT(@"Drag or click to share only that.  Esc to refuse.", [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], white, cut, 16, 0, inner);
+    TEXT((g_footer ?: @"Drag or click to share only that.  Esc to refuse."), [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], white, cut, 16, 0, inner);
     y += last + kPad;
     #undef TEXT
     return y - o.y;
@@ -161,6 +163,23 @@ void redeye_request_draw(NSRect bounds, NSPoint pointer, BOOL loupe_right) {
     [shape stroke];
     card(box.origin, YES);
 }
+
+// For showing the card somewhere other than beside the pointer.
+CGFloat redeye_request_card_width(void) { return kW; }
+CGFloat redeye_request_card_height(void) { return card(NSZeroPoint, NO); }
+void redeye_request_draw_in(NSRect box) {
+    NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(box, 0.5, 0.5) xRadius:10 yRadius:10];
+    [[NSColor colorWithSRGBRed:0.09 green:0.098 blue:0.11 alpha:1] setFill];
+    [shape fill];
+    [rgb(0.227, 0.243, 0.275) setStroke];
+    [shape stroke];
+    card(box.origin, YES);
+}
+
+// Whether the person already saw the card in the picker during this request.
+static int g_seen;
+void redeye_request_mark_seen(void) { g_seen = 1; }
+int redeye_request_was_seen(void) { return g_seen; }
 
 // Test aid: the card alone, as a PNG.
 int32_t redeye_request_snapshot(const uint8_t *path, size_t n) {

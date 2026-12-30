@@ -913,6 +913,8 @@ void redeye_relaunch(void) {
 
 // On/off settings without their own channel (1 = the magnifier). No checkbox for it on Windows
 // yet: set `magnifier` in config.toml.
+// Linux only (a keybind handing a capture to the running tray app); here the hotkey is ours.
+int32_t redeye_handoff(uint32_t action) { (void)action; return 0; }
 void redeye_settings_flag(uint32_t which, int32_t on) { (void)which; (void)on; }
 
 // The agent request card is not drawn on this system yet; the request is still logged.
@@ -925,3 +927,11 @@ int32_t redeye_request_snapshot(const uint8_t *path, size_t n) { (void)path; (vo
 
 // No confirm step on this system yet: the pick itself is the consent.
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) { (void)png; (void)len; return 1; }
+
+// The agent commands' window list, single-window capture and never-capture list are not built
+// on this system yet.
+void redeye_grab_exclude(const uint8_t *names, size_t n) { (void)names; (void)n; }
+int64_t redeye_window_list(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_w, uint32_t *out_h) {
+    (void)buf; (void)len; (void)id; (void)out_w; (void)out_h; return 1;
+}

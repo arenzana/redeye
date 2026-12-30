@@ -61,6 +61,7 @@ save = true                   # also write every shot to a file
 folder = "~/Dropbox/Screenshots"   # empty = ~/Pictures/Redeye
 magnifier = true              # false: only the crosshair pointer while picking
 agents_capture_without_asking = false   # true: agent requests take the whole screen, no card, no picking
+agents_never = ["1Password", "Bitwarden", "Keychain Access", "Passwords"]   # apps agents never get
 menu_bar_icon = true          # false hides it; open Redeye again to reach Settings
 ```
 

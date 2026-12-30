@@ -2,12 +2,40 @@ namespace redeye
 
 /// What the user can change. The first five live in ~/.config/redeye/config.toml, a plain TOML
 /// file meant to be kept in dotfiles. `onboard` is this machine's state and is stored apart.
-pub struct Settings { copy: bool, save: bool, folder: str, onboard: str, shortcut: str, icon: bool, magnifier: bool, agents_free: bool }
+pub struct Settings { copy: bool, save: bool, folder: str, onboard: str, shortcut: str, icon: bool, magnifier: bool, agents_free: bool, never: str }
 
-pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, folder: "", onboard: "", shortcut: "", icon: true, magnifier: true, agents_free: false } }
+pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, folder: "", onboard: "", shortcut: "", icon: true, magnifier: true, agents_free: false, never: DEFAULT_NEVER } }
+
+/// Apps agents never get, one per line, unless the config file says otherwise.
+pub const DEFAULT_NEVER: str = "1Password\nBitwarden\nKeychain Access\nPasswords"
+
+/// A one-line TOML array of strings, as names joined by newlines. Anything else gives "".
+pub fn toml_list(raw: str) -> str {
+    let v = raw.trim()
+    let open = v.find("[") ?? std.u64.MAX
+    let close = v.rfind("]") ?? std.u64.MAX
+    if open == std.u64.MAX || close == std.u64.MAX || close <= open { return "" }
+    let out = ""
+    let inner = v[open + 1..close].clone()
+    for part in inner.split(",") {
+        let name = toml_value(part).clone()
+        if name.is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(name)
+    }
+    out
+}
+
+/// Whether `app` is on a newline-joined list of names.
+pub fn listed(names: str, app: str) -> bool {
+    for n in names.split("\n") {
+        if !n.is_empty() && n == app { return true }
+    }
+    false
+}
 
 /// The file Redeye writes when there is none yet.
-pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Agents normally ask: you see who wants a screenshot and why, and you pick what they get.\n# true skips all of that: an agent request takes the whole screen at once. It is still logged.\nagents_capture_without_asking = false\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
+pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Agents normally ask: you see who wants a screenshot and why, and you pick what they get.\n# true skips all of that: an agent request takes the whole screen at once. It is still logged.\nagents_capture_without_asking = false\n\n# Apps that agents never get: left out of window lists, refused by name, and removed from\n# the picture when an agent asks you to pick. Use the names shown in the menu bar.\nagents_never = [\"1Password\", \"Bitwarden\", \"Keychain Access\", \"Passwords\"]\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
 
 /// The value of a TOML line's right-hand side: a "basic" or 'literal' string without its quotes,
 /// or a bare word (true, false) with any trailing comment removed.
@@ -53,6 +81,7 @@ pub fn parse_settings(text: str) -> Settings {
         else if k == "menu_bar_icon" { s.icon = v != "false" }
         else if k == "magnifier" { s.magnifier = v != "false" }
         else if k == "agents_capture_without_asking" { s.agents_free = v == "true" }
+        else if k == "agents_never" { s.never = toml_list(t[at + 1..t.len()]) }
     }
     s
 }
@@ -102,7 +131,7 @@ pub fn abbreviate_home(path: str, home: str) -> str {
 }
 
 test "settings survive a round trip through the file" {
-    let s = Settings { copy: false, save: true, folder: "~/Dropbox/Shots \"2026\"", onboard: "", shortcut: "cmd+shift+s", icon: false, magnifier: false, agents_free: true }
+    let s = Settings { copy: false, save: true, folder: "~/Dropbox/Shots \"2026\"", onboard: "", shortcut: "cmd+shift+s", icon: false, magnifier: false, agents_free: true, never: "" }
     let back = parse_settings(s.write_into(""))
     assert back.copy == false && back.save == true && back.icon == false && back.magnifier == false && back.agents_free == true
     assert back.folder == "~/Dropbox/Shots \"2026\""
@@ -135,4 +164,13 @@ test "the home folder is written as a tilde and read back" {
     assert abbreviate_home("/Volumes/x", "/Users/me") == "/Volumes/x"
     assert expand_home("~/Dropbox/Shots", "/Users/me") == "/Users/me/Dropbox/Shots"
     assert expand_home("/abs", "/Users/me") == "/abs"
+}
+
+test "the never list reads a TOML array and has a default" {
+    assert toml_list(" [\"1Password\", 'Signal' ] # private") == "1Password\nSignal"
+    assert toml_list("\"nope\"") == ""
+    let s = parse_settings("agents_never = [\"Mail\"]\n")
+    assert listed(s.never, "Mail") && !listed(s.never, "1Password")
+    assert listed(Settings.defaults().never, "1Password")
+    assert listed(parse_settings(CONFIG_TEMPLATE).never, "Bitwarden")
 }

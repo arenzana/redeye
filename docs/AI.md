@@ -1,6 +1,6 @@
 # Redeye for agents
 
-Status: design, 30 Dec 2026. Nothing here is built yet.
+Status, 30 Dec 2026. Built on macOS: `redeye agent pick`, `windows`, `capture --window / --app`, JSON answers, the request card, the Share with Agent step, the never list, the log, and the setting that turns asking off. Not built: the MCP server, per-agent allow lists, text instead of pixels, routing through the running app. Windows and Linux: in progress.
 
 ## Why
 
@@ -62,9 +62,32 @@ log = true
 "Claude Code" = ["Safari", "Simulator"]    # captured without asking
 ```
 
+## Built: the commands
+
+```
+redeye agent pick     --agent NAME --want WHAT --reason WHY [--session ID] [--out FILE]
+redeye agent windows
+redeye agent capture  --window ID | --app NAME   (same flags)
+```
+
+One JSON object per answer. Exit codes: 0 done, 1 failed or not found, 3 `denied_by_user`,
+4 `never_list`, 64 `bad_usage`, 77 `no_permission`. `--want` and `--reason` are required for
+anything that captures.
+
+- `pick`: the person picks with the request card beside the pointer, then chooses Share with
+  Agent or Cancel.
+- `windows`: id, app, position and size, front to back. Titles are `null` while asking is on,
+  because a title can say a lot (a document, a page, a chat).
+- `capture`: one window on its own, nothing in front of or behind it. The person sees the
+  request card above the window's picture and chooses Share with Agent or Cancel.
+- **Never list** (`agents_never` in config.toml; default 1Password, Bitwarden, Keychain Access,
+  Passwords): those apps are not in `windows`, are refused by name with `never_list`, and are
+  left out of the picture itself when the agent asks the person to pick or takes a whole screen.
+- Agent shots go to a file for the agent. They are never put on the clipboard.
+
 ## Built: the request card
 
-`redeye area --agent NAME --want WHAT --reason WHY [--session ID]` freezes the screen and shows a
+`redeye agent pick` (and `redeye area` with the same flags) freezes the screen and shows a
 card next to the pointer while the person picks (macOS; Windows and Linux log the request but do
 not draw the card yet):
 

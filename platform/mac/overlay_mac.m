@@ -14,6 +14,7 @@ static const CGFloat kLoupe = 132.0, kZoom = 8.0;
 
 int redeye_request_active(void);
 void redeye_request_draw(NSRect bounds, NSPoint pointer, BOOL loupe_right);
+void redeye_request_mark_seen(void);
 
 @interface RedeyeOverlayWindow : NSWindow
 @end
@@ -119,6 +120,7 @@ void redeye_request_draw(NSRect bounds, NSPoint pointer, BOOL loupe_right);
         NSPoint m = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
         BOOL loupeRight = m.x + 24 + kLoupe <= NSMaxX(b) - 8;
         redeye_request_draw(b, m, loupeRight);
+        redeye_request_mark_seen();
     }
 
     // Key hints.
