@@ -70,6 +70,12 @@ not draw the card yet):
 
 ![The request card](assets/agent-request.png)
 
+After the pick, the shot appears in the bottom-left corner with two choices and nothing else:
+Share with Agent, or Cancel. The command returns only once the person chooses; Cancel exits
+with code 3, the same as Esc in the picker, and the log says `refused after picking`.
+
+![The confirm step](assets/agent-confirm.png)
+
 The card separates what the agent says (its name, what it wants, why, its session) from what
 Redeye sees for itself (the programs that started the request, and the folder). Each request is
 appended to `~/.local/state/redeye/agent.log` with the outcome: `shared WxH` or `refused`.

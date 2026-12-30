@@ -16,6 +16,7 @@ static NSURL *g_file;      // the shot as a temporary PNG, for dragging out and 
 static NSData *g_png;
 
 void redeye_thumb_close(void);
+static int g_answer = -1;   // the confirm step: -1 waiting, 1 share, 0 cancel
 
 @interface RedeyeThumbView : NSView <NSDraggingSource>
 @property NSPoint downAt;
@@ -79,6 +80,8 @@ void redeye_thumb_close(void);
     redeye_thumb_close();
 }
 - (void)close:(id)s { (void)s; redeye_thumb_close(); }
+- (void)share:(id)s { (void)s; g_answer = 1; }
+- (void)refuse:(id)s { (void)s; g_answer = 0; }
 @end
 static RedeyeThumbTarget *g_target;
 
@@ -167,4 +170,69 @@ void redeye_thumb_close(void) {
     g_panel = nil;
     g_image = nil;
     // The temporary file stays until the next shot or quit: a drop target may still be reading it.
+}
+
+// The last step of an agent request: the picked shot in the corner with two choices and nothing
+// else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel.
+int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
+    if (!NSThread.isMainThread) return 0;
+    @autoreleasepool {
+        redeye_thumb_close();
+        [NSApplication sharedApplication];
+        g_png = [NSData dataWithBytes:png length:len];
+        NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:g_png];
+        if (!rep) return 0;
+        g_image = [[NSImage alloc] initWithSize:NSMakeSize(rep.pixelsWide, rep.pixelsHigh)];
+        [g_image addRepresentation:rep];
+        g_file = nil;   // nothing to drag out: the only ways on are the two buttons
+
+        const CGFloat W = 272, H = 216;
+        g_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
+                       styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                         backing:NSBackingStoreBuffered defer:NO];
+        g_panel.releasedWhenClosed = NO;
+        g_panel.opaque = NO;
+        g_panel.backgroundColor = NSColor.clearColor;
+        g_panel.hasShadow = YES;
+        g_panel.level = NSStatusWindowLevel;
+        g_panel.hidesOnDeactivate = NO;
+        g_panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        g_panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        if (!g_target) g_target = [RedeyeThumbTarget new];
+        RedeyeThumbView *root = [[RedeyeThumbView alloc] initWithFrame:NSMakeRect(0, 0, W, H)];
+        g_panel.contentView = root;
+        CGFloat y = H - 12 - 28;
+        place(root, @"Share with Agent", @selector(share:), YES, 12, y, NO);
+        place(root, @"Cancel", @selector(refuse:), NO, W - 12, y, YES);
+
+        NSScreen *screen = NSScreen.mainScreen;
+        for (NSScreen *sc in NSScreen.screens) if (NSMouseInRect(NSEvent.mouseLocation, sc.frame, NO)) screen = sc;
+        NSRect vf = screen.visibleFrame;
+        [g_panel setFrameOrigin:NSMakePoint(NSMinX(vf) + 20, NSMinY(vf) + 20)];
+
+        const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
+        if (shot) {
+            [root layoutSubtreeIfNeeded];
+            NSBitmapImageRep *r = [root bitmapImageRepForCachingDisplayInRect:root.bounds];
+            [root cacheDisplayInRect:root.bounds toBitmapImageRep:r];
+            [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(shot) atomically:YES];
+        }
+        if (getenv("REDEYE_ONBOARD_HIDDEN")) { redeye_thumb_close(); return 0; }
+
+        g_answer = -1;
+        [g_panel orderFrontRegardless];
+        while (g_answer < 0) {
+            @autoreleasepool {
+                NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]
+                                                   inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (e) [NSApp sendEvent:e];
+            }
+        }
+        int answer = g_answer;
+        redeye_thumb_close();
+        NSEvent *e;
+        while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]
+                                          inMode:NSDefaultRunLoopMode dequeue:YES])) [NSApp sendEvent:e];
+        return answer;
+    }
 }

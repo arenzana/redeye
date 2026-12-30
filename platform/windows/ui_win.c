@@ -922,3 +922,6 @@ void redeye_overlay_request(const uint8_t *a, size_t an, const uint8_t *w, size_
 }
 int64_t redeye_caller(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
 int32_t redeye_request_snapshot(const uint8_t *path, size_t n) { (void)path; (void)n; return 1; }
+
+// No confirm step on this system yet: the pick itself is the consent.
+int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) { (void)png; (void)len; return 1; }

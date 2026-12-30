@@ -20,8 +20,10 @@ redeye area --no-copy --out "$TMPDIR/redeye-shot.png" \
 
 The screen freezes and a card next to the pointer tells the user who is asking, what for and why,
 together with what Redeye itself sees: the programs that started the request and the folder. The
-user drags an area, clicks a window, presses Space for the whole screen, or Esc to refuse. Then
-read the file.
+user drags an area, clicks a window, presses Space for the whole screen, or Esc to refuse. The
+picked shot then appears in the corner of their screen with two buttons, Share with Agent and
+Cancel. The command returns only after they choose, so it can take a while: wait for it. On
+exit code 0, read the file.
 
 - Always pass `--agent`, `--want` and `--reason`. Be specific and truthful: the user decides from
   these words. `--want` names the thing on screen; `--reason` says what you will do with it.
@@ -30,7 +32,7 @@ read the file.
 
 - Say first, in one line, what you want to see and why. The overlay appears on their screen.
 - `--no-copy` leaves their clipboard alone. Always pass it.
-- If the user presses Esc, the command exits with code 3, prints `redeye: cancelled by the user`
+- If the user presses Esc or Cancel, the command exits with code 3, prints `redeye: cancelled by the user`
   and writes no file. A cancel is a "no": do not ask again unless they tell you to, and
   do not fall back to another capture tool.
 - Delete the file when you are done with it.

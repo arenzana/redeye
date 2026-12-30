@@ -26,12 +26,12 @@ pub struct NoPermission {}
 pub struct CaptureFailed { why: str }
 pub struct NotBuilt {}
 
-struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool, loupe: bool, agent: str, want: str, reason: str, session: str }
+struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool, loupe: bool, agent: str, want: str, reason: str, session: str, confirm: bool }
 
 const NO_RECT: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
 
 fn parse_capture(args: [str]) -> Options fails { BadUsage } {
-    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false, loupe: true, agent: "", want: "", reason: "", session: "" }
+    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false, loupe: true, agent: "", want: "", reason: "", session: "", confirm: false }
     let i: u64 = 1
     while i < args.len() {
         let a = args[i].clone()
@@ -110,11 +110,16 @@ fn grab(want: Rect, scale: f64) -> Frame needs { Host } fails { CaptureFailed } 
 }
 
 /// Encodes a shot, copies it and saves it as the options ask. Returns the line to print.
-fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed } {
+fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed, Cancelled } {
     let w = f.w
     let h = f.h
     let png = image.png_encode(image.Image { w, h, pixels: move f.pixels }) ?? Vec.new()
     if png.is_empty() { fail CaptureFailed { why: "the image could not be encoded" } }
+    // An agent asked: show the person exactly what was picked, and let them share it or not.
+    if o.confirm {
+        if Host.thumb_confirm(png) != 1 { log_request(o, "refused after picking"); fail Cancelled {} }
+        log_request(o, "shared ${w}x${h}")
+    }
 
     let report = "${w} x ${h} px"
     if o.copy {
@@ -139,7 +144,7 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
     report
 }
 
-fn capture(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUsage, NoPermission, CaptureFailed } {
+fn capture(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUsage, NoPermission, CaptureFailed, Cancelled } {
     if Host.permission() != 1 { fail NoPermission {} }
     let d = display(o.display) ?? Display { bounds: NO_RECT, scale: 1.0 }
     if d.bounds.is_empty() { fail BadUsage {} }
@@ -201,7 +206,6 @@ fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPer
 
     let px = Rect.clip(to_pixels(picked, scale), Rect { x: 0, y: 0, w: frame.w.to_i64(), h: frame.h.to_i64() })
     let cut = crop(frame.pixels, frame.w, frame.h, px)
-    if is_request(o) { log_request(o, "shared ${px.w}x${px.h}") }
     deliver(Frame { pixels: move cut, w: px.w.to_u32(), h: px.h.to_u32() }, o)?
 }
 
@@ -243,6 +247,8 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
             log_request(o, "taken without asking")
             return "${line}\n"
         }
+        // An agent request ends with a confirm step: Share with Agent, or Cancel.
+        o.confirm = is_request(o)
         let line = area(o)?
         return "${line}\n"
     }
@@ -258,6 +264,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         if args.len() == 2 && args[0] == "onboarding-shots" { return onboarding_shots(args[1]) }
         if args.len() == 2 && args[0] == "request-shot" {
             Host.overlay_request(std.bytes.of_str("Claude Code"), std.bytes.of_str("the Settings window of the app I just rebuilt"), std.bytes.of_str("Checking that the new magnifier checkbox lines up with the rows below it"), std.bytes.of_str("redeye, main branch"))
+            let demo = std.sys.Fs.read("${args[1]}.demo.png") ?? Vec.new()
+            if !demo.is_empty() { let _ = Host.thumb_confirm(demo) }
             return if Host.request_snapshot(std.bytes.of_str(args[1])) == 0 { 0 } else { 1 }
         }
         try {
