@@ -1,0 +1,5 @@
+A	ca	ext:redeye/capture-area
+A	cfs	ext:redeye/capture-fullscreen
+A	cc	ext:redeye/open-from-clipboard
+A	ch	ext:redeye/open-history
+A	cs	ext:redeye/scrolling-capture

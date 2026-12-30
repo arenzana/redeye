@@ -1,0 +1,19 @@
+namespace redeye
+
+/// Local wall-clock time, as the platform layer reports it.
+@repr(C) @derive(Copy)
+pub struct Stamp { year: u32, month: u32, day: u32, hour: u32, minute: u32, second: u32 }
+
+fn two(n: u32) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// "Shot 2026-12-30 at 11.42.07.png". Dots, not colons: colons are illegal in Windows file names.
+pub fn file_name(t: Stamp) -> str {
+    "Shot ${t.year}-${two(t.month)}-${two(t.day)} at ${two(t.hour)}.${two(t.minute)}.${two(t.second)}.png"
+}
+
+test "file names sort by time and are legal on every system" {
+    let name = file_name(Stamp { year: 2026, month: 3, day: 9, hour: 7, minute: 5, second: 0 })
+    assert name == "Shot 2026-03-09 at 07.05.00.png"
+    assert !name.contains(":")
+    assert !name.contains("/")
+}

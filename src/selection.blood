@@ -1,0 +1,174 @@
+namespace redeye
+
+/// What the overlay reports. Coordinates are points, relative to the top left of the display.
+@repr(C) @derive(Copy)
+pub struct Event { kind: u32, key: u32, x: f64, y: f64 }
+
+pub const EV_NONE: u32 = 0
+pub const EV_DOWN: u32 = 1
+pub const EV_DRAG: u32 = 2
+pub const EV_UP: u32 = 3
+pub const EV_MOVE: u32 = 4
+pub const EV_KEY: u32 = 5
+
+pub const KEY_ESCAPE: u32 = 1
+pub const KEY_SPACE: u32 = 2
+
+/// A press that moves less than this many points is a click, not a drag.
+const CLICK_SLOP: i64 = 4
+
+@derive(Copy)
+pub struct Selection { dragging: bool, ax: i64, ay: i64, cx: i64, cy: i64 }
+
+pub fn Selection.new() -> Selection { Selection { dragging: false, ax: 0, ay: 0, cx: 0, cy: 0 } }
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Continue, Cancel, Take { rect: Rect } }
+
+/// The rectangle between the press and the pointer, whichever way it was dragged.
+pub fn Selection.rect(s: Selection) -> Rect {
+    let x = if s.ax < s.cx { s.ax } else { s.cx }
+    let y = if s.ay < s.cy { s.ay } else { s.cy }
+    let w = if s.ax < s.cx { s.cx - s.ax } else { s.ax - s.cx }
+    let h = if s.ay < s.cy { s.cy - s.ay } else { s.ay - s.cy }
+    Rect { x, y, w, h }
+}
+
+fn contains(r: Rect, x: i64, y: i64) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+/// The frontmost window under a point. `windows` is ordered front to back.
+pub fn window_at(windows: [Rect], x: i64, y: i64) -> Option<Rect> {
+    for w in windows {
+        if contains(w, x, y) { return .Some(w) }
+    }
+    .None
+}
+
+/// One step of the capture overlay: drag an area, click a window, Space for the whole screen,
+/// Escape to cancel. `screen` is the display in the same coordinates (so x and y are 0).
+pub fn step(mut s: Selection, ev: Event, windows: [Rect], screen: Rect) -> Outcome {
+    let x = ev.x.to_i64()
+    let y = ev.y.to_i64()
+    if ev.kind == EV_KEY {
+        if ev.key == KEY_ESCAPE { return .Cancel }
+        if ev.key == KEY_SPACE { return .Take(screen) }
+        return .Continue
+    }
+    if ev.kind == EV_DOWN {
+        s.dragging = true
+        s.ax = x
+        s.ay = y
+        s.cx = x
+        s.cy = y
+        return .Continue
+    }
+    if ev.kind == EV_DRAG && s.dragging {
+        s.cx = x
+        s.cy = y
+        return .Continue
+    }
+    if ev.kind == EV_UP && s.dragging {
+        s.cx = x
+        s.cy = y
+        s.dragging = false
+        let r = s.rect()
+        if r.w < CLICK_SLOP && r.h < CLICK_SLOP {
+            // A click: take the window under it, if there is one.
+            if window_at(windows, x, y) is .Some(w) {
+                let clipped = Rect.clip(w, screen)
+                if !clipped.is_empty() { return .Take(clipped) }
+            }
+            return .Continue
+        }
+        let clipped = Rect.clip(r, screen)
+        if clipped.is_empty() { return .Continue }
+        return .Take(clipped)
+    }
+    .Continue
+}
+
+/// The pixels of `r` (given in pixels) cut out of a tightly packed RGBA image.
+pub fn crop(pixels: [u8], w: u32, h: u32, r: Rect) -> Vec<u8> {
+    let c = Rect.clip(r, Rect { x: 0, y: 0, w: w.to_i64(), h: h.to_i64() })
+    let out: Vec<u8> = Vec.with_capacity((c.w * c.h * 4).to_u64())
+    if c.is_empty() { return out }
+    let stride = w.to_u64() * 4
+    for row in 0..c.h.to_u64() {
+        let start = (c.y.to_u64() + row) * stride + c.x.to_u64() * 4
+        let end = start + c.w.to_u64() * 4
+        for i in start..end { out.push(pixels[i]) }
+    }
+    out
+}
+
+/// A rectangle in points as whole pixels at `scale`, growing outward so nothing selected is lost.
+pub fn to_pixels(r: Rect, scale: f64) -> Rect {
+    let x0 = (r.x.to_f64() * scale).floor().to_i64()
+    let y0 = (r.y.to_f64() * scale).floor().to_i64()
+    let x1 = ((r.x + r.w).to_f64() * scale).ceil().to_i64()
+    let y1 = ((r.y + r.h).to_f64() * scale).ceil().to_i64()
+    Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+fn ev(kind: u32, x: f64, y: f64) -> Event { Event { kind, key: 0, x, y } }
+fn key(k: u32) -> Event { Event { kind: EV_KEY, key: k, x: 0.0, y: 0.0 } }
+
+const SCREEN: Rect = Rect { x: 0, y: 0, w: 1920, h: 1080 }
+
+test "dragging in any direction takes the area between press and release" {
+    let s = Selection.new()
+    let none: Vec<Rect> = []
+    assert step(mut s, ev(EV_DOWN, 400.0, 300.0), none, SCREEN) == Outcome.Continue
+    assert step(mut s, ev(EV_DRAG, 200.0, 100.0), none, SCREEN) == Outcome.Continue
+    assert s.rect() == Rect { x: 200, y: 100, w: 200, h: 200 }
+    assert step(mut s, ev(EV_UP, 100.0, 50.0), none, SCREEN) == Outcome.Take(Rect { x: 100, y: 50, w: 300, h: 250 })
+}
+
+test "a drag past the edge is clipped to the screen" {
+    let s = Selection.new()
+    let none: Vec<Rect> = []
+    let _ = step(mut s, ev(EV_DOWN, 1800.0, 1000.0), none, SCREEN)
+    assert step(mut s, ev(EV_UP, 2500.0, 1500.0), none, SCREEN) == Outcome.Take(Rect { x: 1800, y: 1000, w: 120, h: 80 })
+}
+
+test "a click takes the frontmost window under it, and nothing when there is none" {
+    let front = Rect { x: 100, y: 100, w: 500, h: 400 }
+    let back = Rect { x: 0, y: 0, w: 1000, h: 800 }
+    let windows: Vec<Rect> = [front, back]
+    let s = Selection.new()
+    let _ = step(mut s, ev(EV_DOWN, 300.0, 300.0), windows, SCREEN)
+    assert step(mut s, ev(EV_UP, 301.0, 302.0), windows, SCREEN) == Outcome.Take(front)
+    let _ = step(mut s, ev(EV_DOWN, 50.0, 50.0), windows, SCREEN)
+    assert step(mut s, ev(EV_UP, 50.0, 50.0), windows, SCREEN) == Outcome.Take(back)
+    let _ = step(mut s, ev(EV_DOWN, 1500.0, 900.0), windows, SCREEN)
+    assert step(mut s, ev(EV_UP, 1500.0, 900.0), windows, SCREEN) == Outcome.Continue
+}
+
+test "Space takes the whole screen and Escape cancels" {
+    let s = Selection.new()
+    let none: Vec<Rect> = []
+    assert step(mut s, key(KEY_SPACE), none, SCREEN) == Outcome.Take(SCREEN)
+    assert step(mut s, key(KEY_ESCAPE), none, SCREEN) == Outcome.Cancel
+}
+
+test "a release with no press does nothing" {
+    let s = Selection.new()
+    let none: Vec<Rect> = []
+    assert step(mut s, ev(EV_UP, 10.0, 10.0), none, SCREEN) == Outcome.Continue
+}
+
+test "crop cuts the right pixels out of the frame" {
+    // A 4 x 3 image where every pixel's red channel is its index.
+    let img: Vec<u8> = Vec.new()
+    for i in 0..12u64 { img.push(i.to_u8()); img.push(0u8); img.push(0u8); img.push(255u8) }
+    let out = crop(img, 4, 3, Rect { x: 1, y: 1, w: 2, h: 2 })
+    assert out.len() == 16
+    assert out[0] == 5u8 && out[4] == 6u8 && out[8] == 9u8 && out[12] == 10u8
+    assert crop(img, 4, 3, Rect { x: 3, y: 2, w: 5, h: 5 }).len() == 4
+    assert crop(img, 4, 3, Rect { x: 9, y: 9, w: 2, h: 2 }).is_empty()
+}
+
+test "points become whole pixels without losing an edge" {
+    assert to_pixels(Rect { x: 10, y: 10, w: 100, h: 50 }, 2.0) == Rect { x: 20, y: 20, w: 200, h: 100 }
+    assert to_pixels(Rect { x: 1, y: 1, w: 3, h: 3 }, 1.5) == Rect { x: 1, y: 1, w: 5, h: 5 }
+}

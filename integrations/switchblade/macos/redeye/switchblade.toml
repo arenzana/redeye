@@ -1,0 +1,54 @@
+# Redeye commands for Switchblade (macos). Same command names on every system, so one set of
+# aliases (ca, cfs, cc, ch, cs) works everywhere. See integrations/switchblade/README.md.
+schema = 1
+slug = "redeye"
+title = "Redeye"
+icon = "camera.viewfinder"
+
+[[commands]]
+name = "capture-area"
+title = "Capture Area"
+icon = "rectangle.dashed"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'area']
+
+[[commands]]
+name = "capture-fullscreen"
+title = "Capture Fullscreen"
+icon = "display"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'capture']
+
+[[commands]]
+name = "capture-window"
+title = "Capture Window"
+icon = "macwindow"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'window']
+
+[[commands]]
+name = "open-from-clipboard"
+title = "Mark Up Clipboard Image"
+icon = "pencil"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'markup', '--clipboard']
+
+[[commands]]
+name = "open-history"
+title = "Open History"
+icon = "clock.arrow.circlepath"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'history']
+
+[[commands]]
+name = "scrolling-capture"
+title = "Scrolling Capture"
+icon = "arrow.up.and.down.circle"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'scroll']
+
+[[commands]]
+name = "capture-text"
+title = "Capture Text"
+icon = "text.viewfinder"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'text']
+
+[[commands]]
+name = "pin-clipboard"
+title = "Pin Clipboard Image"
+icon = "pin"
+argv = ['/Applications/Redeye.app/Contents/MacOS/redeye', 'pin', '--clipboard']

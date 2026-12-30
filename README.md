@@ -1,0 +1,115 @@
+# Redeye
+
+Screenshots that are done the moment you take them. One capture mode, the shot already on your
+clipboard, a thumbnail in the corner for everything else. For macOS, Windows and Linux, written in
+[Blood](https://blood-lang.org).
+
+> **Status: early.** On macOS, Redeye is a menu bar app: it freezes the screen and lets you drag an
+> area, click a window or take the whole display, then copies or saves the shot. On Linux (wlroots
+> compositors such as Hyprland and sway) the same capture works from the command line and a
+> keybind. The thumbnail, mark-up and Windows are designed but not built.
+
+## Why
+
+[CleanShot X](https://cleanshot.com) is the tool to beat and it is Mac only.
+[ShareX](https://getsharex.com) does everything on Windows behind a wall of settings. The
+cross-platform tools are dated. Redeye is one tool, the same on three systems, with decisions made
+for you: 14 settings, no tabs.
+
+## What it will do
+
+1. **Capture.** The screen freezes. Drag an area, click a window, or press Space for the whole
+   screen. A loupe and a live size readout help you place the edges.
+2. **Keep.** The shot is on the clipboard at once. A thumbnail waits in the corner: drag it into any
+   app, or press one key to save, mark up, pin, or copy the text in it. Ignore it and it fades.
+3. **Mark up.** Arrow, text, rectangle, highlight, blur, step numbers, crop. Marks stay editable.
+4. **Save.** To the folder you choose, including one your sync client watches. Share links may
+   come later. See [cloud](docs/CLOUD.md).
+
+The design is on a canvas: [screens](docs/DESIGN.md).
+
+## What works today (macOS 15.2 or later, Apple Silicon)
+
+```sh
+redeye doctor                         # displays, and whether screen recording is allowed
+redeye permission                     # ask macOS for screen recording access
+redeye app                            # menu bar item; Cmd+Shift+2 captures
+redeye area                           # freeze the screen, pick an area or a window
+redeye area --save                    # same, also saved to ~/Pictures/Redeye
+redeye capture                        # main display, copied to the clipboard
+redeye capture --save                 # also saved to ~/Pictures/Redeye
+redeye capture --rect 100,100,800,600 --out shot.png --no-copy
+```
+
+Opening `dist/Redeye.app` runs the same menu bar app.
+
+## Configuration
+
+Every setting is in one TOML file, `~/.config/redeye/config.toml`, so it can live in your dotfiles
+(link the file or the whole folder). The Settings window writes the same file and changes only the
+lines it owns; your comments stay. Edits made by hand apply the next time Redeye starts.
+
+```toml
+shortcut = "cmd+shift+s"      # modifiers and a key joined by +; empty = the default
+copy = true                   # put every shot on the clipboard
+save = true                   # also write every shot to a file
+folder = "~/Dropbox/Screenshots"   # empty = ~/Pictures/Redeye
+menu_bar_icon = true          # false hides it; open Redeye again to reach Settings
+```
+
+What is not a setting stays out of it: how far the first-run walkthrough got is kept in
+`~/.local/state/redeye/`, and "start at login" is registered with the system.
+
+The first launch walks through the one permission macOS requires (screen recording), and comes
+back to the same step after the restart macOS asks for. "Welcome Guide…" in the menu shows it again.
+
+| | |
+|---|---|
+| ![Welcome](docs/assets/onboarding-welcome.png) | ![Allow screen recording](docs/assets/onboarding-permission.png) |
+| ![Turn on Redeye in System Settings](docs/assets/onboarding-waiting.png) | ![You are set](docs/assets/onboarding-ready.png) |
+
+The menu bar item captures and opens Settings, where the switches live: the shortcut (click it,
+then type a new one), copy to the clipboard, save a file every time and where, start at login.
+The menu bar icon can be hidden; opening Redeye again from a launcher brings Settings back.
+
+![Settings](docs/assets/settings.png)
+
+In the overlay: drag for an area, click for a window, Space for the whole screen, Esc or a right
+click to cancel.
+
+Exit codes: 0 done or cancelled, 1 the capture failed, 2 command not built yet, 64 bad arguments, 77 screen
+recording not allowed.
+
+## Build
+
+You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.26 or later and the Xcode
+Command Line Tools.
+
+```sh
+blood test
+blood build                 # ./redeye
+./scripts/bundle-macos.sh   # dist/Redeye.app
+```
+
+There are no official signed builds: you compile Redeye and sign it yourself. macOS ties the
+screen recording grant to the app's signature. Run from a terminal, `./redeye` uses the terminal's
+grant. As an app it needs its own, and keeps it across builds only when signed with the same
+identity each time: `REDEYE_SIGN_ID="Apple Development: ..." ./scripts/bundle-macos.sh`.
+
+## Switchblade
+
+Command packs for [Switchblade](https://anoma.ly/switchblade/) are in
+[integrations/switchblade](integrations/switchblade/README.md): the same command names on all three
+systems, so one set of aliases works everywhere.
+
+## Documents
+
+- [Architecture](docs/ARCHITECTURE.md): what is Blood, what is C, and why.
+- [Packaging](docs/PACKAGING.md): how Redeye is signed, packaged and updated on each system.
+- [Cloud](docs/CLOUD.md): saving to a synced folder now, share links maybe later.
+- [Updates](docs/UPDATES.md): how Redeye updates itself.
+- [Roadmap](docs/ROADMAP.md): what is built, in what order the rest comes.
+
+## License
+
+[MIT](LICENSE). Redeye is not affiliated with Anomaly, the makers of Blood and Switchblade.

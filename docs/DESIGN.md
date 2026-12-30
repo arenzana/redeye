@@ -1,0 +1,29 @@
+# Design
+
+The screens are on a Claude Design canvas (private to the author):
+https://claude.ai/artifact/4w9i62xtNQi9Nz8VeopPwG
+
+1. **Capture.** Frozen screen, dimmed outside the selection. Red 1.5 px selection edge with corner
+   handles, size readout above the selection, pixel loupe with coordinates and color at the cursor,
+   one line of key hints at the bottom.
+2. **After capture.** Thumbnail card bottom left: the shot, "Copied to clipboard", size, and four
+   actions with their keys (Save S, Mark up E, Pin P, Text T). Fades after seven seconds.
+3. **Mark up.** Tools in one row (arrow, text, rectangle, highlight, blur, step number, crop), four
+   colors, stroke width. Enter copies and closes.
+4. **Settings.** One page: shortcuts, after capture, files, system. 14 settings.
+
+## Icon
+
+Two capture corners and a red dot (`assets/mark.svg`), chosen 30 Dec 2026 from four options. On
+graphite in a rounded square it is the app icon (`assets/icon.svg`, rendered by
+`scripts/make-icon.sh`); in one color it is the menu bar mark, drawn in code.
+
+## Rules
+
+- **One accent.** Red `#FF5A5F` for lines and the selected tool; `#C7353A` where white text sits on
+  red. Everything else is graphite (`#101114`, `#17191C`, `#2A2D33`) and white.
+- **Two faces.** Inter for labels, JetBrains Mono for numbers, sizes and keys.
+- **Every action has one key**, shown beside its label. No menus on the capture path.
+- **No status pills.** State is said in words next to a small red square.
+- **Decisions over options.** A new setting needs a reason no default can cover.
+- **The same on three systems.** Only the modifier key changes (Cmd on macOS, Ctrl elsewhere).

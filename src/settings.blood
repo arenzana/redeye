@@ -1,0 +1,134 @@
+namespace redeye
+
+/// What the user can change. The first five live in ~/.config/redeye/config.toml, a plain TOML
+/// file meant to be kept in dotfiles. `onboard` is this machine's state and is stored apart.
+pub struct Settings { copy: bool, save: bool, folder: str, onboard: str, shortcut: str, icon: bool }
+
+pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, folder: "", onboard: "", shortcut: "", icon: true } }
+
+/// The file Redeye writes when there is none yet.
+pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
+
+/// The value of a TOML line's right-hand side: a "basic" or 'literal' string without its quotes,
+/// or a bare word (true, false) with any trailing comment removed.
+pub fn toml_value(raw: str) -> str {
+    let v = raw.trim()
+    if v.starts_with("\"") {
+        let end = v.rfind("\"") ?? 0
+        if end == 0 { return "" }
+        let inner = v[1..end].clone()
+        let unq = inner.replace("\\\"", "\"")
+        return unq.replace("\\\\", "\\").clone()
+    }
+    if v.starts_with("'") {
+        let end = v.rfind("'") ?? 0
+        if end == 0 { return "" }
+        return v[1..end].clone()
+    }
+    let hash = v.find("#") ?? v.len()
+    v[0..hash].trim().clone()
+}
+
+/// A string as a TOML basic string.
+pub fn toml_str(v: str) -> str {
+    let e = v.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"${e}\""
+}
+
+/// Reads the config file. Unknown keys, tables and malformed lines are ignored, so an older
+/// Redeye can read a newer file.
+pub fn parse_settings(text: str) -> Settings {
+    let s = Settings.defaults()
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("[") { continue }
+        let at = t.find("=") ?? std.u64.MAX
+        if at == std.u64.MAX { continue }
+        let k = t[0..at].trim()
+        let v = toml_value(t[at + 1..t.len()])
+        if k == "copy" { s.copy = v != "false" }
+        else if k == "save" { s.save = v == "true" }
+        else if k == "folder" { s.folder = v }
+        else if k == "shortcut" { s.shortcut = v }
+        else if k == "menu_bar_icon" { s.icon = v != "false" }
+    }
+    s
+}
+
+/// Sets `key` to an already-rendered value, changing only that line so comments and anything
+/// else the user wrote stay as they are. A missing key is appended.
+pub fn set_key(text: str, key: str, value: str) -> str {
+    let out = ""
+    let done = false
+    for line in text.lines() {
+        let t = line.trim()
+        let at = t.find("=") ?? std.u64.MAX
+        if !done && at != std.u64.MAX && !t.starts_with("#") && t[0..at].trim() == key {
+            out.push("${key} = ${value}\n")
+            done = true
+        } else {
+            out.push("${line}\n")
+        }
+    }
+    if !done { out.push("${key} = ${value}\n") }
+    out
+}
+
+/// The config text with this settings' values written into it.
+pub fn Settings.write_into(s: Settings, text: str) -> str {
+    let base = if text.trim().is_empty() { CONFIG_TEMPLATE.clone() } else { text.clone() }
+    let t = set_key(base, "shortcut", toml_str(s.shortcut))
+    t = set_key(t, "copy", "${s.copy}")
+    t = set_key(t, "save", "${s.save}")
+    t = set_key(t, "folder", toml_str(s.folder))
+    set_key(t, "menu_bar_icon", "${s.icon}")
+}
+
+/// `path` with a leading ~ replaced by the home folder.
+pub fn expand_home(path: str, home: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") { return "${home}${path[1..path.len()]}" }
+    path.clone()
+}
+
+/// `path` with the home folder written as ~, so the file means the same on another machine.
+pub fn abbreviate_home(path: str, home: str) -> str {
+    if !home.is_empty() && path.starts_with("${home}/") { return "~${path[home.len()..path.len()]}" }
+    path.clone()
+}
+
+test "settings survive a round trip through the file" {
+    let s = Settings { copy: false, save: true, folder: "~/Dropbox/Shots \"2026\"", onboard: "", shortcut: "cmd+shift+s", icon: false }
+    let back = parse_settings(s.write_into(""))
+    assert back.copy == false && back.save == true && back.icon == false
+    assert back.folder == "~/Dropbox/Shots \"2026\""
+    assert back.shortcut == "cmd+shift+s"
+}
+
+test "writing keeps the user's comments and unknown keys" {
+    let mine = "# my notes\nshortcut = \"cmd+shift+2\"   # the old one\nfuture_key = 7\ncopy = true\n"
+    let s = parse_settings(mine)
+    s.shortcut = "cmd+shift+s"
+    let out = s.write_into(mine)
+    assert out.contains("# my notes\n")
+    assert out.contains("future_key = 7\n")
+    assert out.contains("shortcut = \"cmd+shift+s\"\n")
+    assert !out.contains("cmd+shift+2")
+    assert out.contains("menu_bar_icon = true\n")
+}
+
+test "missing, unknown and broken lines fall back to defaults" {
+    let s = parse_settings("save = true # yes\nnonsense\n[table]\nfolder = 'C:\\Shots'\n")
+    assert s.save == true
+    assert s.copy == true && s.icon == true
+    assert s.folder == "C:\\Shots"
+    assert s.shortcut == ""
+    assert parse_settings(CONFIG_TEMPLATE).copy == true
+}
+
+test "the home folder is written as a tilde and read back" {
+    assert abbreviate_home("/Users/me/Dropbox/Shots", "/Users/me") == "~/Dropbox/Shots"
+    assert abbreviate_home("/Volumes/x", "/Users/me") == "/Volumes/x"
+    assert expand_home("~/Dropbox/Shots", "/Users/me") == "/Users/me/Dropbox/Shots"
+    assert expand_home("/abs", "/Users/me") == "/abs"
+}

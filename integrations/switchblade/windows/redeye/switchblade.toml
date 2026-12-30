@@ -1,0 +1,55 @@
+# Redeye commands for Switchblade (windows). Same command names on every system, so one set of
+# aliases (ca, cfs, cc, ch, cs) works everywhere. See integrations/switchblade/README.md.
+# Links, not a file path: Redeye installs per user on Windows, so its path differs per account.
+schema = 1
+slug = "redeye"
+title = "Redeye"
+icon = "camera.viewfinder"
+
+[[commands]]
+name = "capture-area"
+title = "Capture Area"
+icon = "rectangle.dashed"
+url = "redeye://area"
+
+[[commands]]
+name = "capture-fullscreen"
+title = "Capture Fullscreen"
+icon = "display"
+url = "redeye://capture"
+
+[[commands]]
+name = "capture-window"
+title = "Capture Window"
+icon = "macwindow"
+url = "redeye://window"
+
+[[commands]]
+name = "open-from-clipboard"
+title = "Mark Up Clipboard Image"
+icon = "pencil"
+url = "redeye://markup?from=clipboard"
+
+[[commands]]
+name = "open-history"
+title = "Open History"
+icon = "clock.arrow.circlepath"
+url = "redeye://history"
+
+[[commands]]
+name = "scrolling-capture"
+title = "Scrolling Capture"
+icon = "arrow.up.and.down.circle"
+url = "redeye://scroll"
+
+[[commands]]
+name = "capture-text"
+title = "Capture Text"
+icon = "text.viewfinder"
+url = "redeye://text"
+
+[[commands]]
+name = "pin-clipboard"
+title = "Pin Clipboard Image"
+icon = "pin"
+url = "redeye://pin?from=clipboard"

@@ -1,0 +1,34 @@
+Package {
+    name: "redeye"
+    version: "0.1.0"
+    entry: "redeye.main"
+    deps: [Dep { name: "image", source: .Blood }]
+    // The icon and version details Windows shows for redeye.exe.
+    windows: Windows {
+        icon: "packaging/windows/redeye.ico"
+        product: "Redeye"
+        description: "Redeye"
+        company: "Ismael Arenzana"
+        copyright: "Copyright (c) 2026 Ismael Arenzana. MIT license."
+    }
+    ffi: Ffi {
+        symbols: ["redeye_*"]
+        macos: Link {
+            c_sources: ["platform/mac/host_mac.m", "platform/mac/overlay_mac.m", "platform/mac/menu_mac.m", "platform/mac/onboard_mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "Carbon", "CoreGraphics", "Foundation", "ScreenCaptureKit", "ServiceManagement"]
+        }
+        linux: Link {
+            c_sources: ["platform/linux/host_linux.c", "platform/linux/protocols_linux.c"]
+            include_dirs: ["platform/linux"]
+            c_flags: ["-std=gnu17", "-I/usr/include/cairo", "-I/usr/include/pango-1.0", "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include", "-I/usr/include/harfbuzz", "-I/usr/include/freetype2"]
+            libs: ["wayland-client", "wayland-cursor", "xkbcommon", "cairo", "pangocairo-1.0", "pango-1.0", "gobject-2.0", "glib-2.0", "m"]
+        }
+        windows: Link {
+            c_sources: ["platform/windows/host_win.c", "platform/windows/ui_win.c"]
+            include_dirs: ["platform/windows"]
+            c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+            libs: ["user32", "gdi32", "shell32", "ole32", "uuid", "dwmapi", "advapi32", "shlwapi", "uxtheme", "gdiplus"]
+        }
+    }
+}

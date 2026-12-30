@@ -1,0 +1,217 @@
+namespace redeye
+
+const VERSION: str = "0.1.0"
+
+const USAGE: str = "redeye ${VERSION}
+
+  redeye area [--save] [--out FILE] [--no-copy]
+        Freeze the screen under the pointer. Drag an area, click a window,
+        Space for the whole screen, Esc to cancel.
+  redeye capture [--rect X,Y,W,H] [--display N] [--save] [--out FILE] [--no-copy]
+        Capture a display (default: the main one) or a rectangle in points.
+  Shots are copied to the clipboard; --save also writes them to ~/Pictures/Redeye.
+  redeye app           Run in the menu bar (Cmd+Shift+2 captures).
+  redeye doctor        Displays, and whether screen recording is allowed.
+  redeye permission    Ask the system for screen recording access.
+  redeye version
+
+Not built yet: window, text, scroll, markup, pin, history (see docs/ROADMAP.md).
+"
+
+pub struct BadUsage {}
+pub struct NoPermission {}
+pub struct CaptureFailed { why: str }
+pub struct NotBuilt {}
+
+struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str }
+
+const NO_RECT: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+
+fn parse_capture(args: [str]) -> Options fails { BadUsage } {
+    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "" }
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--save" { o.save = true }
+        else if a == "--no-copy" { o.copy = false }
+        else if a == "--rect" || a == "--out" || a == "--display" {
+            if i + 1 >= args.len() { fail BadUsage {} }
+            let v = args[i + 1].clone()
+            i += 1
+            if a == "--rect" {
+                let r = parse_rect(v) ?? NO_RECT
+                if r.is_empty() { fail BadUsage {} }
+                o.rect = .Some(r)
+            } else if a == "--display" {
+                o.display = std.num.parse_u32(v) ?? 9999u32
+            } else {
+                o.out = .Some(v)
+            }
+        }
+        else { fail BadUsage {} }
+        i += 1
+    }
+    o
+}
+
+pub struct Cancelled {}
+
+struct Frame { pixels: Vec<u8>, w: u32, h: u32 }
+
+/// Captures a rectangle (in points) of a display into RGBA.
+fn grab(want: Rect, scale: f64) -> Frame needs { Host } fails { CaptureFailed } {
+    // Room for the rect at this display's scale, plus one pixel of rounding on each side.
+    let pw = (want.w.to_f64() * scale).to_u64() + 2
+    let ph = (want.h.to_f64() * scale).to_u64() + 2
+    let buf: Vec<u8> = Vec.filled(pw * ph * 4, 0u8)
+    let w: u32 = 0
+    let h: u32 = 0
+    let rc = Host.grab(mut buf, want.x, want.y, want.w, want.h, mut w, mut h)
+    if rc != 0 { fail CaptureFailed { why: "the system returned code ${rc}" } }
+    buf.truncate(w.to_u64() * h.to_u64() * 4)
+    Frame { pixels: move buf, w, h }
+}
+
+/// Encodes a shot, copies it and saves it as the options ask. Returns the line to print.
+fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed } {
+    let w = f.w
+    let h = f.h
+    let png = image.png_encode(image.Image { w, h, pixels: move f.pixels }) ?? Vec.new()
+    if png.is_empty() { fail CaptureFailed { why: "the image could not be encoded" } }
+
+    let report = "${w} x ${h} px"
+    if o.copy {
+        if Host.copy_png(png) != 0 { fail CaptureFailed { why: "the clipboard refused the image" } }
+        report.push(", copied")
+    }
+    let path = o.out ?? ""
+    if path.is_empty() && o.save {
+        let dir = if o.folder.is_empty() { "${home()}/Pictures/Redeye" } else { o.folder.clone() }
+        if Host.ensure_dir(std.bytes.of_str(dir)) != 0 { fail CaptureFailed { why: "could not create ${dir}" } }
+        let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+        Host.local_time(mut t)
+        path = "${dir}/${file_name(t)}"
+    }
+    if !path.is_empty() {
+        let ok = try { std.sys.Fs.write(path, png)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok { fail CaptureFailed { why: "could not write ${path}" } }
+        report.push(", saved to ${path}")
+    }
+    report
+}
+
+fn capture(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUsage, NoPermission, CaptureFailed } {
+    if Host.permission() != 1 { fail NoPermission {} }
+    let d = display(o.display) ?? Display { bounds: NO_RECT, scale: 1.0 }
+    if d.bounds.is_empty() { fail BadUsage {} }
+    let want = o.rect ?? d.bounds
+    let f = grab(want, d.scale)?
+    deliver(move f, o)?
+}
+
+/// The interactive capture: freeze the display under the pointer, let the user pick, cut the
+/// pick out of the frozen frame.
+fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPermission, CaptureFailed, Cancelled } {
+    if Host.permission() != 1 { fail NoPermission {} }
+    let index = Host.cursor_display()
+    let d = display(index) ?? Display { bounds: NO_RECT, scale: 1.0 }
+    if d.bounds.is_empty() { fail CaptureFailed { why: "no display under the pointer" } }
+    let screen = Rect { x: 0, y: 0, w: d.bounds.w, h: d.bounds.h }
+
+    // Capture first, then open the overlay, so the overlay is never in its own shot.
+    let frame = grab(d.bounds, d.scale)?
+    let scale = frame.w.to_f64() / d.bounds.w.to_f64()
+
+    let raw: Vec<i64> = Vec.filled(4u64 * 64u64, 0i64)
+    let n = Host.windows(mut raw, index).to_i64()
+    let windows: Vec<Rect> = Vec.new()
+    for i in 0..n.to_u64() {
+        windows.push(Rect { x: raw[i * 4], y: raw[i * 4 + 1], w: raw[i * 4 + 2], h: raw[i * 4 + 3] })
+    }
+
+    let rc = Host.overlay_open(frame.pixels, frame.w, frame.h, index)
+    if rc != 0 { fail CaptureFailed { why: "the overlay could not open (code ${rc})" } }
+    Host.overlay_show(0, 0, 0, 0, -1.0, -1.0, 0, 0)
+
+    let sel = Selection.new()
+    let picked = NO_RECT
+    let cancelled = false
+    loop {
+        let ev = Event { kind: EV_NONE, key: 0, x: 0.0, y: 0.0 }
+        Host.overlay_event(mut ev)
+        match step(mut sel, ev, windows, screen) {
+            .Cancel => { cancelled = true; break }
+            .Take(r) => { picked = r; break }
+            .Continue => {
+                // While dragging show the drag; otherwise show the window a click would take.
+                let show = if sel.dragging { Rect.clip(sel.rect(), screen) } else { window_at(windows, ev.x.to_i64(), ev.y.to_i64()) ?? NO_RECT }
+                let shown = Rect.clip(show, screen)
+                let px = to_pixels(shown, scale)
+                Host.overlay_show(shown.x, shown.y, shown.w, shown.h, ev.x, ev.y, px.w, px.h)
+            }
+        }
+    }
+    Host.overlay_close()
+    if cancelled { fail Cancelled {} }
+
+    let px = Rect.clip(to_pixels(picked, scale), Rect { x: 0, y: 0, w: frame.w.to_i64(), h: frame.h.to_i64() })
+    let cut = crop(frame.pixels, frame.w, frame.h, px)
+    deliver(Frame { pixels: move cut, w: px.w.to_u32(), h: px.h.to_u32() }, o)?
+}
+
+fn doctor() -> str needs { Host } {
+    let allowed = if Host.permission() == 1 { "allowed" } else { "not allowed (run: redeye permission)" }
+    let out = "redeye ${VERSION}\nscreen recording: ${allowed}\n"
+    let n = Host.display_count().to_i64()
+    let i: u32 = 0
+    while i.to_i64() < n {
+        let d = display(i) ?? Display { bounds: NO_RECT, scale: 1.0 }
+        out.push("display ${i}: ${d.bounds.w} x ${d.bounds.h} pt at ${d.bounds.x},${d.bounds.y}, scale ${d.scale}\n")
+        i += 1
+    }
+    out
+}
+
+fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUsage, NoPermission, CaptureFailed, NotBuilt, Cancelled } {
+    if args.len() == 0 { fail BadUsage {} }
+    let cmd = args[0].clone()
+    if cmd == "version" || cmd == "--version" { return "redeye ${VERSION}\n" }
+    if cmd == "doctor" { return doctor() }
+    if cmd == "permission" {
+        if Host.request_permission() == 1 { return "screen recording: allowed\n" }
+        return "screen recording: not allowed yet. Enable Redeye under System Settings, Privacy & Security, Screen & System Audio Recording, then run it again.\n"
+    }
+    if cmd == "capture" {
+        let o = parse_capture(args)?
+        let line = capture(o)?
+        return "${line}\n"
+    }
+    if cmd == "area" {
+        let o = parse_capture(args)?
+        let line = area(o)?
+        return "${line}\n"
+    }
+    if cmd == "window" || cmd == "text" || cmd == "scroll" || cmd == "pin" || cmd == "history" || cmd == "markup" { fail NotBuilt {} }
+    fail BadUsage {}
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Host, std.sys.Host } {
+        // Opened as an app (no arguments, inside a bundle) or asked for: run the menu bar app.
+        let args = std.os.args()
+        if (args.len() == 0 && Host.in_bundle() == 1) || (args.len() == 1 && args[0] == "app") { return app() }
+        if args.len() == 2 && args[0] == "onboarding-shots" { return onboarding_shots(args[1]) }
+        try {
+            let text = run(std.os.args())?
+            std.sys.Stdio.write_out(text)?
+            0
+        } catch {
+            BadUsage {} => { std.sys.Stdio.eprintln(USAGE); 64 },
+            NoPermission {} => { std.sys.Stdio.eprintln("redeye: screen recording is not allowed. Run: redeye permission"); 77 },
+            CaptureFailed { why } => { std.sys.Stdio.eprintln("redeye: the capture failed: ${why}"); 1 },
+            Cancelled {} => { std.sys.Stdio.eprintln("redeye: cancelled"); 0 },
+            NotBuilt {} => { std.sys.Stdio.eprintln("redeye: that command is not built yet (docs/ROADMAP.md)"); 2 },
+            std.sys.IoError { .. } => 1,
+        }
+    }
+}

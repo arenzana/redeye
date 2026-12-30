@@ -1,0 +1,114 @@
+namespace redeye
+
+/// First-run walkthrough. The rules and the words are here so they are the same on every system;
+/// the host only draws a card and reports which button was pressed.
+@derive(Copy, Eq, Show)
+pub enum Step { Welcome, Permission, Waiting, Ready }
+
+pub const ONB_PRIMARY: u32 = 1
+pub const ONB_SECONDARY: u32 = 2
+pub const ONB_CLOSE: u32 = 3
+pub const ONB_TICK: u32 = 4
+pub const ONB_CHECK: u32 = 5
+
+pub struct Card { index: u32, title: str, body: str, primary: str, secondary: str, check: str }
+
+/// What the step's primary or secondary button should make the app do.
+@derive(Copy, Eq, Show)
+pub enum Effect { None, AskPermission, OpenSettings, Relaunch, FinishAndCapture, Finish, Leave }
+
+pub struct Move { step: Step, effect: Effect }
+
+pub fn card(step: Step) -> Card {
+    match step {
+        .Welcome => Card {
+            index: 0
+            title: "Screenshots that are done when you take them"
+            body: "Press ⌘⇧2 anywhere. The screen freezes: drag an area, click a window, or press Space for the whole screen. The shot is on your clipboard at once.\n\nRedeye lives in the menu bar. There is no window to keep open."
+            primary: "Continue", secondary: "", check: ""
+        }
+        .Permission => Card {
+            index: 1
+            title: "Allow screen recording"
+            body: "macOS only lets apps you approve see the screen, so Redeye has to ask once.\n\nRedeye looks at the screen only when you take a shot. Nothing is recorded in the background and nothing leaves this Mac."
+            primary: "Allow Screen Recording", secondary: "", check: ""
+        }
+        .Waiting => Card {
+            index: 1
+            title: "Turn on Redeye in System Settings"
+            body: "In Privacy & Security, open Screen & System Audio Recording and switch Redeye on.\n\nmacOS applies the change when Redeye restarts. This window reopens where you left off.\n\nAlready on, and still asked? Switch it off and on again: macOS is remembering an older copy of Redeye."
+            primary: "Quit and Reopen", secondary: "Open System Settings", check: ""
+        }
+        .Ready => Card {
+            index: 2
+            title: "You are set"
+            body: "⌘⇧2 captures from anywhere. Esc or a right click cancels.\n\nThe menu bar item has the rest: where shots are saved, and whether they are copied."
+            primary: "Try a Capture", secondary: "Done", check: "Start Redeye at login"
+        }
+    }
+}
+
+/// One step of the walkthrough. `allowed` is whether screen recording is granted right now.
+pub fn advance(step: Step, action: u32, allowed: bool) -> Move {
+    if action == ONB_CLOSE { return Move { step, effect: .Leave } }
+    // Whatever the step, once the grant is there the permission cards are over.
+    if allowed && (step == Step.Permission || step == Step.Waiting) { return Move { step: .Ready, effect: .None } }
+    match step {
+        .Welcome => if action == ONB_PRIMARY {
+            Move { step: if allowed { Step.Ready } else { Step.Permission }, effect: .None }
+        } else { Move { step, effect: .None } }
+        .Permission => if action == ONB_PRIMARY { Move { step: .Waiting, effect: .AskPermission } } else { Move { step, effect: .None } }
+        .Waiting => if action == ONB_PRIMARY { Move { step, effect: .Relaunch } }
+            else if action == ONB_SECONDARY { Move { step, effect: .OpenSettings } }
+            else { Move { step, effect: .None } }
+        .Ready => if action == ONB_PRIMARY { Move { step, effect: .FinishAndCapture } }
+            else if action == ONB_SECONDARY { Move { step, effect: .Finish } }
+            else { Move { step, effect: .None } }
+    }
+}
+
+pub fn step_name(step: Step) -> str {
+    match step { .Welcome => "welcome", .Permission => "permission", .Waiting => "waiting", .Ready => "ready" }
+}
+
+/// Where to resume. A saved "waiting" comes back as Permission: `advance` moves on by itself
+/// when the grant is there, and asks again when it is not.
+pub fn step_from(name: str) -> Step {
+    if name == "permission" || name == "waiting" { return .Permission }
+    if name == "ready" { return .Ready }
+    .Welcome
+}
+
+test "without the grant the walkthrough asks, waits, and offers a restart" {
+    let m = advance(.Welcome, ONB_PRIMARY, false)
+    assert m.step == Step.Permission && m.effect == Effect.None
+    let m2 = advance(.Permission, ONB_PRIMARY, false)
+    assert m2.step == Step.Waiting && m2.effect == Effect.AskPermission
+    assert advance(.Waiting, ONB_SECONDARY, false).effect == Effect.OpenSettings
+    assert advance(.Waiting, ONB_PRIMARY, false).effect == Effect.Relaunch
+    assert advance(.Waiting, ONB_TICK, false).step == Step.Waiting
+}
+
+test "once the grant appears the permission cards are skipped" {
+    assert advance(.Welcome, ONB_PRIMARY, true).step == Step.Ready
+    assert advance(.Waiting, ONB_TICK, true).step == Step.Ready
+    assert advance(.Permission, ONB_TICK, true).step == Step.Ready
+    assert advance(.Waiting, ONB_PRIMARY, true).effect == Effect.None
+}
+
+test "the last card finishes, with or without a first capture" {
+    assert advance(.Ready, ONB_PRIMARY, true).effect == Effect.FinishAndCapture
+    assert advance(.Ready, ONB_SECONDARY, true).effect == Effect.Finish
+    assert advance(.Ready, ONB_CHECK, true).effect == Effect.None
+}
+
+test "closing the window leaves at any step without finishing" {
+    assert advance(.Welcome, ONB_CLOSE, false).effect == Effect.Leave
+    assert advance(.Waiting, ONB_CLOSE, true).effect == Effect.Leave
+}
+
+test "a restart resumes at the permission step" {
+    assert step_from(step_name(.Waiting)) == Step.Permission
+    assert step_from(step_name(.Ready)) == Step.Ready
+    assert step_from("") == Step.Welcome
+}

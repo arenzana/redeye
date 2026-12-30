@@ -1,0 +1,53 @@
+namespace redeye
+
+/// What the core needs from the operating system. One C or Objective-C file per system
+/// implements these symbols (macOS: platform/mac/host_mac.m).
+pub extern service Host {
+    fn permission() -> i32 = "redeye_permission"
+    fn request_permission() -> i32 = "redeye_request_permission"
+    fn display_count() -> i32 = "redeye_display_count"
+    fn display_info(index: u32, mut x: i64, mut y: i64, mut w: i64, mut h: i64, mut scale: f64) -> i32 = "redeye_display_info"
+    fn grab(mut buf: [u8], x: i64, y: i64, w: i64, h: i64, mut out_w: u32, mut out_h: u32) -> i32 = "redeye_grab"
+    fn copy_png(png: [u8]) -> i32 = "redeye_copy_png"
+    fn ensure_dir(path: [u8]) -> i32 = "redeye_ensure_dir"
+    fn local_time(mut out: Stamp) = "redeye_local_time"
+    fn cursor_display() -> u32 = "redeye_cursor_display"
+    fn windows(mut out: [i64], index: u32) -> i32 = "redeye_windows"
+    fn overlay_open(frame: [u8], pw: u32, ph: u32, index: u32) -> i32 = "redeye_overlay_open"
+    fn overlay_event(mut ev: Event) = "redeye_overlay_event"
+    fn overlay_show(x: i64, y: i64, w: i64, h: i64, cx: f64, cy: f64, label_w: i64, label_h: i64) = "redeye_overlay_show"
+    fn overlay_close() = "redeye_overlay_close"
+    fn in_bundle() -> i32 = "redeye_in_bundle"
+    fn menu_open(version: [u8]) -> i32 = "redeye_menu_open"
+    fn menu_state(copy: i32, save: i32, login: i32, allowed: i32, folder: [u8]) = "redeye_menu_state"
+    fn menu_event() -> u32 = "redeye_menu_event"
+    fn menu_flash(text: [u8]) = "redeye_menu_flash"
+    fn menu_settle() = "redeye_menu_settle"
+    fn choose_folder(mut out: [u8]) -> i64 = "redeye_choose_folder"
+    fn open_folder(path: [u8]) = "redeye_open_folder"
+    fn login_enabled() -> i32 = "redeye_login_enabled"
+    fn login_set(on: i32) -> i32 = "redeye_login_set"
+    fn onboard_open() -> i32 = "redeye_onboard_open"
+    fn onboard_show(index: u32, title: [u8], body: [u8], primary: [u8], secondary: [u8], check: [u8], check_on: i32) = "redeye_onboard_show"
+    fn onboard_close() = "redeye_onboard_close"
+    fn onboard_snapshot(path: [u8]) -> i32 = "redeye_onboard_snapshot"
+    fn open_privacy_settings() = "redeye_open_privacy_settings"
+    fn relaunch() = "redeye_relaunch"
+    fn settings_open() -> i32 = "redeye_settings_open"
+    fn settings_close() = "redeye_settings_close"
+    fn menu_icon(show: i32) = "redeye_menu_icon"
+    fn shortcut_set(spec: [u8]) -> i32 = "redeye_shortcut_set"
+    fn shortcut_take(mut out: [u8]) -> i64 = "redeye_shortcut_take"
+}
+
+pub struct Display { bounds: Rect, scale: f64 }
+
+pub fn display(index: u32) -> Display needs { Host } fails { std.NotFound } {
+    let x: i64 = 0
+    let y: i64 = 0
+    let w: i64 = 0
+    let h: i64 = 0
+    let scale: f64 = 1.0
+    if Host.display_info(index, mut x, mut y, mut w, mut h, mut scale) != 0 { fail std.NotFound {} }
+    Display { bounds: Rect { x, y, w, h }, scale }
+}

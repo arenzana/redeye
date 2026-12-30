@@ -1,0 +1,242 @@
+namespace redeye
+
+const ACT_AREA: u32 = 1
+const ACT_SCREEN: u32 = 2
+const ACT_COPY: u32 = 3
+const ACT_SAVE: u32 = 4
+const ACT_CHOOSE: u32 = 5
+const ACT_OPEN: u32 = 6
+const ACT_LOGIN: u32 = 7
+const ACT_PERMISSION: u32 = 8
+const ACT_QUIT: u32 = 9
+const ACT_GUIDE: u32 = 10
+const ACT_SETTINGS: u32 = 11
+const ACT_SHORTCUT: u32 = 12
+const ACT_REOPEN: u32 = 13
+const ACT_LAUNCHED: u32 = 14
+const ACT_ICON: u32 = 15
+const ONB_BASE: u32 = 100
+
+/// The user's home folder: HOME, or USERPROFILE on Windows.
+pub fn home() -> str needs { std.sys.Env } {
+    let h = std.os.env("HOME") ?? ""
+    if h.is_empty() { std.os.env("USERPROFILE") ?? "" } else { h }
+}
+
+fn config_dir() -> str needs { std.sys.Env } { "${home()}/.config/redeye" }
+fn config_file() -> str needs { std.sys.Env } { "${config_dir()}/config.toml" }
+fn state_dir() -> str needs { std.sys.Env } { "${home()}/.local/state/redeye" }
+fn state_file() -> str needs { std.sys.Env } { "${state_dir()}/onboarding" }
+
+/// The folder shots are saved to: the chosen one, or ~/Pictures/Redeye.
+pub fn save_folder(s: Settings) -> str needs { std.sys.Env } {
+    if s.folder.is_empty() { "${home()}/Pictures/Redeye" } else { expand_home(s.folder, home()) }
+}
+
+fn load_settings() -> Settings needs { std.sys.Fs, std.sys.Env } {
+    let s = parse_settings(std.sys.Fs.read_text(config_file()) ?? "")
+    s.onboard = (std.sys.Fs.read_text(state_file()) ?? "").trim().clone()
+    s
+}
+
+fn write_text(path: str, text: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Writes the settings into config.toml, touching only the lines that carry them.
+fn store_settings(s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
+    if Host.ensure_dir(std.bytes.of_str(config_dir())) != 0 { return }
+    let old = std.sys.Fs.read_text(config_file()) ?? ""
+    let new = s.write_into(old)
+    if new != old { write_text(config_file(), new) }
+}
+
+/// Remembers how far the first-run walkthrough got. Machine state, so not in the config file.
+fn store_onboard(s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
+    if Host.ensure_dir(std.bytes.of_str(state_dir())) != 0 { return }
+    write_text(state_file(), "${s.onboard}\n")
+}
+
+/// Appends a line to the file named by REDEYE_LOG. For testing; does nothing when it is unset.
+fn note(msg: str) needs { std.sys.Fs, std.sys.Env } {
+    let path = std.os.env("REDEYE_LOG") ?? ""
+    if path.is_empty() { return }
+    let old = std.sys.Fs.read_text(path) ?? ""
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str("${old}${msg}\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn show(s: Settings) needs { Host, std.sys.Env } {
+    let copy: i32 = if s.copy { 1 } else { 0 }
+    let save: i32 = if s.save { 1 } else { 0 }
+    Host.menu_state(copy, save, Host.login_enabled(), Host.permission(), std.bytes.of_str(save_folder(s)))
+}
+
+/// The few words shown beside the menu bar mark after a shot.
+pub fn flash_text(report: str) -> str {
+    let parts = report.split(", saved to")
+    let head = parts[0].clone()
+    if parts.len() > 1 { "${head}, saved" } else { head }
+}
+
+fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
+    if Host.permission() != 1 {
+        ask_permission()
+        Host.menu_flash(std.bytes.of_str("Allow screen recording, then try again"))
+        return
+    }
+    // A shot has to go somewhere: with both switches off, copy it.
+    let o = Options {
+        rect: .None, display: Host.cursor_display(), out: .None
+        save: s.save, copy: s.copy || !s.save, folder: save_folder(s)
+    }
+    let text = try {
+        if act == ACT_AREA { flash_text(area(o)?) } else {
+            Host.menu_settle()
+            flash_text(capture(o)?)
+        }
+    } catch {
+        Cancelled {} => "",
+        NoPermission {} => "Screen recording is not allowed",
+        BadUsage {} => "Capture failed",
+        CaptureFailed { why } => "Capture failed: ${why}",
+    }
+    note("shot action=${act} result=${text}")
+    if !text.is_empty() { Host.menu_flash(std.bytes.of_str(text)) }
+}
+
+/// Asks for screen recording. macOS shows its own prompt only the first time an app asks, so
+/// always open the settings pane as well: that is where the switch is.
+fn ask_permission() needs { Host } {
+    let _ = Host.request_permission()
+    Host.open_privacy_settings()
+}
+
+fn show_card(step: Step) needs { Host } {
+    let c = card(step)
+    Host.onboard_show(c.index, std.bytes.of_str(c.title), std.bytes.of_str(c.body), std.bytes.of_str(c.primary),
+        std.bytes.of_str(c.secondary), std.bytes.of_str(c.check), Host.login_enabled())
+}
+
+fn open_guide(step: Step) -> bool needs { Host } {
+    if Host.onboard_open() != 0 { return false }
+    show_card(step)
+    true
+}
+
+/// The menu bar app: wait for a menu choice, the shortcut or a walkthrough button, act, repeat.
+pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
+    let opened = Host.menu_open(std.bytes.of_str(VERSION))
+    if (opened & 0xFFFF) != 0 { return 1 }
+    let s = load_settings()
+    Host.menu_icon(if s.icon { 1 } else { 0 })
+    // The stored shortcut, or the default when there is none or it can no longer be registered.
+    let taken = Host.shortcut_set(std.bytes.of_str(s.shortcut)) != 0
+    if taken && !s.shortcut.is_empty() { let _ = Host.shortcut_set(std.bytes.of_str("")) }
+    note("start permission=${Host.permission()} shortcut_taken=${taken} onboard=${s.onboard}")
+    let step = Step.Welcome
+    let guiding = false
+    if s.onboard != "done" {
+        // Resume where a restart left off; skip the permission cards when the grant is there.
+        step = advance(step_from(s.onboard), ONB_TICK, Host.permission() == 1).step
+        guiding = open_guide(step)
+    } else if Host.permission() != 1 {
+        // The walkthrough was finished but the permission is gone (revoked, or macOS no longer
+        // recognizes this copy). Nothing works without it, so ask again instead of sitting silent.
+        step = .Permission
+        guiding = open_guide(step)
+    }
+    loop {
+        show(s)
+        let act = Host.menu_event()
+        if act != ONB_BASE + ONB_TICK { note("action=${act} guiding=${guiding} step=${step_name(step)} permission=${Host.permission()}") }
+        if act == ACT_QUIT { break }
+        if act > ONB_BASE {
+            if !guiding { continue }
+            let a = act - ONB_BASE
+            let allowed = Host.permission() == 1
+            let m = advance(step, a, allowed)
+            if a == ONB_CHECK {
+                let want: i32 = if Host.login_enabled() == 1 { 0 } else { 1 }
+                let _ = Host.login_set(want)
+            }
+            if m.step != step || a == ONB_CHECK { show_card(m.step) }
+            if m.step != step { step = m.step; s.onboard = step_name(step); store_onboard(s) }
+            if m.effect == Effect.AskPermission { ask_permission() }
+            else if m.effect == Effect.OpenSettings { Host.open_privacy_settings() }
+            else if m.effect == Effect.Relaunch { s.onboard = step_name(step); store_onboard(s); Host.relaunch() }
+            else if m.effect == Effect.Leave {
+                Host.onboard_close()
+                guiding = false
+                if allowed { s.onboard = "done"; store_onboard(s) }
+            }
+            else if m.effect == Effect.Finish || m.effect == Effect.FinishAndCapture {
+                Host.onboard_close()
+                guiding = false
+                s.onboard = "done"
+                store_onboard(s)
+                if m.effect == Effect.FinishAndCapture { Host.menu_settle(); shoot(ACT_AREA, s) }
+            }
+            continue
+        }
+        if act == ACT_GUIDE { Host.settings_close(); step = .Welcome; guiding = open_guide(step) }
+        else if act == ACT_AREA || act == ACT_SCREEN { shoot(act, s) }
+        else if act == ACT_COPY { s.copy = !s.copy; store_settings(s) }
+        else if act == ACT_SAVE { s.save = !s.save; store_settings(s) }
+        else if act == ACT_CHOOSE {
+            let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
+            let n = Host.choose_folder(mut buf)
+            if n > 0 {
+                let picked = std.text.from_utf8(buf.slice(0, n.to_u64())) ?? ""
+                if !picked.is_empty() { s.folder = abbreviate_home(picked, home()); s.save = true; store_settings(s) }
+            }
+        }
+        else if act == ACT_OPEN {
+            let dir = save_folder(s)
+            if Host.ensure_dir(std.bytes.of_str(dir)) == 0 { Host.open_folder(std.bytes.of_str(dir)) }
+        }
+        else if act == ACT_LOGIN {
+            let want: i32 = if Host.login_enabled() == 1 { 0 } else { 1 }
+            if Host.login_set(want) != 0 { Host.menu_flash(std.bytes.of_str("Start at login needs the app bundle")) }
+        }
+        else if act == ACT_PERMISSION { ask_permission() }
+        else if act == ACT_SETTINGS || act == ACT_REOPEN { let _ = Host.settings_open() }
+        // Started by hand with the icon hidden: Settings is the only sign that Redeye is running.
+        else if act == ACT_LAUNCHED { if !s.icon && !guiding { let _ = Host.settings_open() } }
+        else if act == ACT_ICON { s.icon = !s.icon; store_settings(s); Host.menu_icon(if s.icon { 1 } else { 0 }) }
+        else if act == ACT_SHORTCUT {
+            let buf: Vec<u8> = Vec.filled(96u64, 0u8)
+            let n = Host.shortcut_take(mut buf)
+            let spec = std.text.from_utf8(buf.slice(0, n.to_u64())) ?? ""
+            if !spec.is_empty() && Host.shortcut_set(std.bytes.of_str(spec)) == 0 {
+                s.shortcut = spec
+                store_settings(s)
+            } else {
+                // Refused (another app has it): keep the one we had.
+                let _ = Host.shortcut_set(std.bytes.of_str(s.shortcut))
+                Host.menu_flash(std.bytes.of_str("That shortcut is taken"))
+            }
+        }
+    }
+    0
+}
+
+/// Writes each walkthrough card as a PNG into `dir`, without showing the window (for the docs).
+pub fn onboarding_shots(dir: str) -> u8 needs { Host, std.sys.Env } {
+    if Host.onboard_open() != 0 { return 1 }
+    let steps = [Step.Welcome, Step.Permission, Step.Waiting, Step.Ready]
+    for st in steps {
+        show_card(st)
+        if Host.onboard_snapshot(std.bytes.of_str("${dir}/onboarding-${step_name(st)}.png")) != 0 { return 1 }
+    }
+    Host.onboard_close()
+    // Settings too, when REDEYE_SETTINGS_SNAPSHOT names a file.
+    let _ = Host.settings_open()
+    Host.menu_state(1, 0, 0, 1, std.bytes.of_str(save_folder(Settings.defaults())))
+    0
+}
+
+test "the menu bar message is short" {
+    assert flash_text("640 x 400 px, copied") == "640 x 400 px, copied"
+    assert flash_text("640 x 400 px, copied, saved to /Users/me/Pictures/Redeye/Shot.png") == "640 x 400 px, copied, saved"
+    assert flash_text("640 x 400 px, saved to /tmp/a.png") == "640 x 400 px, saved"
+}
