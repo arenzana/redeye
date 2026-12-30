@@ -103,7 +103,7 @@ recording not allowed.
 
 ## Build
 
-You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.26 or later and the Xcode
+You need [Blood](https://github.com/anomalyco/blood#get-started) 0.0.28 or later and the Xcode
 Command Line Tools.
 
 ```sh

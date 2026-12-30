@@ -133,7 +133,7 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
         if Host.copy_png(png) != 0 { fail CaptureFailed { why: "the clipboard refused the image" } }
         report.push(", copied")
     }
-    let path = o.out ?? ""
+    let path = (o.out ?? "").clone()
     if path.is_empty() && o.save {
         let dir = if o.folder.is_empty() { "${home()}/Pictures/Redeye" } else { o.folder.clone() }
         if Host.ensure_dir(std.bytes.of_str(dir)) != 0 { fail CaptureFailed { why: "could not create ${dir}" } }
