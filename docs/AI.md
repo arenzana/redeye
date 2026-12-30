@@ -62,6 +62,18 @@ log = true
 "Claude Code" = ["Safari", "Simulator"]    # captured without asking
 ```
 
+## Built: the request card
+
+`redeye area --agent NAME --want WHAT --reason WHY [--session ID]` freezes the screen and shows a
+card next to the pointer while the person picks (macOS; Windows and Linux log the request but do
+not draw the card yet):
+
+![The request card](assets/agent-request.png)
+
+The card separates what the agent says (its name, what it wants, why, its session) from what
+Redeye sees for itself (the programs that started the request, and the folder). Each request is
+appended to `~/.local/state/redeye/agent.log` with the outcome: `shared WxH` or `refused`.
+
 ## The skill
 
 `integrations/skill/redeye/SKILL.md` is an agent skill: the instructions an agent loads to use

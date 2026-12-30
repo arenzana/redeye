@@ -14,7 +14,7 @@ Package {
     ffi: Ffi {
         symbols: ["redeye_*"]
         macos: Link {
-            c_sources: ["platform/mac/host_mac.m", "platform/mac/overlay_mac.m", "platform/mac/menu_mac.m", "platform/mac/onboard_mac.m", "platform/mac/thumb_mac.m"]
+            c_sources: ["platform/mac/host_mac.m", "platform/mac/overlay_mac.m", "platform/mac/menu_mac.m", "platform/mac/onboard_mac.m", "platform/mac/thumb_mac.m", "platform/mac/request_mac.m"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "Carbon", "CoreGraphics", "Foundation", "ScreenCaptureKit", "ServiceManagement"]
         }

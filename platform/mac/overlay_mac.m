@@ -12,6 +12,9 @@ enum { KEY_ESCAPE = 1, KEY_SPACE = 2 };
 
 static const CGFloat kLoupe = 132.0, kZoom = 8.0;
 
+int redeye_request_active(void);
+void redeye_request_draw(NSRect bounds, NSPoint pointer, BOOL loupe_right);
+
 @interface RedeyeOverlayWindow : NSWindow
 @end
 @implementation RedeyeOverlayWindow
@@ -109,6 +112,13 @@ static const CGFloat kLoupe = 132.0, kZoom = 8.0;
         [px stroke];
         [self drawChip:[NSString stringWithFormat:@"%ld, %ld", (long)c.x, (long)c.y]
                     at:NSMakePoint(lx, ly + kLoupe + 8)];
+    }
+
+    // An agent asked for this shot: say who, what and why, next to the pointer.
+    if (redeye_request_active() && self.window) {
+        NSPoint m = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+        BOOL loupeRight = m.x + 24 + kLoupe <= NSMaxX(b) - 8;
+        redeye_request_draw(b, m, loupeRight);
     }
 
     // Key hints.

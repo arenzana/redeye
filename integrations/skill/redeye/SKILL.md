@@ -11,11 +11,22 @@ to see the screen, ask through Redeye so the user chooses what you get.
 ## Ask the user to pick (the default)
 
 ```
-redeye area --no-copy --out "$TMPDIR/redeye-shot.png"
+redeye area --no-copy --out "$TMPDIR/redeye-shot.png" \
+  --agent "Your name" \
+  --want "the Settings window of the app I just rebuilt" \
+  --reason "Checking that the new checkbox lines up with the rows below it" \
+  --session "project or task name"
 ```
 
-The screen freezes and the user drags an area, clicks a window, or presses Space for the whole
-screen. Then read the file.
+The screen freezes and a card next to the pointer tells the user who is asking, what for and why,
+together with what Redeye itself sees: the programs that started the request and the folder. The
+user drags an area, clicks a window, presses Space for the whole screen, or Esc to refuse. Then
+read the file.
+
+- Always pass `--agent`, `--want` and `--reason`. Be specific and truthful: the user decides from
+  these words. `--want` names the thing on screen; `--reason` says what you will do with it.
+- Every request with these flags is logged, shared or refused, in
+  `~/.local/state/redeye/agent.log`.
 
 - Say first, in one line, what you want to see and why. The overlay appears on their screen.
 - `--no-copy` leaves their clipboard alone. Always pass it.

@@ -1173,3 +1173,11 @@ void redeye_onboard_close(void) {}
 int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) { (void)path; (void)len; return 1; }
 void redeye_open_privacy_settings(void) {}
 void redeye_relaunch(void) {}
+
+// The agent request card is not drawn on this system yet; the request is still logged.
+void redeye_overlay_request(const uint8_t *a, size_t an, const uint8_t *w, size_t wn,
+                            const uint8_t *r, size_t rn, const uint8_t *s, size_t sn) {
+    (void)a; (void)an; (void)w; (void)wn; (void)r; (void)rn; (void)s; (void)sn;
+}
+int64_t redeye_caller(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+int32_t redeye_request_snapshot(const uint8_t *path, size_t n) { (void)path; (void)n; return 1; }

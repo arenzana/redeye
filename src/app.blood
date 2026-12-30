@@ -91,6 +91,7 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
     let o = Options {
         rect: .None, display: Host.cursor_display(), out: .None
         save: s.save, copy: s.copy || !s.save, folder: save_folder(s), preview: true, loupe: s.magnifier
+        agent: "", want: "", reason: "", session: ""
     }
     Host.thumb_close()
     let text = try {

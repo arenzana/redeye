@@ -7,6 +7,9 @@ const USAGE: str = "redeye ${VERSION}
   redeye area [--save] [--out FILE] [--no-copy]
         Freeze the screen under the pointer. Drag an area, click a window,
         Space for the whole screen, Esc to cancel.
+        For agents: --agent NAME --want WHAT --reason WHY [--session ID]
+        shows the person who is asking and why, next to the pointer, and
+        logs the request to ~/.local/state/redeye/agent.log.
   redeye capture [--rect X,Y,W,H] [--display N] [--save] [--out FILE] [--no-copy]
         Capture a display (default: the main one) or a rectangle in points.
   Shots are copied to the clipboard; --save also writes them to ~/Pictures/Redeye.
@@ -23,18 +26,18 @@ pub struct NoPermission {}
 pub struct CaptureFailed { why: str }
 pub struct NotBuilt {}
 
-struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool, loupe: bool }
+struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool, loupe: bool, agent: str, want: str, reason: str, session: str }
 
 const NO_RECT: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
 
 fn parse_capture(args: [str]) -> Options fails { BadUsage } {
-    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false, loupe: true }
+    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false, loupe: true, agent: "", want: "", reason: "", session: "" }
     let i: u64 = 1
     while i < args.len() {
         let a = args[i].clone()
         if a == "--save" { o.save = true }
         else if a == "--no-copy" { o.copy = false }
-        else if a == "--rect" || a == "--out" || a == "--display" {
+        else if a == "--rect" || a == "--out" || a == "--display" || a == "--agent" || a == "--want" || a == "--reason" || a == "--session" {
             if i + 1 >= args.len() { fail BadUsage {} }
             let v = args[i + 1].clone()
             i += 1
@@ -44,7 +47,11 @@ fn parse_capture(args: [str]) -> Options fails { BadUsage } {
                 o.rect = .Some(r)
             } else if a == "--display" {
                 o.display = std.num.parse_u32(v) ?? 9999u32
-            } else {
+            } else if a == "--agent" { o.agent = one_line(v, 60) }
+            else if a == "--want" { o.want = one_line(v, 160) }
+            else if a == "--reason" { o.reason = one_line(v, 240) }
+            else if a == "--session" { o.session = one_line(v, 80) }
+            else {
                 o.out = .Some(v)
             }
         }
@@ -53,6 +60,36 @@ fn parse_capture(args: [str]) -> Options fails { BadUsage } {
     }
     o
 }
+
+/// What an agent says about itself is shown to the person and logged, so keep it to one line of
+/// bounded length.
+fn one_line(v: str, max: u64) -> str {
+    let t = v.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim().clone()
+    if t.len() > max { "${t[0..max].clone()}..." } else { t }
+}
+
+fn is_request(o: Options) -> bool { !o.agent.is_empty() || !o.want.is_empty() || !o.reason.is_empty() || !o.session.is_empty() }
+
+/// One line per agent request in ~/.local/state/redeye/agent.log: when, the outcome, what the
+/// agent said, and what Redeye saw of the caller.
+fn log_request(o: Options, outcome: str) needs { Host, std.sys.Fs, std.sys.Env } {
+    let buf: Vec<u8> = Vec.filled(8192u64, 0u8)
+    let n = Host.caller(mut buf)
+    let seen = if n > 0 { std.text.from_utf8(buf.slice(0, n.to_u64())) ?? "" } else { "" }
+    let parts = seen.split("\n")
+    let chain = if parts.len() > 0 { parts[0].clone() } else { "" }
+    let dir = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+    Host.local_time(mut t)
+    let state = "${home()}/.local/state/redeye"
+    if Host.ensure_dir(std.bytes.of_str(state)) != 0 { return }
+    let path = "${state}/agent.log"
+    let old = std.sys.Fs.read_text(path) ?? ""
+    let line = "${t.year}-${pad2(t.month)}-${pad2(t.day)} ${pad2(t.hour)}:${pad2(t.minute)}:${pad2(t.second)}\t${outcome}\tagent=${o.agent}\twant=${o.want}\treason=${o.reason}\tsession=${o.session}\tstarted_by=${chain}\tfolder=${dir}\n"
+    let _ = try { std.sys.Fs.write(path, std.bytes.of_str("${old}${line}"))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn pad2(n: u32) -> str { if n < 10 { "0${n}" } else { "${n}" } }
 
 pub struct Cancelled {}
 
@@ -131,6 +168,7 @@ fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPer
         windows.push(Rect { x: raw[i * 4], y: raw[i * 4 + 1], w: raw[i * 4 + 2], h: raw[i * 4 + 3] })
     }
 
+    Host.overlay_request(std.bytes.of_str(o.agent), std.bytes.of_str(o.want), std.bytes.of_str(o.reason), std.bytes.of_str(o.session))
     let rc = Host.overlay_open(frame.pixels, frame.w, frame.h, index)
     if rc != 0 { fail CaptureFailed { why: "the overlay could not open (code ${rc})" } }
     Host.overlay_show(0, 0, 0, 0, -1.0, -1.0, 0, 0)
@@ -156,10 +194,14 @@ fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPer
         }
     }
     Host.overlay_close()
-    if cancelled { fail Cancelled {} }
+    if cancelled {
+        if is_request(o) { log_request(o, "refused") }
+        fail Cancelled {}
+    }
 
     let px = Rect.clip(to_pixels(picked, scale), Rect { x: 0, y: 0, w: frame.w.to_i64(), h: frame.h.to_i64() })
     let cut = crop(frame.pixels, frame.w, frame.h, px)
+    if is_request(o) { log_request(o, "shared ${px.w}x${px.h}") }
     deliver(Frame { pixels: move cut, w: px.w.to_u32(), h: px.h.to_u32() }, o)?
 }
 
@@ -206,6 +248,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let args = std.os.args()
         if (args.len() == 0 && Host.in_bundle() == 1) || (args.len() == 1 && args[0] == "app") { return app() }
         if args.len() == 2 && args[0] == "onboarding-shots" { return onboarding_shots(args[1]) }
+        if args.len() == 2 && args[0] == "request-shot" {
+            Host.overlay_request(std.bytes.of_str("Claude Code"), std.bytes.of_str("the Settings window of the app I just rebuilt"), std.bytes.of_str("Checking that the new magnifier checkbox lines up with the rows below it"), std.bytes.of_str("redeye, main branch"))
+            return if Host.request_snapshot(std.bytes.of_str(args[1])) == 0 { 0 } else { 1 }
+        }
         try {
             let text = run(std.os.args())?
             std.sys.Stdio.write_out(text)?

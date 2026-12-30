@@ -914,3 +914,11 @@ void redeye_relaunch(void) {
 // On/off settings without their own channel (1 = the magnifier). No checkbox for it on Windows
 // yet: set `magnifier` in config.toml.
 void redeye_settings_flag(uint32_t which, int32_t on) { (void)which; (void)on; }
+
+// The agent request card is not drawn on this system yet; the request is still logged.
+void redeye_overlay_request(const uint8_t *a, size_t an, const uint8_t *w, size_t wn,
+                            const uint8_t *r, size_t rn, const uint8_t *s, size_t sn) {
+    (void)a; (void)an; (void)w; (void)wn; (void)r; (void)rn; (void)s; (void)sn;
+}
+int64_t redeye_caller(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+int32_t redeye_request_snapshot(const uint8_t *path, size_t n) { (void)path; (void)n; return 1; }
