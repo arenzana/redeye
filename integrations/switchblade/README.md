@@ -3,18 +3,17 @@
 One pack per system, each a folder with a `switchblade.toml`. The command names are identical, so
 the aliases in `aliases.tsv` work on all three.
 
-| Alias | Command | Runs | Works today |
-|---|---|---|---|
-| `ca` | Capture Area | `redeye area` | macOS |
-| `cfs` | Capture Fullscreen | `redeye capture` | macOS |
-| `cc` | Mark Up Clipboard Image | `redeye markup --clipboard` | no |
-| `ch` | Open History | `redeye history` | no |
-| `cs` | Scrolling Capture | `redeye scroll` | no |
-| | Capture Window | `redeye window` | no |
-| | Capture Text | `redeye text` | no |
-| | Pin Clipboard Image | `redeye pin --clipboard` | no |
+| Alias | Command | Runs |
+|---|---|---|
+| `ca` | Capture Area | `redeye area` |
+| `cfs` | Capture Fullscreen | `redeye capture` (on Windows the picker opens; press Space) |
+| `cc` | Mark Up Clipboard Image | `redeye markup --clipboard` |
+| `ch` | Search Screenshots | `redeye history` |
+| `cs` | Scrolling Capture | `redeye scroll` |
 
-A command that is not built yet exits with code 2 and does nothing.
+**Search Screenshots** opens a bar at the top of the screen with your last 20 shots. Arrow keys or the
+wheel move, Enter or a click copies the shot, E marks it up, Delete removes it, and a shot can be
+dragged out as a file. It looks by eye: text inside the shots is not searched.
 
 ## Install
 
@@ -36,5 +35,6 @@ A command that is not built yet exits with code 2 and does nothing.
 
 Switchblade needs absolute paths, which is why the packages in `docs/PACKAGING.md` put Redeye in
 exactly these places. Windows installs per user (so updates need no administrator prompt), which
-makes the path differ per account; there the pack uses `redeye://` links instead. The links are not
-handled yet. Once they are, on every system, the three packs become one.
+makes the path differ per account; there the pack uses `redeye://` links, which the installer
+registers. A web page can open a link too, so Redeye accepts only the ones that leave the choice with
+you: `redeye://area`, `redeye://history`, `redeye://scroll` and `redeye://markup?from=clipboard`.

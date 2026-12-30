@@ -325,7 +325,7 @@ extern NSString *g_redeye_version;
     (void)dirty;
     [rgb(0x17191C) setFill]; NSRectFill(self.bounds);
     [rgb(0x2A2D33) setFill];
-    for (NSNumber *y in @[@214, @368, @546]) NSRectFill(NSMakeRect(36, y.doubleValue, self.bounds.size.width - 72, 1));
+    for (NSNumber *y in @[@214, @398, @576]) NSRectFill(NSMakeRect(36, y.doubleValue, self.bounds.size.width - 72, 1));
 }
 @end
 

@@ -151,11 +151,18 @@ fn card_at(x: f64, y: f64, scroll: f64, count: u64, width: f64) -> i64 {
     i.to_i64()
 }
 
+/// The line around the bar.
+fn frame_bar(mut s: Surface, k: f64) {
+    let w = s.w.to_f64()
+    let h = s.h.to_f64()
+    round_rect(mut s, 0.5, 0.5, w - 1.0, h - 1.0, 0.0, k, ink(EDGE))
+}
+
 fn paint_bar(cards: Vec<Kept>, sel: u64, scroll: f64, w: u64, h: u64, k: f64, today: str) -> Surface needs { Host } {
     let s = Surface.new(w, h, PANEL)
     let width = w.to_f64()
-    round_rect(mut s, 0.5, 0.5, width - 1.0, h.to_f64() - 1.0, 0.0, k, ink(EDGE))
     if cards.is_empty() {
+        frame_bar(mut s, k)
         let l = label(tr("No screenshots yet"), 15.0 * k, FACE_STRONG)
         put(mut s, l, (width - l.w.to_f64()) / 2.0, (h.to_f64() - l.h.to_f64()) / 2.0, DIM)
         return s
@@ -181,8 +188,9 @@ fn paint_bar(cards: Vec<Kept>, sel: u64, scroll: f64, w: u64, h: u64, k: f64, to
         i += 1
     }
     // Cards slide under the side margins, not over them.
-    fill_rect(mut s, k, k, (BAR_PAD - 5.0) * k, h.to_f64() - 2.0 * k, ink(PANEL))
-    fill_rect(mut s, width - (BAR_PAD - 4.0) * k, k, (BAR_PAD - 5.0) * k, h.to_f64() - 2.0 * k, ink(PANEL))
+    fill_rect(mut s, 0.0, 0.0, (BAR_PAD - 4.0) * k, h.to_f64(), ink(PANEL))
+    fill_rect(mut s, width - (BAR_PAD - 4.0) * k, 0.0, BAR_PAD * k, h.to_f64(), ink(PANEL))
+    frame_bar(mut s, k)
     // One line of keys under the cards.
     let x = BAR_PAD * k
     let y = h.to_f64() - 28.0 * k

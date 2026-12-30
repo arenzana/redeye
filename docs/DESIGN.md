@@ -8,9 +8,14 @@ https://claude.ai/artifact/4w9i62xtNQi9Nz8VeopPwG
    one line of key hints at the bottom.
 2. **After capture.** Thumbnail card bottom left: the shot, "Copied to clipboard", size, and four
    actions with their keys (Save S, Mark up E, Pin P, Text T). Fades after seven seconds.
-3. **Mark up.** Tools in one row (arrow, text, rectangle, highlight, blur, step number, crop), four
-   colors, stroke width. Enter copies and closes.
-4. **Settings.** One page: shortcuts, after capture, files, system. 14 settings.
+3. **Mark up.** Tools in one row (arrow, text, rectangle, highlight, pixelate, step number, crop),
+   four colors, stroke width. Enter copies and closes. Pixelated areas are random blocks around one
+   coarse average color, never a function of the pixels underneath.
+4. **Settings.** One page: shortcuts, after capture, files, system.
+5. **History.** A bar across the top of the screen: the last 20 shots, newest first, and one line of
+   keys. Closes when it loses focus.
+6. **Scrolling capture.** A red frame around the area, and one small bar outside it: height, Done,
+   Cancel.
 
 ## Icon
 

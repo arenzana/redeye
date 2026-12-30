@@ -7,7 +7,7 @@
 | App bundle, signed by the person building it | script done | | |
 | Frozen overlay: area, window, whole screen, loupe | built; tested with real mouse and keyboard input | built; tested with real input, drawing not yet looked at | built; real input tested on sway, scripted input on Hyprland; window click on Hyprland only |
 | Overlay: arrow-key nudge, repeat last area, color under the cursor | | | |
-| Corner preview: Save, Mark Up, Close, drag out | built; Save tested, drag and Mark Up not yet (Mark Up opens Preview until the editor exists) | | |
+| Corner preview: Save, Mark Up, Close, drag out | built; Save tested, drag not yet | | |
 | Corner preview: single keys, stacking several shots | | | |
 | Menu bar or tray item | built; tested with real input | built; menu not yet clicked by hand | not built |
 | First-run walkthrough for the screen permission | built; walked through by hand | built; tested with real clicks |  |
@@ -16,10 +16,13 @@
 | Magnifier while picking can be turned off | done | config file only | config file only |
 | Settings in one TOML file | done | done | done |
 | Hide the menu bar icon; opening Redeye again shows Settings | done | done |  |
-| Mark-up editor | | | |
-| Pin, history | | | |
+| Mark-up editor | built; scripted input | @W1 | @L1 |
+| Screenshot history bar | built; scripted input | @W2 | @L2 |
+| Pin | | | |
 | Capture text | | | |
-| Scrolling capture, manual first | | | |
+| Scrolling capture, scrolled by hand | built; joining checked on prepared frames | @W3 | @L3 |
+| Scrolling capture that scrolls by itself | | | |
+| Search the text inside kept shots | | | |
 | Save folder with synced folders offered | | | |
 | Signed installer and package manager entry | | | |
 

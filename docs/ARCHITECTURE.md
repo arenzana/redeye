@@ -3,8 +3,8 @@
 ## Two layers
 
 **Core (Blood, `src/`).** Everything that can be decided without the operating system: geometry,
-selection and snapping rules, file naming, argument parsing, image encoding, later stitching for
-scrolling capture, the mark-up document. It is tested with `blood test` and is the
+selection and snapping rules, file naming, argument parsing, image encoding, joining frames for
+scrolling capture, the mark-up editor and the history bar with everything drawn in them. It is tested with `blood test` and is the
 same code on all three systems.
 
 **Host (`platform/<system>/`).** One C or Objective-C file per system that turns a short list of
@@ -20,7 +20,16 @@ holds no decisions; if a rule appears there, it belongs in the core.
 | Global shortcut | RegisterEventHotKey | RegisterHotKey | compositor binding or GlobalShortcuts portal |
 | Text in a shot | Vision | Windows.Media.Ocr | Tesseract |
 
-Built today: the macOS column, rows one and four, without the overlay.
+### The canvas
+
+The editor and the history bar are painted in Blood (`src/surface.blood`, `src/markup.blood`,
+`src/history.blood`). The host supplies an empty native window, input, text as a mask, the clipboard
+and dragging a file out: the `canvas_*` functions. So both behave the same on every system, and a
+change to a tool is made once. The editor, the history bar and scrolling capture each run as their own
+process, started by the app or a launcher, so the shortcut keeps working while they are open.
+
+For tests and pictures, `REDEYE_CANVAS_SCRIPT` replays input from a file without opening a window and
+`REDEYE_CANVAS_SNAPSHOT` writes what would be on screen (`platform/common/canvas_script.h`).
 
 ## Rules that come from the systems
 

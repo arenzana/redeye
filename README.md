@@ -12,14 +12,15 @@ macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 > **Status: early.** On macOS, Windows and Linux (wlroots compositors such as Hyprland and sway),
 > Redeye is a menu bar (tray) app: it freezes the screen and lets you drag an area, click a window
 > or take the whole display, then copies or saves the shot and leaves a preview in the corner. On
-> Linux the shortcut is a line in your compositor's config. The mark-up editor is not built.
+> Linux the shortcut is a line in your compositor's config. The mark-up editor, the screenshot
+> history and scrolling capture are in the source and not yet in a release.
 
 ## Why
 
 [CleanShot X](https://cleanshot.com) is the tool to beat and it is Mac only.
 [ShareX](https://getsharex.com) does everything on Windows behind a wall of settings. The
 cross-platform tools are dated. Redeye is one tool, the same on three systems, with decisions made
-for you: 14 settings, no tabs.
+for you: few settings, no tabs.
 
 ## What it will do
 
@@ -27,7 +28,7 @@ for you: 14 settings, no tabs.
    screen. A loupe and a live size readout help you place the edges.
 2. **Keep.** The shot is on the clipboard at once. A thumbnail waits in the corner: drag it into any
    app, or press one key to save, mark up, pin, or copy the text in it. Ignore it and it fades.
-3. **Mark up.** Arrow, text, rectangle, highlight, blur, step numbers, crop. Marks stay editable.
+3. **Mark up.** Arrow, text, box, highlight, pixelate, step numbers, crop. Marks stay editable.
 4. **Save.** To the folder you choose, including one your sync client watches. Share links may
    come later. See [cloud](docs/CLOUD.md).
 
@@ -44,6 +45,10 @@ redeye area --save                    # same, also saved to ~/Pictures/Redeye
 redeye capture                        # main display, copied to the clipboard
 redeye capture --save                 # also saved to ~/Pictures/Redeye
 redeye capture --rect 100,100,800,600 --out shot.png --no-copy
+redeye scroll                         # drag an area, scroll it, Done: one tall shot
+redeye history                        # the last 20 shots in a bar at the top of the screen
+redeye markup shot.png                # open a picture in the editor
+redeye markup --clipboard             # the same for the picture on the clipboard
 ```
 
 Opening `dist/Redeye.app` runs the same menu bar app.
@@ -61,6 +66,7 @@ save = true                   # also write every shot to a file
 folder = "~/Dropbox/Screenshots"   # empty = ~/Pictures/Redeye
 magnifier = true              # false: only the crosshair pointer while picking
 auto_update = true            # install new versions by themselves
+history = 20                  # how many shots the history bar keeps; 0 keeps none
 agents_capture_without_asking = false   # true: agent requests take the whole screen, no card, no picking
 agents_never = ["1Password", "Bitwarden", "Keychain Access", "Passwords"]   # apps agents never get
 menu_bar_icon = true          # false hides it; open Redeye again to reach Settings
@@ -87,6 +93,36 @@ then type a new one), copy to the clipboard, save a file every time and where, s
 The menu bar icon can be hidden; opening Redeye again from a launcher brings Settings back.
 
 <img src="docs/assets/settings.png" alt="Settings" width="520">
+
+### Mark up
+
+Mark Up in the preview, `E` in the history bar, or `redeye markup`. Marks stay editable until you
+press Enter (copy and close) or ⌘S / Ctrl+S (save as well): select one to move it, drag its ends,
+recolor or delete it. Esc asks again before it throws marks away.
+
+![The mark-up editor](docs/assets/markup.png)
+
+**Pixelate hides for good.** A real mosaic or blur can sometimes be worked back to the text under it.
+Redeye's blocks only look like one: they are random, and all they take from the picture is one coarse
+average color for the whole area. The marked-up shot replaces the original in the history and on the
+clipboard. A copy you had already saved to a file or pasted somewhere stays as it was.
+
+### Screenshot history
+
+![The history bar](docs/assets/history.png)
+
+The last 20 shots, newest first, from the menu, `redeye history` or
+[Switchblade](integrations/switchblade/README.md). Arrows or the wheel move, Enter or a click copies,
+E marks up, Delete removes, and a shot can be dragged out as a file. They stay in
+`~/.local/state/redeye/history`, readable only by you. Shots given to agents are never kept. Turning
+the setting off deletes them.
+
+### Scrolling capture
+
+Drag an area and scroll it yourself at a calm pace; Redeye joins what passes through and shows how
+tall the picture is. Headers and footers that stay put appear once. If you go too fast it says so:
+scroll back a little and it picks up again. Done keeps the shot, Cancel or Esc drops it. The limit is
+30,000 pixels.
 
 ### Updates
 
