@@ -141,6 +141,8 @@ ROWS = [
  ("Could not check for updates", "No se pudo buscar actualizaciones", "Impossible de rechercher les mises à jour", "Suche nach Updates nicht möglich", "无法检查更新"),
  ("The update could not be installed", "No se pudo instalar la actualización", "Impossible d’installer la mise à jour", "Das Update konnte nicht installiert werden", "无法安装更新"),
  ("This copy does not update itself", "Esta copia no se actualiza sola", "Cette copie ne se met pas à jour seule", "Diese Kopie aktualisiert sich nicht selbst", "此副本不会自动更新"),
+ ("Update automatically", "Actualizar automáticamente", "Mettre à jour automatiquement", "Automatisch aktualisieren", "自动更新"),
+ ("Off: only when you choose Check for Updates", "Desactivado: solo cuando elijas Buscar actualizaciones", "Désactivé : seulement quand vous choisissez Rechercher les mises à jour", "Aus: nur wenn du „Nach Updates suchen“ wählst", "关闭：仅在选择“检查更新”时更新"),
 ]
 
 def c(s): return json.dumps(s, ensure_ascii=False)

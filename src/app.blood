@@ -21,6 +21,8 @@ const FLAG_MAGNIFIER: u32 = 1
 const ACT_AGENTS_FREE: u32 = 18
 const ACT_UPDATE_TICK: u32 = 19
 const ACT_UPDATE_NOW: u32 = 20
+const ACT_AUTO_UPDATE: u32 = 21
+const FLAG_AUTO_UPDATE: u32 = 3
 const FLAG_AGENTS_FREE: u32 = 2
 const ONB_BASE: u32 = 100
 
@@ -140,6 +142,10 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
     Host.menu_icon(if s.icon { 1 } else { 0 })
     Host.settings_flag(FLAG_MAGNIFIER, if s.magnifier { 1 } else { 0 })
     Host.settings_flag(FLAG_AGENTS_FREE, if s.agents_free { 1 } else { 0 })
+    Host.settings_flag(FLAG_AUTO_UPDATE, if s.auto_update { 1 } else { 0 })
+    // Automatic update checks to sit out after a failure, and how many have failed in a row.
+    let update_wait: u32 = 0
+    let update_fails: u32 = 0
     // The stored shortcut, or the default when there is none or it can no longer be registered.
     let taken = Host.shortcut_set(std.bytes.of_str(s.shortcut)) != 0
     if taken && !s.shortcut.is_empty() { let _ = Host.shortcut_set(std.bytes.of_str("")) }
@@ -224,9 +230,22 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         }
         else if act == ACT_LOUPE { s.magnifier = !s.magnifier; store_settings(s); Host.settings_flag(FLAG_MAGNIFIER, if s.magnifier { 1 } else { 0 }) }
         else if act == ACT_AGENTS_FREE { s.agents_free = !s.agents_free; store_settings(s); Host.settings_flag(FLAG_AGENTS_FREE, if s.agents_free { 1 } else { 0 }) }
-        else if act == ACT_UPDATE_TICK || act == ACT_UPDATE_NOW {
-            let manual = act == ACT_UPDATE_NOW
-            if (manual || s.auto_update) && update_step(manual) { Host.relaunch() }
+        else if act == ACT_AUTO_UPDATE { s.auto_update = !s.auto_update; store_settings(s); Host.settings_flag(FLAG_AUTO_UPDATE, if s.auto_update { 1 } else { 0 }) }
+        else if act == ACT_UPDATE_NOW {
+            if update_step(true) == UPDATE_DONE { Host.relaunch() }
+        }
+        else if act == ACT_UPDATE_TICK && s.auto_update {
+            if update_wait > 0 { update_wait -= 1 }
+            else {
+                let r = update_step(false)
+                if r == UPDATE_DONE { Host.relaunch() }
+                else if r == UPDATE_FAILED {
+                    // Quietly try again later, each time waiting twice as long (at most 8 checks, two days).
+                    update_fails += 1
+                    update_wait = backoff(update_fails)
+                }
+                else { update_fails = 0 }
+            }
         }
         else if act == ACT_ICON { s.icon = !s.icon; store_settings(s); Host.menu_icon(if s.icon { 1 } else { 0 }) }
         else if act == ACT_SHORTCUT {

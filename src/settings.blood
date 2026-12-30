@@ -115,6 +115,7 @@ pub fn Settings.write_into(s: Settings, text: str) -> str {
     t = set_key(t, "folder", toml_str(s.folder))
     t = set_key(t, "magnifier", "${s.magnifier}")
     t = set_key(t, "agents_capture_without_asking", "${s.agents_free}")
+    t = set_key(t, "auto_update", "${s.auto_update}")
     set_key(t, "menu_bar_icon", "${s.icon}")
 }
 

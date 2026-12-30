@@ -1,8 +1,35 @@
 namespace redeye
 
-/// Where the update manifest lives: a small text file attached to the latest GitHub release,
-/// next to the downloads it describes. Pre-releases are not "latest", so they are not offered.
-const UPDATE_URL: str = "https://github.com/arenzana/redeye/releases/latest/download/update.toml"
+/// Where Redeye asks which release is newest: GitHub's list of releases, newest first,
+/// pre-releases included. The release carries `update.toml`, the manifest, next to the downloads
+/// it describes.
+const RELEASES_URL: str = "https://api.github.com/repos/arenzana/redeye/releases?per_page=1"
+
+pub const UPDATE_NONE: u32 = 0
+pub const UPDATE_DONE: u32 = 1
+pub const UPDATE_FAILED: u32 = 2
+
+/// How many automatic checks to skip after `fails` failures in a row: 1, 2, 4, then 8.
+pub fn backoff(fails: u32) -> u32 {
+    if fails <= 1 { 1 } else if fails == 2 { 2 } else if fails == 3 { 4 } else { 8 }
+}
+
+/// The address of `update.toml` in GitHub's answer about a release, or "" when it has none.
+pub fn manifest_address(json: str) -> str {
+    let parts = json.split("\"browser_download_url\":")
+    let i: u64 = 1
+    while i < parts.len() {
+        let p = parts[i].trim()
+        if p.starts_with("\"") {
+            let rest = p[1..p.len()].clone()
+            let end = rest.find("\"") ?? 0
+            let addr = rest[0..end].clone()
+            if addr.ends_with("/update.toml") && addr.starts_with("https://github.com/arenzana/redeye/") { return addr }
+        }
+        i += 1
+    }
+    ""
+}
 
 /// What the manifest says about one system's download.
 pub struct Update { version: str, url: str, sha256: str }
@@ -47,40 +74,50 @@ pub fn parse_update(text: str, platform: str) -> Update {
     u
 }
 
-/// One update pass. Returns true when a new version is in place and Redeye should relaunch.
-/// `manual` says the person asked, so every outcome is reported; otherwise only an update is.
-pub fn update_step(manual: bool) -> bool needs { Host, std.sys.Env, std.sys.Fs } {
+/// Fetches a text file of at most 256 KB. "" when it could not be fetched.
+fn fetch_text(url: str) -> str needs { Host } {
+    let buf: Vec<u8> = Vec.filled(262144u64, 0u8)
+    let n = Host.http_get(std.bytes.of_str(url), mut buf)
+    if n <= 0 { return "" }
+    (std.text.from_utf8(buf.slice(0, n.to_u64())) ?? "").clone()
+}
+
+/// One update pass: UPDATE_DONE when a new version is in place and Redeye should relaunch,
+/// UPDATE_FAILED when the check or the install went wrong, UPDATE_NONE otherwise.
+/// `manual` says the person asked, so every outcome is shown; an automatic pass shows only
+/// that it is updating, and failures go to the log.
+pub fn update_step(manual: bool) -> u32 needs { Host, std.sys.Env, std.sys.Fs } {
     let pbuf: Vec<u8> = Vec.filled(64u64, 0u8)
     let pn = Host.update_platform(mut pbuf)
     if pn <= 0 {
         if manual { Host.menu_flash(std.bytes.of_str("This copy does not update itself")) }
-        return false
+        return UPDATE_NONE
     }
     let platform = (std.text.from_utf8(pbuf.slice(0, pn.to_u64())) ?? "").clone()
-    let over = std.os.env("REDEYE_UPDATE_URL") ?? ""
-    let url = if over.is_empty() { UPDATE_URL } else { over }
-    let buf: Vec<u8> = Vec.filled(16384u64, 0u8)
-    let n = Host.http_get(std.bytes.of_str(url), mut buf)
-    if n <= 0 {
-        note("update check: no answer from ${url}")
+    // REDEYE_UPDATE_URL names a manifest directly (for testing).
+    let over = (std.os.env("REDEYE_UPDATE_URL") ?? "").clone()
+    let address = if over.is_empty() { manifest_address(fetch_text(RELEASES_URL)) } else { over }
+    let text = if address.is_empty() { "" } else { fetch_text(address) }
+    if text.is_empty() {
+        note("update check: no manifest (${address})")
         if manual { Host.menu_flash(std.bytes.of_str("Could not check for updates")) }
-        return false
+        return UPDATE_FAILED
     }
-    let u = parse_update(std.text.from_utf8(buf.slice(0, n.to_u64())) ?? "", platform)
+    let u = parse_update(text, platform)
     if u.url.is_empty() || u.sha256.is_empty() || !is_newer(u.version, VERSION) {
         if manual { Host.menu_flash(std.bytes.of_str("Redeye is up to date")) }
-        return false
+        return UPDATE_NONE
     }
     Host.menu_flash(std.bytes.of_str("Updating Redeye"))
     Host.menu_settle()
     let rc = Host.update_install(std.bytes.of_str(u.url), std.bytes.of_str(u.sha256), std.bytes.of_str(u.version))
     if rc != 0 {
         note("update to ${u.version} failed with code ${rc}")
-        Host.menu_flash(std.bytes.of_str("The update could not be installed"))
-        return false
+        if manual { Host.menu_flash(std.bytes.of_str("The update could not be installed")) }
+        return UPDATE_FAILED
     }
     note("updated to ${u.version}")
-    true
+    UPDATE_DONE
 }
 
 test "versions compare by number" {
@@ -98,4 +135,15 @@ test "the manifest gives this system's download" {
     assert u.version == "0.2.0" && u.url == "https://example.org/a.zip" && u.sha256 == "abc"
     let l = parse_update(m, "linux_x86_64")
     assert l.url == "https://example.org/l.tgz" && l.sha256 == ""
+}
+
+test "the manifest is found among a release's files" {
+    let j = "{\"assets\":[{\"name\":\"a.zip\",\"browser_download_url\":\"https://github.com/arenzana/redeye/releases/download/v0.2.0/a.zip\"},{\"name\":\"update.toml\",\"browser_download_url\": \"https://github.com/arenzana/redeye/releases/download/v0.2.0/update.toml\"}]}"
+    assert manifest_address(j) == "https://github.com/arenzana/redeye/releases/download/v0.2.0/update.toml"
+    assert manifest_address("{\"assets\":[]}") == ""
+    assert manifest_address("[{\"browser_download_url\":\"https://evil.example/update.toml\"}]") == ""
+}
+
+test "failed checks wait longer each time" {
+    assert backoff(1) == 1 && backoff(2) == 2 && backoff(3) == 4 && backoff(9) == 8
 }

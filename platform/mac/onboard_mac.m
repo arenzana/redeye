@@ -325,7 +325,7 @@ extern NSString *g_redeye_version;
     (void)dirty;
     [rgb(0x17191C) setFill]; NSRectFill(self.bounds);
     [rgb(0x2A2D33) setFill];
-    for (NSNumber *y in @[@214, @368, @516]) NSRectFill(NSMakeRect(36, y.doubleValue, self.bounds.size.width - 72, 1));
+    for (NSNumber *y in @[@214, @368, @546]) NSRectFill(NSMakeRect(36, y.doubleValue, self.bounds.size.width - 72, 1));
 }
 @end
 
@@ -402,7 +402,9 @@ static NSTextField *g_set_folder, *g_set_perm;
 static RedeyeButton *g_set_allow;
 static NSButton *g_set_loupe;
 static int g_set_loupe_on = 1;
-enum { ACT_LOUPE = 17, ACT_YOLO = 18, FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2 };
+enum { ACT_LOUPE = 17, ACT_YOLO = 18, ACT_AUTO_UPDATE = 21, FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3 };
+static NSButton *g_set_update;
+static int g_set_update_on = 1;
 static NSButton *g_set_yolo;
 static int g_set_yolo_on = 0;
 
@@ -411,6 +413,10 @@ void redeye_settings_flag(uint32_t which, int32_t on) {
     if (which == FLAG_AGENTS_FREE) {
         g_set_yolo_on = on;
         g_set_yolo.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    if (which == FLAG_AUTO_UPDATE) {
+        g_set_update_on = on;
+        g_set_update.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     }
     if (which == FLAG_MAGNIFIER) {
         g_set_loupe_on = on;
@@ -533,7 +539,7 @@ int32_t redeye_settings_open(void) {
     @autoreleasepool {
         if (!g_set) {
             [NSApplication sharedApplication];
-            const CGFloat W = 520, H = 582, R = W - 36;
+            const CGFloat W = 520, H = 612, R = W - 36;
             NSRect frame = NSMakeRect(0, 0, W, H);
             g_set = [[NSWindow alloc] initWithContentRect:frame
                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
@@ -583,10 +589,13 @@ int32_t redeye_settings_open(void) {
             g_set_icon = toggle(root, T("Show Redeye in the menu bar"), ACT_ICON, 440);
             g_set_icon.state = g_set_icon_on ? NSControlStateValueOn : NSControlStateValueOff;
             g_set_icon.toolTip = T("When hidden, open Redeye again from your launcher to get back to Settings");
-            g_set_perm = plain(root, @"", 14, NSFontWeightRegular, text, NSMakeRect(36, 476, 300, 20));
-            g_set_allow = quiet(root, T("Open System Settings"), ACT_PERMISSION, R, 471);
+            g_set_update = toggle(root, T("Update automatically"), ACT_AUTO_UPDATE, 470);
+            g_set_update.state = g_set_update_on ? NSControlStateValueOn : NSControlStateValueOff;
+            g_set_update.toolTip = T("Off: only when you choose Check for Updates");
+            g_set_perm = plain(root, @"", 14, NSFontWeightRegular, text, NSMakeRect(36, 506, 300, 20));
+            g_set_allow = quiet(root, T("Open System Settings"), ACT_PERMISSION, R, 501);
 
-            { RedeyeButton *guide = quiet(root, T("Show Welcome Guide"), ACT_GUIDE, 36 + 170, 534); NSRect gf = guide.frame; gf.origin.x = 32; guide.frame = gf; }
+            { RedeyeButton *guide = quiet(root, T("Show Welcome Guide"), ACT_GUIDE, 36 + 170, 564); NSRect gf = guide.frame; gf.origin.x = 32; guide.frame = gf; }
         }
         if (!getenv("REDEYE_ONBOARD_HIDDEN")) {
             g_set.level = NSFloatingWindowLevel;
