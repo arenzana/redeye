@@ -495,3 +495,7 @@ int32_t redeye_settings_open(void) {
 }
 
 void redeye_settings_close(void) { if (g_set_monitor) record_stop(); [g_set orderOut:nil]; }
+
+// Shared with the corner preview (thumb_mac.m).
+NSColor *redeye_rgb(uint32_t hex) { return rgb(hex); }
+NSButton *redeye_ui_button(id target, SEL action, BOOL main) { return button(target, action, main); }

@@ -23,12 +23,12 @@ pub struct NoPermission {}
 pub struct CaptureFailed { why: str }
 pub struct NotBuilt {}
 
-struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str }
+struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool }
 
 const NO_RECT: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
 
 fn parse_capture(args: [str]) -> Options fails { BadUsage } {
-    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "" }
+    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false }
     let i: u64 = 1
     while i < args.len() {
         let a = args[i].clone()
@@ -97,6 +97,8 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
         if !ok { fail CaptureFailed { why: "could not write ${path}" } }
         report.push(", saved to ${path}")
     }
+    // The corner preview (menu bar app only): Save, Mark Up, Close, or drag it out.
+    if o.preview { Host.thumb_show(png, if path.is_empty() { 0 } else { 1 }) }
     report
 }
 

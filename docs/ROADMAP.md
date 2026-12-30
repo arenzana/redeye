@@ -7,7 +7,8 @@
 | App bundle, signed by the person building it | script done | | |
 | Frozen overlay: area, window, whole screen, loupe | built; tested with real mouse and keyboard input | | built; real input tested on sway, scripted input on Hyprland; window click on Hyprland only |
 | Overlay: arrow-key nudge, repeat last area, color under the cursor | | | |
-| Corner thumbnail with drag out and single keys | | | |
+| Corner preview: Save, Mark Up, Close, drag out | built; Save tested, drag and Mark Up not yet (Mark Up opens Preview until the editor exists) | | |
+| Corner preview: single keys, stacking several shots | | | |
 | Menu bar or tray item | built; tested with real input | | not built |
 | First-run walkthrough for the screen permission | built; walked through by hand | | |
 | Settings window | built; switches tested with real clicks | | |

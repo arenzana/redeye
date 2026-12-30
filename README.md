@@ -7,7 +7,7 @@ clipboard, a thumbnail in the corner for everything else. For macOS, Windows and
 > **Status: early.** On macOS, Redeye is a menu bar app: it freezes the screen and lets you drag an
 > area, click a window or take the whole display, then copies or saves the shot. On Linux (wlroots
 > compositors such as Hyprland and sway) the same capture works from the command line and a
-> keybind. The thumbnail, mark-up and Windows are designed but not built.
+> keybind. The mark-up editor is designed but not built.
 
 ## Why
 
@@ -67,6 +67,11 @@ back to the same step after the restart macOS asks for. "Welcome Guide…" in th
 |---|---|
 | ![Welcome](docs/assets/onboarding-welcome.png) | ![Allow screen recording](docs/assets/onboarding-permission.png) |
 | ![Turn on Redeye in System Settings](docs/assets/onboarding-waiting.png) | ![You are set](docs/assets/onboarding-ready.png) |
+
+After a shot, a preview sits in the bottom-left corner for a few seconds: Save, Mark Up, Close,
+or drag it straight into another app. It never takes focus.
+
+![Preview](docs/assets/preview.png)
 
 The menu bar item captures and opens Settings, where the switches live: the shortcut (click it,
 then type a new one), copy to the clipboard, save a file every time and where, start at login.
