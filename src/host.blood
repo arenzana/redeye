@@ -38,6 +38,7 @@ pub extern service Host {
     fn thumb_show(png: [u8], saved: i32) = "redeye_thumb_show"
     fn thumb_save(path: [u8]) -> i32 = "redeye_thumb_save"
     fn thumb_close() = "redeye_thumb_close"
+    fn settings_flag(which: u32, on: i32) = "redeye_settings_flag"
     fn menu_icon(show: i32) = "redeye_menu_icon"
     fn shortcut_set(spec: [u8]) -> i32 = "redeye_shortcut_set"
     fn shortcut_take(mut out: [u8]) -> i64 = "redeye_shortcut_take"

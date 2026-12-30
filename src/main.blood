@@ -23,12 +23,12 @@ pub struct NoPermission {}
 pub struct CaptureFailed { why: str }
 pub struct NotBuilt {}
 
-struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool }
+struct Options { rect: Option<Rect>, display: u32, save: bool, out: Option<str>, copy: bool, folder: str, preview: bool, loupe: bool }
 
 const NO_RECT: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
 
 fn parse_capture(args: [str]) -> Options fails { BadUsage } {
-    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false }
+    let o = Options { rect: .None, display: 0, save: false, out: .None, copy: true, folder: "", preview: false, loupe: true }
     let i: u64 = 1
     while i < args.len() {
         let a = args[i].clone()
@@ -149,7 +149,9 @@ fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPer
                 let show = if sel.dragging { Rect.clip(sel.rect(), screen) } else { window_at(windows, ev.x.to_i64(), ev.y.to_i64()) ?? NO_RECT }
                 let shown = Rect.clip(show, screen)
                 let px = to_pixels(shown, scale)
-                Host.overlay_show(shown.x, shown.y, shown.w, shown.h, ev.x, ev.y, px.w, px.h)
+                // A negative pointer position tells the host to leave the magnifier out.
+                let mx = if o.loupe { ev.x } else { -1.0 }
+                Host.overlay_show(shown.x, shown.y, shown.w, shown.h, mx, ev.y, px.w, px.h)
             }
         }
     }
@@ -190,6 +192,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     }
     if cmd == "area" {
         let o = parse_capture(args)?
+        o.loupe = load_settings().magnifier
         let line = area(o)?
         return "${line}\n"
     }

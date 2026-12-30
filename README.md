@@ -56,6 +56,7 @@ shortcut = "cmd+shift+s"      # modifiers and a key joined by +; empty = the def
 copy = true                   # put every shot on the clipboard
 save = true                   # also write every shot to a file
 folder = "~/Dropbox/Screenshots"   # empty = ~/Pictures/Redeye
+magnifier = true              # false: only the crosshair pointer while picking
 menu_bar_icon = true          # false hides it; open Redeye again to reach Settings
 ```
 

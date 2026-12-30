@@ -910,3 +910,7 @@ void redeye_relaunch(void) {
     }
     ExitProcess(0);
 }
+
+// On/off settings without their own channel (1 = the magnifier). No checkbox for it on Windows
+// yet: set `magnifier` in config.toml.
+void redeye_settings_flag(uint32_t which, int32_t on) { (void)which; (void)on; }

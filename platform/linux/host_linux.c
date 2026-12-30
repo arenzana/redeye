@@ -1133,6 +1133,7 @@ void redeye_menu_icon(int32_t show) { (void)show; }
 void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) { (void)png; (void)len; (void)saved; }
 int32_t redeye_thumb_save(const uint8_t *path, size_t len) { (void)path; (void)len; return 1; }
 void redeye_thumb_close(void) {}
+void redeye_settings_flag(uint32_t which, int32_t on) { (void)which; (void)on; }
 void redeye_post_action(uint32_t action, int32_t only_if_idle) { (void)action; (void)only_if_idle; }
 int64_t redeye_choose_folder(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
 int32_t redeye_settings_open(void) { return 1; }

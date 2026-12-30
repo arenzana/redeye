@@ -291,7 +291,7 @@ extern NSString *g_redeye_version;
     (void)dirty;
     [rgb(0x17191C) setFill]; NSRectFill(self.bounds);
     [rgb(0x2A2D33) setFill];
-    for (NSNumber *y in @[@152, @306, @454]) NSRectFill(NSMakeRect(36, y.doubleValue, self.bounds.size.width - 72, 1));
+    for (NSNumber *y in @[@184, @338, @486]) NSRectFill(NSMakeRect(36, y.doubleValue, self.bounds.size.width - 72, 1));
 }
 @end
 
@@ -366,6 +366,17 @@ static RedeyeSettingsTarget *g_set_target;
 static NSButton *g_set_copy, *g_set_save, *g_set_login;
 static NSTextField *g_set_folder, *g_set_perm;
 static RedeyeButton *g_set_allow;
+static NSButton *g_set_loupe;
+static int g_set_loupe_on = 1;
+enum { ACT_LOUPE = 17, FLAG_MAGNIFIER = 1 };
+
+// Shows an on/off setting that has no other channel. 1 = the magnifier.
+void redeye_settings_flag(uint32_t which, int32_t on) {
+    if (which == FLAG_MAGNIFIER) {
+        g_set_loupe_on = on;
+        g_set_loupe.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
 static NSButton *g_set_icon;
 static int g_set_icon_on = 1;
 enum { ACT_ICON = 15 };
@@ -435,7 +446,7 @@ int32_t redeye_settings_open(void) {
     @autoreleasepool {
         if (!g_set) {
             [NSApplication sharedApplication];
-            const CGFloat W = 520, H = 520, R = W - 36;
+            const CGFloat W = 520, H = 552, R = W - 36;
             NSRect frame = NSMakeRect(0, 0, W, H);
             g_set = [[NSWindow alloc] initWithContentRect:frame
                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
@@ -457,7 +468,7 @@ int32_t redeye_settings_open(void) {
                                      NSFontWeightRegular, head, NSMakeRect(R - 160, 48, 160, 16));
             ver.alignment = NSTextAlignmentRight;
 
-            plain(root, @"Shortcut", 12, NSFontWeightMedium, head, NSMakeRect(36, 90, 300, 16));
+            plain(root, @"Capture", 12, NSFontWeightMedium, head, NSMakeRect(36, 90, 300, 16));
             plain(root, @"Capture an area, a window or the whole screen", 14, NSFontWeightRegular, text, NSMakeRect(36, 114, 360, 20));
             g_set_keys = button(g_set_target, @selector(record:), NO);
             g_set_keys.translatesAutoresizingMaskIntoConstraints = YES;
@@ -466,22 +477,26 @@ int32_t redeye_settings_open(void) {
             g_set_right = R;
             redeye_settings_shortcut(g_set_display ?: @"⌘⇧2");
 
-            plain(root, @"After capture", 12, NSFontWeightMedium, head, NSMakeRect(36, 170, 300, 16));
-            g_set_copy = toggle(root, @"Copy to clipboard", ACT_COPY, 194);
-            g_set_save = toggle(root, @"Also save a file every time", ACT_SAVE, 224);
-            g_set_folder = plain(root, @"", 13, NSFontWeightRegular, text, NSMakeRect(58, 260, 250, 18));
-            RedeyeButton *open = quiet(root, @"Open", ACT_OPEN, R, 254);
-            quiet(root, @"Choose…", ACT_CHOOSE, NSMinX(open.frame) - 8, 254);
+            g_set_loupe = toggle(root, @"Show the magnifier while picking", ACT_LOUPE, 146);
+            g_set_loupe.state = g_set_loupe_on ? NSControlStateValueOn : NSControlStateValueOff;
+            g_set_loupe.toolTip = @"Off: only the crosshair pointer";
 
-            plain(root, @"System", 12, NSFontWeightMedium, head, NSMakeRect(36, 324, 300, 16));
-            g_set_login = toggle(root, @"Start Redeye at login", ACT_LOGIN, 348);
-            g_set_icon = toggle(root, @"Show Redeye in the menu bar", ACT_ICON, 378);
+            plain(root, @"After capture", 12, NSFontWeightMedium, head, NSMakeRect(36, 202, 300, 16));
+            g_set_copy = toggle(root, @"Copy to clipboard", ACT_COPY, 226);
+            g_set_save = toggle(root, @"Also save a file every time", ACT_SAVE, 256);
+            g_set_folder = plain(root, @"", 13, NSFontWeightRegular, text, NSMakeRect(58, 292, 250, 18));
+            RedeyeButton *open = quiet(root, @"Open", ACT_OPEN, R, 286);
+            quiet(root, @"Choose…", ACT_CHOOSE, NSMinX(open.frame) - 8, 286);
+
+            plain(root, @"System", 12, NSFontWeightMedium, head, NSMakeRect(36, 356, 300, 16));
+            g_set_login = toggle(root, @"Start Redeye at login", ACT_LOGIN, 380);
+            g_set_icon = toggle(root, @"Show Redeye in the menu bar", ACT_ICON, 410);
             g_set_icon.state = g_set_icon_on ? NSControlStateValueOn : NSControlStateValueOff;
             g_set_icon.toolTip = @"When hidden, open Redeye again from your launcher to get back to Settings";
-            g_set_perm = plain(root, @"", 14, NSFontWeightRegular, text, NSMakeRect(36, 414, 300, 20));
-            g_set_allow = quiet(root, @"Open System Settings", ACT_PERMISSION, R, 409);
+            g_set_perm = plain(root, @"", 14, NSFontWeightRegular, text, NSMakeRect(36, 446, 300, 20));
+            g_set_allow = quiet(root, @"Open System Settings", ACT_PERMISSION, R, 441);
 
-            quiet(root, @"Show Welcome Guide", ACT_GUIDE, 36 + 170, 472);
+            quiet(root, @"Show Welcome Guide", ACT_GUIDE, 36 + 170, 504);
         }
         if (!getenv("REDEYE_ONBOARD_HIDDEN")) {
             g_set.level = NSFloatingWindowLevel;

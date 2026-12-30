@@ -13,6 +13,7 @@
 | First-run walkthrough for the screen permission | built; walked through by hand | built; tested with real clicks |  |
 | Settings window | built; switches tested with real clicks | built; tested with real clicks |  |
 | Changeable shortcut | done | done | the compositor owns shortcuts: bind `redeye area` |
+| Magnifier while picking can be turned off | done | config file only | config file only |
 | Settings in one TOML file | done | done | done |
 | Hide the menu bar icon; opening Redeye again shows Settings | done | done |  |
 | Mark-up editor | | | |
