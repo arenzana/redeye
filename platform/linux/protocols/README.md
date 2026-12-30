@@ -15,6 +15,11 @@ The `.xml` files are protocol definitions; the `.h` and `-protocol.c` files besi
 | `xdg-output-unstable-v1.xml` | wayland-protocols (`unstable/xdg-output`) | MIT, see the file |
 | `xdg-decoration-unstable-v1.xml` | wayland-protocols (`unstable/xdg-decoration`) | MIT, see the file |
 | `viewporter.xml` | wayland-protocols (`stable/viewporter`) | MIT, see the file |
+| `ext-image-copy-capture-v1.xml` | wayland-protocols (`staging/ext-image-copy-capture`) | MIT, see the file |
+| `ext-image-capture-source-v1.xml` | wayland-protocols (`staging/ext-image-capture-source`) | MIT, see the file |
+| `ext-foreign-toplevel-list-v1.xml` | wayland-protocols (`staging/ext-foreign-toplevel-list`); here only because the capture source protocol refers to its handle type | MIT, see the file |
+| `ext-data-control-v1.xml` | wayland-protocols (`staging/ext-data-control`) | MIT-style (HPND), see the file |
+| `xdg-activation-v1.xml` | wayland-protocols (`staging/xdg-activation`) | MIT, see the file |
 
 The wlr files were fetched on 30 Dec 2026; the others are copied from the build machine's
 wayland-protocols package. `xdg-shell` is here only because layer-shell refers to `xdg_popup`.

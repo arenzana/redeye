@@ -13,10 +13,10 @@ holds no decisions; if a rule appears there, it belongs in the core.
 
 | Need | macOS | Windows | Linux |
 |---|---|---|---|
-| Capture | ScreenCaptureKit | Windows.Graphics.Capture | ext-image-copy-capture, wlr-screencopy; portal on GNOME and KDE |
-| Windows under the cursor | CGWindowListCopyWindowInfo | EnumWindows + DWM frame bounds | Hyprland and Sway IPC; portal elsewhere |
-| Overlay | borderless window per display | borderless window per monitor | layer-shell surface per output |
-| Clipboard | NSPasteboard (PNG) | PNG + CF_DIBV5 | data-control protocol, held by a small background process |
+| Capture | ScreenCaptureKit | Windows.Graphics.Capture | wlr-screencopy, ext-image-copy-capture; the Screenshot portal on GNOME and KDE, ScreenCast for scrolling on KDE |
+| Windows under the cursor | CGWindowListCopyWindowInfo | EnumWindows + DWM frame bounds | Hyprland and Sway IPC, a KWin script on KDE; not known on GNOME |
+| Overlay | borderless window per display | borderless window per monitor | layer-shell surface per output; a fullscreen window on GNOME |
+| Clipboard | NSPasteboard (PNG) | PNG + CF_DIBV5 | data-control protocol, held by a small background process; a one-pixel focused window on GNOME |
 | Global shortcut | RegisterEventHotKey | RegisterHotKey | compositor binding or GlobalShortcuts portal |
 | Text in a shot | Vision | Windows.Media.Ocr | Tesseract |
 
@@ -43,7 +43,8 @@ For tests and pictures, `REDEYE_CANVAS_SCRIPT` replays input from a file without
   macOS 15 and later.
 - **Windows:** capture in 16-bit float on HDR displays and tone-map to SDR, or shots wash out.
 - **Linux:** there is no standard way to learn window positions. Redeye asks the compositor where
-  it can and falls back to the portal's own picker where it cannot.
+  it can. GNOME does not say: there a click picks no window, and agents are refused while the
+  never list has any app on it, since that app could not be kept out of the picture.
 
 ## One program
 

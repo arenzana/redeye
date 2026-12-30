@@ -106,6 +106,13 @@ pub struct Cancelled {}
 
 struct Frame { pixels: Vec<u8>, w: u32, h: u32 }
 
+/// Why a capture did not happen, from the host's code.
+fn grab_problem(rc: i32) -> str {
+    if rc == 6 { "your desktop did not allow the screenshot. Its privacy settings have the switch for Redeye" }
+    else if rc == 7 { "this desktop does not tell Redeye which windows are open, so it cannot keep the apps on the never list out of the picture, and agents get nothing. Only the user should change that list (agents_never)" }
+    else { "the system returned code ${rc}" }
+}
+
 /// Captures a rectangle (in points) of a display into RGBA.
 fn grab(want: Rect, scale: f64) -> Frame needs { Host } fails { CaptureFailed } {
     // Room for the rect at this display's scale, plus one pixel of rounding on each side.
@@ -115,7 +122,7 @@ fn grab(want: Rect, scale: f64) -> Frame needs { Host } fails { CaptureFailed } 
     let w: u32 = 0
     let h: u32 = 0
     let rc = Host.grab(mut buf, want.x, want.y, want.w, want.h, mut w, mut h)
-    if rc != 0 { fail CaptureFailed { why: "the system returned code ${rc}" } }
+    if rc != 0 { fail CaptureFailed { why: grab_problem(rc) } }
     buf.truncate(w.to_u64() * h.to_u64() * 4)
     Frame { pixels: move buf, w, h }
 }
@@ -233,13 +240,16 @@ fn area(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPer
 
 /// Scrolling capture: pick an area, then join what passes through it while the person scrolls.
 fn scroll(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { NoPermission, CaptureFailed, Cancelled } {
+    // An empty reason: the host has already told the person.
+    if Host.scroll_ready() != 0 { fail CaptureFailed { why: "" } }
     Host.overlay_note(std.bytes.of_str(tr("Scrolling Capture: drag over the part that scrolls")))
     let p = pick(o)?
     let d = display(p.index) ?? Display { bounds: NO_RECT, scale: 1.0 }
     if p.rect.w < 40 || p.rect.h < 60 { fail CaptureFailed { why: "that area is too small to scroll" } }
     let side = match open_side(p.rect, p.index) {
-        .Some(v) => v
-        .None => { fail CaptureFailed { why: "scrolling capture could not start" } }
+        .Shown(v) => v
+        .Failed => { fail CaptureFailed { why: "scrolling capture could not start" } }
+        .Told => { fail CaptureFailed { why: "" } }
     }
     let on = Rect { x: d.bounds.x + p.rect.x, y: d.bounds.y + p.rect.y, w: p.rect.w, h: p.rect.h }
     let first = try { grab(on, d.scale)? } catch { CaptureFailed { why } => { Host.scroll_close(); fail CaptureFailed { why } } }
@@ -468,7 +478,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         } catch {
             BadUsage {} => { std.sys.Stdio.eprintln(USAGE); 64 },
             NoPermission {} => { std.sys.Stdio.eprintln("redeye: screen recording is not allowed. Run: redeye permission"); 77 },
-            CaptureFailed { why } => { std.sys.Stdio.eprintln("redeye: the capture failed: ${why}"); 1 },
+            CaptureFailed { why } => { if !why.is_empty() { std.sys.Stdio.eprintln("redeye: the capture failed: ${why}") }; 1 },
             // Its own code, so a script or an agent can tell "the person said no" from "done".
             Cancelled {} => { std.sys.Stdio.eprintln("redeye: cancelled by the user"); 3 },
             NotBuilt {} => { std.sys.Stdio.eprintln("redeye: that command is not built yet (docs/ROADMAP.md)"); 2 },

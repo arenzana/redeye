@@ -179,3 +179,5 @@ void redeye_scroll_close(void) {
     [g_frame orderOut:nil]; [g_side orderOut:nil];
     g_frame = nil; g_side = nil; g_view = nil;
 }
+
+int32_t redeye_scroll_ready(void) { return 0; }   // always possible here

@@ -198,3 +198,5 @@ void redeye_scroll_close(void) {
     if (g_frame) { DestroyWindow(g_frame); g_frame = NULL; }
     drop_picture();
 }
+
+int32_t redeye_scroll_ready(void) { return 0; }   // always possible here

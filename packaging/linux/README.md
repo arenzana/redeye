@@ -1,9 +1,25 @@
 # Redeye on Linux
 
-Version 1 targets Wayland compositors that speak the wlroots protocols (Hyprland, Sway and
-relatives): `wlr-screencopy` for capture, `wlr-layer-shell` for the overlay and
-`wlr-data-control` for the clipboard. GNOME and KDE do not offer these to ordinary apps and are
-not supported yet. X11 is not supported.
+Redeye runs on Wayland: on compositors that speak the wlroots protocols (Hyprland, Sway and
+relatives), and on GNOME and KDE Plasma. X11 is not supported.
+
+## GNOME and KDE Plasma
+
+These do not offer the wlroots capture protocol, so Redeye asks the desktop for the picture through
+`xdg-desktop-portal`. The desktop asks you once whether Redeye may take screenshots. For that,
+`org.arenzana.redeye.desktop` has to be installed (every package and `install.sh` do it).
+
+| | GNOME | KDE Plasma |
+|---|---|---|
+| Area and whole screen | yes | yes |
+| Click a window | no: GNOME tells no app which windows are open | yes |
+| Shortcut | Set Shortcut in Settings (Super+Shift+S suggested) | Set Shortcut in Settings (Ctrl+Alt+S suggested; Spectacle has Meta+Shift+S) |
+| Scrolling capture | no: an app cannot place its panel beside the area | yes, needs `libpipewire`; KDE asks once which screen to share |
+| Agent requests | refused while `agents_never` has any app on it, which it has by default: that app could not be kept out of the picture | yes; one window is taken from the screen, with whatever is in front of it |
+| Tray item | needs an extension such as AppIndicator; without one, open Redeye again for Settings | yes |
+
+If you said no and changed your mind, the desktop's privacy settings have the switch. Tested on GNOME
+51.2 (without a real display) and Plasma 6.8.4 (in a virtual machine).
 
 ## Build
 
@@ -13,8 +29,9 @@ curl -fsSL https://blood-lang.org/install.sh | sh     # Blood, into ~/.blood
 ```
 
 Needs a C compiler (clang) and the development files for `wayland-client`, `wayland-cursor`,
-`xkbcommon`, `cairo`, `pango` and `libsystemd` (for D-Bus: the tray item, notifications and the
-folder picker). On Arch: `pacman -S wayland libxkbcommon cairo pango systemd-libs clang`.
+`xkbcommon`, `cairo`, `pango`, `libsystemd` (for D-Bus: the tray item, notifications and the
+folder picker) and `libpipewire` (its headers only; the library is loaded when it is needed).
+On Arch: `pacman -S wayland libxkbcommon cairo pango systemd-libs libpipewire clang`.
 The include paths in `package.blood` are the Arch ones; other distributions may need the paths
 from `pkg-config --cflags pangocairo` there.
 
@@ -22,19 +39,19 @@ from `pkg-config --cflags pangocairo` there.
 
 | | |
 |---|---|
-| `redeye area` | Freeze the screen under the pointer; drag an area, click a window (Hyprland only), Space for the whole screen, Esc or a right click to cancel |
+| `redeye area` | Freeze the screen under the pointer; drag an area, click a window (not on GNOME), Space for the whole screen, Esc or a right click to cancel |
 | `redeye capture` | A display or a rectangle, in logical points |
 | Clipboard | PNG, served by a small background process until something else is copied; falls back to `wl-copy` |
 | `--save`, `--out` | Same as the other systems (`~/Pictures/Redeye`) |
 | `redeye app` | The tray app: a tray item with a menu, Settings, the first-run walkthrough, and a corner preview after each shot (Save, Mark Up, Close, or drag it out as a file) |
 | `redeye agent pick` | The request card next to the pointer while you pick, then the corner preview with only Share with Agent and Cancel |
-| `redeye agent windows` | The windows on screen (Hyprland and Sway), without the apps on the never list |
-| `redeye agent capture` | One window by id or app. On Hyprland the compositor hands over the window on its own (`hyprland-toplevel-export`). On Sway, and on Hyprland while the session is locked, Redeye takes the window's rectangle from the display instead, so whatever is in front of the window is in the picture |
+| `redeye agent windows` | The windows on screen (not on GNOME), without the apps on the never list |
+| `redeye agent capture` | One window by id or app. On Hyprland the compositor hands over the window on its own (`hyprland-toplevel-export`). On Sway and KDE, and on Hyprland while the session is locked, Redeye takes the window's rectangle from the display instead, so whatever is in front of the window is in the picture |
 | Never list | Windows of `agents_never` apps are blacked out of every agent capture and refused by name. An app goes by the name of its launcher entry, as people know it: `1Password` for the app id `1password`, `KeePassXC` for `org.keepassxc.KeePassXC`. An app with no launcher entry goes by its app id or window class. `redeye agent windows` shows the names |
 | Locked screen | While the session is locked (Hyprland says so; elsewhere swaylock, hyprlock, gtklock or waylock running on the display), every `redeye agent` command answers `session_locked` with exit code 1 and gets nothing |
 
-Which display the pointer is on and the list of windows come from Hyprland's IPC socket. On other
-compositors Redeye uses the first display and a click does not pick a window.
+Which display the pointer is on and the list of windows come from Hyprland's or Sway's socket, or from
+KWin. On GNOME the display is the one the desktop puts a new window on.
 
 ## The tray app
 
@@ -64,7 +81,8 @@ With no tray host Redeye still runs; start `redeye app` again to open Settings.
 
 ## A key for it
 
-Global shortcuts belong to the compositor on Wayland, so bind one to `redeye area` there. Use the
+On GNOME and KDE, Set Shortcut in Settings opens the desktop's own dialog. Elsewhere on Wayland
+global shortcuts belong to the compositor, so bind one to `redeye area` there. Use the
 full path to the binary. Settings shows the exact line for your compositor, with a Copy button.
 
 Omarchy (`~/.config/hypr/bindings.lua`):
@@ -114,9 +132,9 @@ What each asks for (from what the binary links, `readelf -d`):
 
 | | Needs | Optional |
 |---|---|---|
-| Arch | `glibc wayland libxkbcommon cairo pango glib2 systemd-libs` | `xdg-desktop-portal zenity wl-clipboard noto-fonts-cjk tesseract` |
-| Debian, Ubuntu | `libc6 (>= 2.38) libwayland-client0 libwayland-cursor0 libxkbcommon0 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libglib2.0-0 libsystemd0` | recommends `xdg-desktop-portal`; suggests `zenity`, `wl-clipboard`, `tesseract-ocr`, `fonts-noto-cjk` |
-| Fedora, openSUSE | the libraries themselves (`libwayland-client.so.0()(64bit)` and so on, plus `GLIBC_2.38`), because the two name their packages differently | recommends `xdg-desktop-portal`; suggests `zenity`, `wl-clipboard`, `tesseract` |
+| Arch | `glibc wayland libxkbcommon cairo pango glib2 systemd-libs` | `xdg-desktop-portal libpipewire zenity wl-clipboard noto-fonts-cjk tesseract` |
+| Debian, Ubuntu | `libc6 (>= 2.38) libwayland-client0 libwayland-cursor0 libxkbcommon0 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libglib2.0-0 libsystemd0` | recommends `xdg-desktop-portal`; suggests `libpipewire-0.3-0`, `zenity`, `wl-clipboard`, `tesseract-ocr`, `fonts-noto-cjk` |
+| Fedora, openSUSE | the libraries themselves (`libwayland-client.so.0()(64bit)` and so on, plus `GLIBC_2.38`), because the two name their packages differently | recommends `xdg-desktop-portal`; suggests `libpipewire`, `zenity`, `wl-clipboard`, `tesseract` |
 | Tarball | the same libraries, already on a Wayland desktop; `libcurl` and `tar` for updating itself | |
 
 Built on current Arch the binary needs glibc 2.38: Debian 13, Ubuntu 24.04, Fedora 40 and newer.

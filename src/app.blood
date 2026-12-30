@@ -115,7 +115,8 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
         Cancelled {} => "",
         NoPermission {} => "Screen recording is not allowed",
         BadUsage {} => "Capture failed",
-        CaptureFailed { why } => "Capture failed: ${why}",
+        // A whole sentence, so that the host can say it in the person's language.
+        CaptureFailed { why } => if why.starts_with("your desktop did not allow") { "Your desktop did not allow the screenshot" } else { "Capture failed: ${why}" },
     }
     note("shot action=${act} result=${text}")
     if !text.is_empty() { Host.menu_flash(std.bytes.of_str(text)) }

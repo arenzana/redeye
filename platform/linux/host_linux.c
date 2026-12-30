@@ -1,5 +1,6 @@
-// The Linux host for Redeye: Wayland capture (wlr-screencopy), a layer-shell overlay drawn with
-// cairo, the clipboard through data-control, and window rectangles from Hyprland's IPC socket.
+// The Linux host for Redeye: Wayland capture (wlr-screencopy, ext-image-copy-capture or the desktop's
+// Screenshot portal), the overlay drawn with cairo, the clipboard, and window rectangles from the
+// compositor (Hyprland's or sway's socket, or KWin).
 // It reports raw facts and input; the rules live in src/*.blood, as on the other systems.
 #define _GNU_SOURCE
 #include <cairo.h>
@@ -38,6 +39,10 @@
 #include "protocols/xdg-shell.h"
 #include "protocols/hyprland-toplevel-export-v1.h"
 #include "protocols/xdg-decoration-unstable-v1.h"
+#include "protocols/ext-image-copy-capture-v1.h"
+#include "protocols/ext-image-capture-source-v1.h"
+#include "protocols/ext-data-control-v1.h"
+#include "protocols/xdg-activation-v1.h"
 #include "../common/canvas_script.h"
 #include "redeye_linux.h"
 
@@ -64,11 +69,14 @@ static struct zxdg_output_manager_v1 *g_xdg_mgr;
 struct zwlr_layer_shell_v1 *rl_layer_shell;
 static struct zwlr_screencopy_manager_v1 *g_screencopy;
 static uint32_t g_screencopy_ver;
+static struct ext_image_copy_capture_manager_v1 *g_ext_copy;
+static struct ext_output_image_capture_source_manager_v1 *g_ext_output;
 static struct hyprland_toplevel_export_manager_v1 *g_toplevel_export;
 struct wp_viewporter *rl_viewporter;
 struct xdg_wm_base *rl_wm_base;
 struct wl_data_device_manager *rl_data_mgr;
 struct zxdg_decoration_manager_v1 *rl_decoration;
+struct xdg_activation_v1 *rl_activation;
 RlOutput rl_out[RL_MAX_OUTPUTS];
 int rl_nout;
 int rl_last_output;
@@ -136,6 +144,12 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
     } else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name)) {
         g_screencopy_ver = ver < 3 ? ver : 3;
         g_screencopy = wl_registry_bind(r, name, &zwlr_screencopy_manager_v1_interface, g_screencopy_ver);
+    } else if (!strcmp(iface, ext_image_copy_capture_manager_v1_interface.name)) {
+        g_ext_copy = wl_registry_bind(r, name, &ext_image_copy_capture_manager_v1_interface, 1);
+    } else if (!strcmp(iface, ext_output_image_capture_source_manager_v1_interface.name)) {
+        g_ext_output = wl_registry_bind(r, name, &ext_output_image_capture_source_manager_v1_interface, 1);
+    } else if (!strcmp(iface, xdg_activation_v1_interface.name)) {
+        rl_activation = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1);
     } else if (!strcmp(iface, hyprland_toplevel_export_manager_v1_interface.name)) {
         g_toplevel_export = wl_registry_bind(r, name, &hyprland_toplevel_export_manager_v1_interface, 1);
     } else if (!strcmp(iface, xdg_wm_base_interface.name)) {
@@ -151,6 +165,21 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
 static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
 
+static char g_token[256];
+void rl_activation_set(const char *token) { snprintf(g_token, sizeof g_token, "%s", token ? token : ""); }
+const char *rl_activation_token(void) {
+    static char given[256];
+    const char *env = getenv("XDG_ACTIVATION_TOKEN");
+    if (!g_token[0] && env) { rl_activation_set(env); unsetenv("XDG_ACTIVATION_TOKEN"); }
+    memcpy(given, g_token, sizeof given);
+    g_token[0] = 0;
+    return given[0] ? given : NULL;
+}
+
+static void wm_ping(void *d, struct xdg_wm_base *b, uint32_t serial) { (void)d; xdg_wm_base_pong(b, serial); }
+static const struct xdg_wm_base_listener wm_listener = { wm_ping };
+
+static int g_pixel_layout;
 static int ensure(void);
 int rl_ensure(void) { return ensure(); }
 // Connects once. 0 when a Wayland session with at least one output is there.
@@ -176,7 +205,14 @@ static int ensure(void) {
             int s = u->int_scale > 0 ? u->int_scale : 1;
             u->lx = u->px; u->ly = u->py; u->lw = u->mode_w / s; u->lh = u->mode_h / s;
         }
+        // GNOME without fractional scaling lays displays out in pixels, and says so by giving a scaled
+        // display its full size here. Windows on it are still measured in points.
+        if (!g_screencopy && u->int_scale > 1 && u->lw == ((u->transform & 1) ? u->mode_h : u->mode_w)) {
+            g_pixel_layout = 1;
+            u->lw /= u->int_scale; u->lh /= u->int_scale;
+        }
     }
+    if (rl_wm_base) xdg_wm_base_add_listener(rl_wm_base, &wm_listener, NULL);
     ok = rl_nout > 0 && rl_comp && rl_shm;
     return ok ? 0 : 1;
 }
@@ -320,11 +356,159 @@ static void shot_free(Shot *s) {
 }
 static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, int64_t y, int64_t w, int64_t h);
 
+// How a display is captured. wlr-screencopy where the compositor has it, else ext-image-copy-capture,
+// else the desktop's Screenshot portal, which asks the user the first time. (KWin has an interface of
+// its own that asks nobody; going around the user's answer is not for us.) REDEYE_CAPTURE=wlr|ext|portal
+// picks one, for tests.
+enum { CAP_WLR, CAP_EXT, CAP_PORTAL };
+static int capture_way(void) {
+    const char *want = getenv("REDEYE_CAPTURE");
+    int ext = g_ext_copy && g_ext_output;
+    if (want && !strcmp(want, "portal")) return CAP_PORTAL;
+    if (want && !strcmp(want, "ext") && ext) return CAP_EXT;
+    return g_screencopy ? CAP_WLR : ext ? CAP_EXT : CAP_PORTAL;
+}
+
+// A display's picture from one of the other two ways: upright, straight RGBA.
+typedef struct { uint8_t *px; int64_t w, h; } Upright;
+
+// ext-image-copy-capture
+typedef struct { Shot s; uint32_t transform; int known; } ExtShot;
+static void es_size(void *d, struct ext_image_copy_capture_session_v1 *x, uint32_t w, uint32_t h) { (void)x; ExtShot *e = d; e->s.w = w; e->s.h = h; }
+static void es_format(void *d, struct ext_image_copy_capture_session_v1 *x, uint32_t f) {
+    (void)x;
+    ExtShot *e = d;
+    // Eight bits a channel when there is a choice: more would only be thrown away.
+    int plain = f == WL_SHM_FORMAT_XRGB8888 || f == WL_SHM_FORMAT_ARGB8888;
+    if (format_known(f) && (!e->s.have_buffer || plain)) { e->s.format = f; e->s.have_buffer = 1; }
+}
+static void es_device(void *d, struct ext_image_copy_capture_session_v1 *x, struct wl_array *a) { (void)d; (void)x; (void)a; }
+static void es_dmabuf(void *d, struct ext_image_copy_capture_session_v1 *x, uint32_t f, struct wl_array *a) { (void)d; (void)x; (void)f; (void)a; }
+static void es_done(void *d, struct ext_image_copy_capture_session_v1 *x) { (void)x; ((ExtShot *)d)->known = 1; }
+static void es_stopped(void *d, struct ext_image_copy_capture_session_v1 *x) { (void)x; ((ExtShot *)d)->s.failed = 1; }
+static const struct ext_image_copy_capture_session_v1_listener es_listener = { es_size, es_format, es_device, es_dmabuf, es_done, es_stopped };
+static void ef_transform(void *d, struct ext_image_copy_capture_frame_v1 *f, uint32_t t) { (void)f; ((ExtShot *)d)->transform = t; }
+static void ef_damage(void *d, struct ext_image_copy_capture_frame_v1 *f, int32_t x, int32_t y, int32_t w, int32_t h) { (void)d; (void)f; (void)x; (void)y; (void)w; (void)h; }
+static void ef_time(void *d, struct ext_image_copy_capture_frame_v1 *f, uint32_t hi, uint32_t lo, uint32_t ns) { (void)d; (void)f; (void)hi; (void)lo; (void)ns; }
+static void ef_ready(void *d, struct ext_image_copy_capture_frame_v1 *f) { (void)f; ((ExtShot *)d)->s.done = 1; }
+static void ef_failed(void *d, struct ext_image_copy_capture_frame_v1 *f, uint32_t why) {
+    (void)f;
+    if (dbg()) fprintf(stderr, "redeye: ext capture failed, reason %u\n", why);
+    ((ExtShot *)d)->s.failed = 1;
+}
+static const struct ext_image_copy_capture_frame_v1_listener ef_listener = { ef_transform, ef_damage, ef_time, ef_ready, ef_failed };
+
+static int grab_ext(RlOutput *u, Upright *out) {
+    ExtShot e = {0};
+    struct ext_image_capture_source_v1 *src = ext_output_image_capture_source_manager_v1_create_source(g_ext_output, u->out);
+    struct ext_image_copy_capture_session_v1 *ses = ext_image_copy_capture_manager_v1_create_session(g_ext_copy, src, 0);
+    ext_image_copy_capture_session_v1_add_listener(ses, &es_listener, &e);
+    struct ext_image_copy_capture_frame_v1 *f = NULL;
+    uint64_t end = rl_now() + 5000;
+    while (!e.known && !e.s.failed && rl_now() < end) if (rl_pump(500) < 0) e.s.failed = 1;
+    int rc = e.s.failed ? 3 : !e.known ? 2 : !e.s.have_buffer || !e.s.w || !e.s.h ? 1 : 0;
+    if (rc == 0) {
+        e.s.stride = e.s.w * 4;
+        f = ext_image_copy_capture_session_v1_create_frame(ses);
+        ext_image_copy_capture_frame_v1_add_listener(f, &ef_listener, &e);
+        if (shot_make_buffer(&e.s)) {
+            ext_image_copy_capture_frame_v1_attach_buffer(f, e.s.buffer);
+            ext_image_copy_capture_frame_v1_damage_buffer(f, 0, 0, (int32_t)e.s.w, (int32_t)e.s.h);
+            ext_image_copy_capture_frame_v1_capture(f);
+        }
+        rc = shot_wait(&e.s);
+    }
+    if (rc == 0) {
+        // The buffer is the display as it is scanned out: turned (and maybe mirrored) by `transform`.
+        int64_t bw = e.s.w, bh = e.s.h, t = e.transform & 3;
+        out->w = t & 1 ? bh : bw; out->h = t & 1 ? bw : bh;
+        out->px = malloc((size_t)(out->w * out->h) * 4);
+        if (!out->px) rc = 3;
+        for (int64_t y = 0; rc == 0 && y < out->h; y++) {
+            uint8_t *o = out->px + (size_t)(y * out->w) * 4;
+            for (int64_t x = 0; x < out->w; x++, o += 4) {
+                int64_t ux = e.transform & 4 ? out->w - 1 - x : x, bx, by;
+                if (t == 0) { bx = ux; by = y; }
+                else if (t == 1) { bx = y; by = bh - 1 - ux; }
+                else if (t == 2) { bx = bw - 1 - ux; by = bh - 1 - y; }
+                else { bx = bw - 1 - y; by = ux; }
+                px_rgba(e.s.format, (const uint8_t *)e.s.data + (size_t)by * e.s.stride + (size_t)bx * 4, o);
+            }
+        }
+    }
+    shot_free(&e.s);
+    if (f) ext_image_copy_capture_frame_v1_destroy(f);
+    ext_image_copy_capture_session_v1_destroy(ses);
+    ext_image_capture_source_v1_destroy(src);
+    wl_display_flush(rl_dpy);
+    return rc;
+}
+
+// Where a display is in a picture of the whole desktop. Such a picture covers the box around all
+// displays, at one scale (the densest display's). 0 when the picture does not have that box's shape:
+// then nothing can be said about what is where, and there is no capture.
+static int desktop_place(const RlOutput *u, int64_t w, int64_t h, double *x, double *y, double *ow, double *oh) {
+    int64_t x0 = INT64_MAX, y0 = INT64_MAX, x1 = INT64_MIN, y1 = INT64_MIN, mine[4] = {0};
+    for (int i = 0; i < rl_nout; i++) {
+        const RlOutput *c = &rl_out[i];
+        int64_t r[4] = { c->lx, c->ly, c->lw, c->lh };
+        if (g_pixel_layout) { r[2] = (c->transform & 1) ? c->mode_h : c->mode_w; r[3] = (c->transform & 1) ? c->mode_w : c->mode_h; }
+        if (r[0] < x0) x0 = r[0];
+        if (r[1] < y0) y0 = r[1];
+        if (r[0] + r[2] > x1) x1 = r[0] + r[2];
+        if (r[1] + r[3] > y1) y1 = r[1] + r[3];
+        if (c == u) memcpy(mine, r, sizeof r);
+    }
+    if (x1 <= x0 || y1 <= y0) return 0;
+    double k = (double)w / (double)(x1 - x0);
+    if (fabs((double)(y1 - y0) * k - (double)h) > 2 + k) return 0;
+    *x = (double)(mine[0] - x0) * k; *y = (double)(mine[1] - y0) * k;
+    *ow = (double)mine[2] * k; *oh = (double)mine[3] * k;
+    return 1;
+}
+static int grab_portal(RlOutput *u, Upright *out) {
+    cairo_surface_t *im = NULL;
+    int rc = rl_portal_shot(&im);
+    if (rc != 0) return rc;
+    double x, y, w, h;
+    if (!desktop_place(u, cairo_image_surface_get_width(im), cairo_image_surface_get_height(im), &x, &y, &w, &h)) {
+        if (dbg()) fprintf(stderr, "redeye: the portal's picture does not match the displays\n");
+        cairo_surface_destroy(im);
+        return 3;
+    }
+    // At the display's own size, whatever the others' scale made of it.
+    int turned = u->transform & 1;
+    out->w = turned ? u->mode_h : u->mode_w; out->h = turned ? u->mode_w : u->mode_h;
+    if (out->w <= 0 || out->h <= 0) { out->w = llround(w); out->h = llround(h); }
+    cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_RGB24, (int)out->w, (int)out->h);
+    cairo_t *cr = cairo_create(cs);
+    int same = fabs(w - (double)out->w) < 1.5 && fabs(h - (double)out->h) < 1.5;
+    if (same) cairo_set_source_surface(cr, im, -round(x), -round(y));
+    else {
+        cairo_scale(cr, (double)out->w / w, (double)out->h / h);
+        cairo_set_source_surface(cr, im, -x, -y);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    }
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(cs);
+    out->px = malloc((size_t)(out->w * out->h) * 4);
+    const uint8_t *data = cairo_image_surface_get_data(cs);
+    if (!out->px || !data) rc = 3;
+    for (int64_t row = 0; rc == 0 && row < out->h; row++)
+        for (int64_t col = 0; col < out->w; col++)
+            px_rgba(WL_SHM_FORMAT_XRGB8888, data + row * cairo_image_surface_get_stride(cs) + col * 4, out->px + (row * out->w + col) * 4);
+    cairo_surface_destroy(cs);
+    cairo_surface_destroy(im);
+    return rc;
+}
+
 // Captures a rectangle given in global logical points into straight RGBA.
-// 0 ok, 1 unsupported here, 2 timeout, 3 failed, 4 buffer too small.
+// 0 ok, 1 unsupported here, 2 timeout, 3 failed, 4 buffer too small, 6 the person or the desktop's
+// settings do not allow it, 7 the never list cannot be kept because the windows are not known.
 int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
-    if (ensure() || !g_screencopy) return 1;
+    if (ensure()) return 1;
     rl_scroll_adjust(&y, &h);
     if (w <= 0 || h <= 0) return 3;
     // The output that holds the middle of the rectangle; else the first one it touches.
@@ -342,10 +526,18 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     rl_last_output = (int)(u - rl_out);
 
     Shot s = {0};
-    struct zwlr_screencopy_frame_v1 *f = zwlr_screencopy_manager_v1_capture_output(g_screencopy, 0, u->out);
-    zwlr_screencopy_frame_v1_add_listener(f, &sc_listener, &s);
-    int rc = shot_wait(&s);
-    if (rc == 0 && !format_known(s.format)) rc = 1;
+    Upright up = {0};
+    struct zwlr_screencopy_frame_v1 *f = NULL;
+    int way = capture_way(), rc;
+    if (way == CAP_WLR) {
+        f = zwlr_screencopy_manager_v1_capture_output(g_screencopy, 0, u->out);
+        zwlr_screencopy_frame_v1_add_listener(f, &sc_listener, &s);
+        rc = shot_wait(&s);
+        if (rc == 0 && !format_known(s.format)) rc = 1;
+    } else {
+        rc = way == CAP_EXT ? grab_ext(u, &up) : rl_cast_on() ? rl_cast_frame(&up.px, &up.w, &up.h) : grab_portal(u, &up);
+        s.w = (uint32_t)up.w; s.h = (uint32_t)up.h;
+    }
     if (rc == 0) {
         double sx = (double)s.w / (double)u->lw, sy = (double)s.h / (double)u->lh;
         int64_t px = (int64_t)((double)(x - u->lx) * sx + 0.5), py = (int64_t)((double)(y - u->ly) * sy + 0.5);
@@ -357,18 +549,20 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
         if (pw <= 0 || ph <= 0) rc = 3;
         else if ((size_t)pw * (size_t)ph * 4 > len) rc = 4;
         else {
-            shot_rgba(&s, px, py, pw, ph, buf);
+            if (up.px) for (int64_t row = 0; row < ph; row++) memcpy(buf + row * pw * 4, up.px + ((py + row) * up.w + px) * 4, (size_t)pw * 4);
+            else shot_rgba(&s, px, py, pw, ph, buf);
             // Apps on the never list are taken out of the picture; when that cannot be done the
             // capture is refused instead of handed over.
             if (black_out_excluded(buf, pw, ph, u->lx + (int64_t)((double)px / sx), u->ly + (int64_t)((double)py / sy),
                                    (int64_t)((double)pw / sx + 0.5), (int64_t)((double)ph / sy + 0.5)) != 0) {
                 memset(buf, 0, (size_t)pw * (size_t)ph * 4);
-                rc = 3;
+                rc = 7;
             } else { *out_w = (uint32_t)pw; *out_h = (uint32_t)ph; }
         }
     }
+    free(up.px);
     shot_free(&s);
-    zwlr_screencopy_frame_v1_destroy(f);
+    if (f) zwlr_screencopy_frame_v1_destroy(f);
     wl_display_flush(rl_dpy);
     return rc;
 }
@@ -392,10 +586,18 @@ static void clip_send(void *d, struct zwlr_data_control_source_v1 *src, const ch
 static void clip_cancelled(void *d, struct zwlr_data_control_source_v1 *src) { (void)src; ((Clip *)d)->cancelled = 1; }
 static const struct zwlr_data_control_source_v1_listener clip_listener = { clip_send, clip_cancelled };
 
+// ext-data-control is wlr-data-control under its final name (KDE has only this one): the same
+// messages with the same numbers. The object is made as the first and used as the second.
+struct zwlr_data_control_manager_v1 *rl_ext_control(struct wl_registry *r, uint32_t name) {
+    return wl_registry_bind(r, name, &ext_data_control_manager_v1_interface, 1);
+}
+
 static void clip_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
     Clip *c = d;
     if (!strcmp(iface, zwlr_data_control_manager_v1_interface.name)) {
         c->mgr = wl_registry_bind(r, name, &zwlr_data_control_manager_v1_interface, ver < 2 ? ver : 2);
+    } else if (!strcmp(iface, ext_data_control_manager_v1_interface.name) && !c->mgr) {
+        c->mgr = rl_ext_control(r, name);
     } else if (!strcmp(iface, wl_seat_interface.name) && !c->seat) {
         c->seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
     }
@@ -411,7 +613,14 @@ static void clip_serve(const char *mime, const uint8_t *png, size_t len, int rea
     struct wl_registry *reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &clip_reg_listener, &c);
     wl_display_roundtrip(dpy);
-    if (!c.mgr || !c.seat) { (void)!write(ready_fd, "n", 1); _exit(1); }
+    if (!c.mgr || !c.seat) {
+        // GNOME: only a focused window may set the clipboard.
+        wl_display_disconnect(dpy);
+        RlFocus *f = rl_focus_open();
+        const char *names[3] = { mime, "text/plain", "UTF8_STRING" };
+        if (!f || rl_focus_serve(f, names, !strncmp(mime, "text/plain", 10) ? 3 : 1, png, len, ready_fd) != 0) { (void)!write(ready_fd, "n", 1); _exit(1); }
+        _exit(0);
+    }
     struct zwlr_data_control_device_v1 *dev = zwlr_data_control_manager_v1_get_data_device(c.mgr, c.seat);
     struct zwlr_data_control_source_v1 *src = zwlr_data_control_manager_v1_create_data_source(c.mgr);
     zwlr_data_control_source_v1_add_listener(src, &clip_listener, &c);
@@ -635,8 +844,17 @@ uint32_t redeye_cursor_display(void) { int i = rl_pointer_output(); return i < 0
 int rl_pointer_output(void) {
     if (ensure()) return -1;
     char *r = hypr_request("j/cursorpos");
-    if (!r) return -1;
-    double cx = js_num(js_get(r, "x"), -1e9), cy = js_num(js_get(r, "y"), -1e9);
+    char *k = r || g_screencopy ? NULL : rl_kwin_state();
+    if (!r && !k) {
+        if (rl_nout < 2 || rl_layer_shell) return -1;
+        RlFocus *f = rl_focus_open();
+        int on = f ? rl_focus_output(f) : -1;
+        rl_focus_close(f);
+        return on;
+    }
+    const char *at = r ? r : js_get(k, "cursor");
+    double cx = js_num(js_get(at, "x"), -1e9), cy = js_num(js_get(at, "y"), -1e9);
+    free(k);
     free(r);
     for (int i = 0; i < rl_nout; i++) {
         RlOutput *u = &rl_out[i];
@@ -650,6 +868,9 @@ double rl_output_scale(int i) {
     return i >= 0 && redeye_display_info((uint32_t)i, &x, &y, &w, &h, &s) == 0 && s > 0 ? s : 1;
 }
 
+typedef struct { uint32_t id; char app[128], title[256]; int64_t x, y, w, h; int rank, order, popup; } AWin;
+#define MAX_AWIN 256
+static int all_windows(AWin *out, int max);
 typedef struct { int64_t x, y, w, h; int rank; int order; } Win;
 static int win_cmp(const void *a, const void *b) {
     const Win *p = a, *q = b;
@@ -658,12 +879,24 @@ static int win_cmp(const void *a, const void *b) {
 }
 
 // Windows on display `index`, front to back, as x,y,w,h in points relative to that display.
-// Returns how many were written (at most cap / 4). Hyprland only; elsewhere none.
+// Returns how many were written (at most cap / 4). Hyprland and KDE only; elsewhere none.
 int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
     if (ensure() || index >= (uint32_t)rl_nout) return 0;
     RlOutput *u = &rl_out[index];
     char *mons = hypr_request("j/monitors");
-    if (!mons) return 0;
+    if (!mons) {
+        // Sway or KDE; GNOME lists nothing.
+        static AWin k[MAX_AWIN];
+        int n = all_windows(k, MAX_AWIN);
+        int32_t count = 0;
+        for (int i = 0; i < n && (size_t)(count + 1) * 4 <= cap; i++) {
+            int64_t wx = k[i].x - u->lx, wy = k[i].y - u->ly;
+            if (k[i].popup || wx >= u->lw || wy >= u->lh || wx + k[i].w <= 0 || wy + k[i].h <= 0) continue;
+            int64_t r[4] = { wx, wy, k[i].w, k[i].h };
+            memcpy(out + count++ * 4, r, sizeof r);
+        }
+        return count;
+    }
     const char *mon = NULL;
     for (int i = 0; (mon = js_at(mons, i)); i++) {
         if (u->name[0] && js_str_eq(js_get(mon, "name"), u->name)) break;
@@ -712,8 +945,6 @@ int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
 // What the agent commands need: the windows on screen by app and title, a capture of one window,
 // and captures that leave named apps out of the picture.
 
-typedef struct { uint32_t id; char app[128], title[256]; int64_t x, y, w, h; int rank, order; } AWin;
-#define MAX_AWIN 256
 
 // A JSON string value as plain text. Tabs and line breaks become spaces (the list is
 // tab-separated lines).
@@ -859,11 +1090,34 @@ static void awin_sway_walk(const char *node, AWin *out, int max, int *n, int dep
     }
 }
 
-// Ordinary windows on screen, front to back, in global points. -1 when this compositor does not
-// tell us about windows.
+// KDE Plasma: what KWin's script sends. The id is made from the window's own, which is a UUID.
+static int awin_kwin(AWin *out, int max) {
+    char *j = rl_kwin_state();
+    if (!j) return -1;
+    const char *list = js_get(j, "windows"), *c;
+    int n = list ? 0 : -1;
+    for (int i = 0; list && (c = js_at(list, i)) && n < max; i++) {
+        AWin w = {0};
+        char id[64];
+        js_text(js_get(c, "id"), id, sizeof id);
+        w.id = 2166136261u;
+        for (const char *p = id; *p; p++) w.id = (w.id ^ (uint8_t)*p) * 16777619u;
+        js_text(js_get(c, "app"), w.app, sizeof w.app);
+        js_text(js_get(c, "title"), w.title, sizeof w.title);
+        w.x = (int64_t)floor(js_num(js_get(c, "x"), 0)); w.y = (int64_t)floor(js_num(js_get(c, "y"), 0));
+        w.w = (int64_t)ceil(js_num(js_get(c, "w"), 0)); w.h = (int64_t)ceil(js_num(js_get(c, "h"), 0));
+        w.popup = js_true(js_get(c, "popup"));
+        w.order = i;
+        if (w.id && w.w >= 40 && w.h >= 40) out[n++] = w;
+    }
+    free(j);
+    return n;
+}
+
 // Whether the session is locked: Hyprland says so itself; elsewhere a screen locker running on
-// this Wayland display means it is.
+// this Wayland display means it is, and GNOME and KDE are asked.
 static int session_locked(void) {
+    if (!ensure() && !g_screencopy && rl_desk_locked()) return 1;
     if (getenv("HYPRLAND_INSTANCE_SIGNATURE")) {
         char *lk = hypr_request("j/locked");
         if (lk) { int on = js_true(js_get(lk, "locked")); free(lk); return on; }
@@ -975,6 +1229,8 @@ static void app_name(char *app, size_t cap) {
     snprintf(app, cap, "%s", name);
 }
 
+// Ordinary windows on screen, front to back, in global points. -1 when this compositor does not
+// tell us about windows (GNOME never does).
 static int all_windows(AWin *out, int max) {
     int n = -1;
     char *tree = sway_tree();
@@ -983,6 +1239,7 @@ static int all_windows(AWin *out, int max) {
         awin_sway_walk(tree, out, max, &n, 0);
         free(tree);
     } else n = awin_hyprland(out, max);
+    if (n < 0 && !g_screencopy) n = awin_kwin(out, max);
     // Only what is on a display: a scrolling layout keeps windows beside the screen.
     int kept = 0;
     for (int i = 0; i < n; i++) {
@@ -1058,6 +1315,7 @@ int64_t redeye_window_list(uint8_t *out, size_t cap) {
     int n = all_windows(wins, MAX_AWIN);
     size_t at = 0;
     for (int i = 0; i < n; i++) {
+        if (wins[i].popup) continue;
         char line[512];
         int len = snprintf(line, sizeof line, "%u\t%s\t%s\t%ld\t%ld\t%ld\t%ld\n", wins[i].id, wins[i].app, wins[i].title,
                            (long)wins[i].x, (long)wins[i].y, (long)wins[i].w, (long)wins[i].h);
@@ -1138,7 +1396,50 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 }
 
 // ---------------------------------------------------------------------------------------------
-// The overlay: a layer-shell surface over one output, showing the frozen frame
+// Windows without layer-shell
+
+static void plain_configure(void *d, struct xdg_surface *xs, uint32_t serial) {
+    RlPlain *p = d;
+    xdg_surface_ack_configure(xs, serial);
+    p->sized(p->w, p->h);
+}
+static const struct xdg_surface_listener plain_xs_listener = { plain_configure };
+static void plain_size(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *states) {
+    (void)t; (void)states;
+    RlPlain *p = d;
+    if (w > 0 && h > 0) { p->w = w; p->h = h; }
+}
+static void plain_closed(void *d, struct xdg_toplevel *t) { (void)t; ((RlPlain *)d)->closed(); }
+static void plain_bounds(void *d, struct xdg_toplevel *t, int32_t w, int32_t h) { (void)d; (void)t; (void)w; (void)h; }
+static void plain_caps(void *d, struct xdg_toplevel *t, struct wl_array *caps) { (void)d; (void)t; (void)caps; }
+static const struct xdg_toplevel_listener plain_top_listener = { plain_size, plain_closed, plain_bounds, plain_caps };
+
+void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
+                   void (*sized)(int w, int h), void (*closed)(void)) {
+    *p = (RlPlain){ .w = w, .h = h, .sized = sized, .closed = closed };
+    p->xs = xdg_wm_base_get_xdg_surface(rl_wm_base, surf);
+    xdg_surface_add_listener(p->xs, &plain_xs_listener, p);
+    p->top = xdg_surface_get_toplevel(p->xs);
+    xdg_toplevel_add_listener(p->top, &plain_top_listener, p);
+    xdg_toplevel_set_title(p->top, title);
+    xdg_toplevel_set_app_id(p->top, "org.arenzana.redeye");
+    if (full) xdg_toplevel_set_fullscreen(p->top, full);
+    else { xdg_toplevel_set_min_size(p->top, w, h); xdg_toplevel_set_max_size(p->top, w, h); }
+    const char *token = rl_activation && rl_layer_shell == NULL ? rl_activation_token() : NULL;
+    if (token) xdg_activation_v1_activate(rl_activation, token, surf);
+    wl_surface_commit(surf);   // without a buffer: asks for the first configure
+}
+void rl_plain_close(RlPlain *p) {
+    if (p->top) xdg_toplevel_destroy(p->top);
+    if (p->xs) xdg_surface_destroy(p->xs);
+    memset(p, 0, sizeof *p);
+}
+int rl_screen_copy(void) { return capture_way() != CAP_PORTAL; }
+int rl_wlroots(void) { return g_screencopy != NULL; }
+
+// ---------------------------------------------------------------------------------------------
+// The overlay: a layer-shell surface over one output (a full-screen window where there is no
+// layer-shell), showing the frozen frame
 
 #define LOUPE 132.0
 #define ZOOM 8.0
@@ -1151,6 +1452,7 @@ static struct {
     RlOutput *out;
     struct wl_surface *surf;
     struct zwlr_layer_surface_v1 *layer;
+    RlPlain plain;
     struct wp_viewport *viewport;
     struct wl_callback *frame_cb;
     uint32_t pw, ph;          // buffer size in pixels (the frozen frame's size)
@@ -1604,6 +1906,15 @@ static void layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t s
     ov.configured = 1;
 }
 static void layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; ov.closed = 1; }
+static void ov_sized(int w, int h) {
+    if (ov.configured && w == ov.lw && h == ov.lh) return;
+    ov.lw = w; ov.lh = h;
+    if (ov.viewport) wp_viewport_set_destination(ov.viewport, w, h);
+    if (dbg()) fprintf(stderr, "redeye: overlay window %dx%d\n", w, h);
+    ov.configured = 1;
+    if (ov.surf && ov.frame_cb) ov.dirty = 1;
+}
+static void ov_closed(void) { ov.closed = 1; }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { layer_configure, layer_closed };
 
 // ---------------------------------------------------------------------------------------------
@@ -1642,6 +1953,7 @@ void rl_input_remove(struct wl_surface *surf) {
 }
 
 static void set_cursor(uint32_t serial, const char *name) {
+    if (!*name) { wl_pointer_set_cursor(g_pointer, serial, NULL, 0, 0); return; }   // hidden
     if (!g_pointer) return;
     if (!g_cursor_theme) {
         const char *size_env = getenv("XCURSOR_SIZE");
@@ -1914,11 +2226,11 @@ static void pump_for(int ms) {
 void redeye_overlay_close(void);
 
 // Opens the overlay on display `index`, showing the given RGBA frame. 0 ok, 1 no such display,
-// 2 the compositor has no layer-shell (or never showed the surface), 3 bad frame or no memory.
+// 2 the compositor never showed it, 3 bad frame or no memory.
 int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32_t ph, uint32_t index) {
     if ((size_t)pw * ph * 4 > len || pw == 0 || ph == 0) return 3;
     if (ensure() || index >= (uint32_t)rl_nout) return 1;
-    if (!rl_layer_shell) return 2;
+    if (!rl_layer_shell && !rl_wm_base) return 2;
     memset(&ov, 0, sizeof ov);
     ov.out = &rl_out[index];
     ov.pw = pw; ov.ph = ph;
@@ -1935,13 +2247,15 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     ov.frame = cairo_image_surface_create_for_data(ov.frame_px, CAIRO_FORMAT_RGB24, (int)pw, (int)ph, (int)pw * 4);
 
     ov.surf = wl_compositor_create_surface(rl_comp);
-    ov.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, ov.surf, ov.out->out,
-                                                     ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "redeye");
-    zwlr_layer_surface_v1_add_listener(ov.layer, &layer_listener, NULL);
-    zwlr_layer_surface_v1_set_anchor(ov.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-                                               ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-    zwlr_layer_surface_v1_set_exclusive_zone(ov.layer, -1);
-    zwlr_layer_surface_v1_set_keyboard_interactivity(ov.layer, 1);   // exclusive
+    if (rl_layer_shell) {
+        ov.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, ov.surf, ov.out->out,
+                                                         ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "redeye");
+        zwlr_layer_surface_v1_add_listener(ov.layer, &layer_listener, NULL);
+        zwlr_layer_surface_v1_set_anchor(ov.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                                                   ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+        zwlr_layer_surface_v1_set_exclusive_zone(ov.layer, -1);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(ov.layer, 1);   // exclusive
+    }
     if (rl_viewporter) ov.viewport = wp_viewporter_get_viewport(rl_viewporter, ov.surf);
     else if (ov.lw > 0) wl_surface_set_buffer_scale(ov.surf, (int32_t)((pw + (uint32_t)ov.lw / 2) / (uint32_t)ov.lw));
 
@@ -1949,7 +2263,8 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     if (rq_active()) rq_seen = 1;
     rl_last_output = (int)index;
 
-    wl_surface_commit(ov.surf);   // the first commit, without a buffer, asks for a configure
+    if (ov.layer) wl_surface_commit(ov.surf);   // the first commit, without a buffer, asks for a configure
+    else rl_plain_open(&ov.plain, ov.surf, "Redeye", ov.lw, ov.lh, ov.out->out, ov_sized, ov_closed);
     ov.open = 1;
     for (int i = 0; i < 100 && !ov.configured && !ov.closed; i++) {
         if (pump(50) < 0) break;
@@ -1959,7 +2274,7 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     return 0;
 }
 
-// REDEYE_SELFTEST=drag|esc|space replays fixed input so the overlay can be exercised unattended.
+// REDEYE_SELFTEST=drag|click|esc|space replays fixed input so the overlay can be exercised unattended.
 static int scripted(RedeyeEvent *ev) {
     const char *mode = getenv("REDEYE_SELFTEST");
     if (!mode) return 0;
@@ -1972,6 +2287,9 @@ static int scripted(RedeyeEvent *ev) {
             {EV_DRAG, 0, 420, 300}, {EV_UP, 0, 420, 300},
         };
         *ev = seq[i < 5 ? i : 4];
+    } else if (strcmp(mode, "click") == 0) {
+        static const RedeyeEvent seq[] = { {EV_MOVE, 0, 200, 200}, {EV_DOWN, 0, 200, 200}, {EV_UP, 0, 200, 200} };
+        *ev = seq[i < 3 ? i : 2];
     } else if (strcmp(mode, "space") == 0) {
         if (i == 0) { ev->kind = EV_MOVE; ev->x = 200; ev->y = 200; }
         else { ev->kind = EV_KEY; ev->key = KEY_SPACE; }
@@ -2020,6 +2338,7 @@ void redeye_overlay_close(void) {
     if (ov.surf) rl_input_remove(ov.surf);
     if (ov.viewport) wp_viewport_destroy(ov.viewport);
     if (ov.layer) zwlr_layer_surface_v1_destroy(ov.layer);
+    rl_plain_close(&ov.plain);
     if (ov.surf) wl_surface_destroy(ov.surf);
     for (int i = 0; i < NBUF; i++) {
         OvBuf *b = &ov.bufs[i];
@@ -2032,4 +2351,62 @@ void redeye_overlay_close(void) {
     memset(&ov, 0, sizeof ov);
     // Make sure the overlay is gone from the screen before the caller goes on.
     wl_display_roundtrip(rl_dpy);
+}
+
+// KDE's portal puts the pointer in its pictures. For the moment of the shot it is hidden: a clear
+// surface over each display, whose cursor is none.
+static struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; struct wp_viewport *view; int w, h, ready; } g_veil[RL_MAX_OUTPUTS];
+static int g_veiled;
+static void veil_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
+    int i = (int)(intptr_t)d;
+    zwlr_layer_surface_v1_ack_configure(l, serial);
+    if (!w || !h) return;
+    if (!g_veil[i].ready) {
+        cairo_surface_t *cs = NULL;
+        struct wl_buffer *b = rl_buffer(1, 1, &cs);
+        if (!b) return;
+        cairo_surface_destroy(cs);
+        wl_surface_attach(g_veil[i].surf, b, 0, 0);
+    }
+    g_veil[i].ready = 1;
+    wp_viewport_set_destination(g_veil[i].view, (int)w, (int)h);
+    wl_surface_commit(g_veil[i].surf);
+}
+static void veil_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; }
+static const struct zwlr_layer_surface_v1_listener veil_listener = { veil_configure, veil_closed };
+static void veil_pointer(void *ud, int kind, double x, double y, uint32_t button, uint32_t serial) {
+    (void)ud; (void)x; (void)y; (void)button; (void)serial;
+    if (kind == RL_ENTER) g_veiled = 1;
+}
+void rl_pointer_hide(void) {
+    if (!rl_layer_shell || !rl_viewporter || !g_pointer) return;
+    g_veiled = 0;
+    for (int i = 0; i < rl_nout; i++) {
+        g_veil[i].ready = 0;
+        g_veil[i].surf = wl_compositor_create_surface(rl_comp);
+        g_veil[i].view = wp_viewporter_get_viewport(rl_viewporter, g_veil[i].surf);
+        rl_input_add(g_veil[i].surf, veil_pointer, NULL, NULL, "");
+        g_veil[i].layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, g_veil[i].surf, rl_out[i].out, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "redeye-veil");
+        zwlr_layer_surface_v1_add_listener(g_veil[i].layer, &veil_listener, (void *)(intptr_t)i);
+        zwlr_layer_surface_v1_set_anchor(g_veil[i].layer, 15);
+        zwlr_layer_surface_v1_set_exclusive_zone(g_veil[i].layer, -1);
+        zwlr_layer_surface_v1_set_keyboard_interactivity(g_veil[i].layer, 0);
+        wl_surface_commit(g_veil[i].surf);
+    }
+    uint64_t end = rl_now() + 200;
+    while (!g_veiled && rl_now() < end) if (rl_pump(20) < 0) break;
+    // One more frame, for the display to be drawn without it.
+    end = rl_now() + 30;
+    while (rl_now() < end) if (rl_pump(10) < 0) break;
+}
+void rl_pointer_show(void) {
+    for (int i = 0; i < RL_MAX_OUTPUTS; i++) {
+        if (!g_veil[i].surf) continue;
+        rl_input_remove(g_veil[i].surf);
+        wp_viewport_destroy(g_veil[i].view);
+        zwlr_layer_surface_v1_destroy(g_veil[i].layer);
+        wl_surface_destroy(g_veil[i].surf);
+        memset(&g_veil[i], 0, sizeof g_veil[i]);
+    }
+    if (rl_dpy) wl_display_flush(rl_dpy);
 }

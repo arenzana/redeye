@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds ./redeye on Linux (Wayland). Needs Blood (https://blood-lang.org), a C compiler, and the
-# development files for wayland-client, wayland-cursor, xkbcommon, cairo, pango and libsystemd.
+# development files for wayland-client, wayland-cursor, xkbcommon, cairo, pango, libsystemd and
+# libpipewire (its headers only: the library is loaded at run time, for scrolling capture on KDE).
 # Nothing to add for self-update: libcurl is loaded at run time, only by a copy that updates itself.
 #
 #   scripts/build-linux.sh              build
@@ -15,7 +16,12 @@ if [ "${1:-}" = "--protocols" ]; then
     WP=$(pkg-config --variable=pkgdatadir wayland-protocols)
     cp "$WP/stable/xdg-shell/xdg-shell.xml" "$WP/stable/viewporter/viewporter.xml" \
        "$WP/unstable/xdg-output/xdg-output-unstable-v1.xml" \
-       "$WP/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" "$P/"
+       "$WP/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" \
+       "$WP/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml" \
+       "$WP/staging/ext-image-capture-source/ext-image-capture-source-v1.xml" \
+       "$WP/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml" \
+       "$WP/staging/ext-data-control/ext-data-control-v1.xml" \
+       "$WP/staging/xdg-activation/xdg-activation-v1.xml" "$P/"
     for xml in "$P"/*.xml; do
         base=$(basename "$xml" .xml)
         wayland-scanner client-header "$xml" "$P/$base.h"
@@ -23,7 +29,7 @@ if [ "${1:-}" = "--protocols" ]; then
     done
 fi
 
-for pkg in wayland-client wayland-cursor xkbcommon cairo pangocairo libsystemd; do
+for pkg in wayland-client wayland-cursor xkbcommon cairo pangocairo libsystemd libpipewire-0.3; do
     pkg-config --exists "$pkg" || { echo "build-linux.sh: missing development files for $pkg" >&2; exit 1; }
 done
 

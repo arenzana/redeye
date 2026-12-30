@@ -634,9 +634,10 @@ int32_t redeye_settings_open(void) {
         HWND history = add_check(g_settings, ID_HISTORY, T("Keep the last 20 screenshots"));
         add_tip(g_settings, history, T("On this computer only, for Screenshot History. Turning it off deletes them."));
         add_check(g_settings, ID_LOGIN, T("Start Redeye when I sign in"));
-        add_check(g_settings, ID_ICON, T("Show the Redeye icon by the clock"));
+        HWND icon = add_check(g_settings, ID_ICON, T("Show the Redeye icon by the clock"));
         HWND update = add_check(g_settings, ID_UPDATE, T("Update automatically"));
         add_button(g_settings, ID_GUIDE, T("Show Welcome Guide"));
+        add_tip(g_settings, icon, T("When hidden, open Redeye again from your launcher to get back to Settings"));
         add_tip(g_settings, loupe, T("Off: only the crosshair pointer"));
         add_tip(g_settings, update, T("Off: only when you choose Check for Updates"));
         add_tip(g_settings, agents, T("Agent requests take the whole screen at once: no card, no picking. Still logged."));

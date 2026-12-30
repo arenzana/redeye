@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <cairo.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wayland-client.h>
@@ -128,6 +129,14 @@ static void panel_close(Panel *p) {
 }
 static void settle(int ms) { for (uint64_t end = rl_now() + (uint64_t)ms, t; (t = rl_now()) < end;) if (rl_pump((int)(end - t)) < 0) break; }
 
+// The frame and the panel have to stay clear of the area, and without layer-shell (GNOME) no program
+// can say where its windows go. Asked first, so that nobody grants a permission for nothing.
+int32_t redeye_scroll_ready(void) {
+    if (redeye_script_active() || rl_ensure() || rl_layer_shell) return 0;
+    rl_tell("Scrolling capture does not work on this desktop: it lets no app place its windows beside the area");
+    return 1;
+}
+
 // `x`..`h` is the area in points from the display's top left; see src/host.blood for the rest.
 int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t index,
                            uint32_t fw, uint32_t fh, uint32_t bw, uint32_t bh) {
@@ -140,6 +149,10 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
         return small ? 2 : 1;
     }
     if (rl_ensure() || !rl_layer_shell || index >= (uint32_t)rl_nout) return 0;
+    if (!rl_screen_copy()) {
+        const char *why = rl_cast_open((int)index);
+        if (why) { rl_tell(why); return -1; }
+    }
 
     // The panel cannot be left out of a screen copy, so it never covers the area: beside it, else on
     // another display. Without either, the small bar: under the area, above it, or on its bottom edge.
@@ -158,7 +171,7 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
         px = x + w / 2 - pw / 2; py = y + h + GAP;
         if (py + ph + 4 > o->lh) py = y - GAP - ph;
         if (py < 4) {
-            if (h <= STRIP * 3) return 0;
+            if (h <= STRIP * 3) { rl_cast_close(); return 0; }
             sc.inside = 1; py = y + h - ph - 8;
         }
     }
@@ -243,6 +256,7 @@ void redeye_scroll_hide(void) {
 
 void redeye_scroll_close(void) {
     if (sc.open || sc.bar.surf) { panel_close(&sc.bar); panel_close(&sc.frame); wl_display_roundtrip(rl_dpy); }
+    rl_cast_close();
     free(sc.pic);
     memset(&sc, 0, sizeof sc);
 }

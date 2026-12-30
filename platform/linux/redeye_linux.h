@@ -27,6 +27,7 @@ extern struct wp_viewporter *rl_viewporter;
 extern struct xdg_wm_base *rl_wm_base;
 extern struct wl_data_device_manager *rl_data_mgr;
 extern struct zxdg_decoration_manager_v1 *rl_decoration;
+extern struct xdg_activation_v1 *rl_activation;
 extern RlOutput rl_out[RL_MAX_OUTPUTS];
 extern int rl_nout;
 extern int rl_last_output;       // the display the last capture came from
@@ -53,7 +54,9 @@ enum { RL_CTRL = 1, RL_SHIFT = 2, RL_ALT = 4 };
 typedef void (*RlTypedFn)(xkb_keysym_t sym, uint32_t mods, uint32_t ch);
 void rl_input_typing(struct wl_surface *surf, RlTypedFn typed, void (*focus)(int on));
 int rl_key_repeat(void);         // sends a repeat that is due; ms until the next, -1 when none
-void rl_cursor(struct wl_surface *surf, const char *name);
+void rl_cursor(struct wl_surface *surf, const char *name);   // "": no cursor
+void rl_pointer_hide(void);      // for the moment of a picture, where there is layer-shell
+void rl_pointer_show(void);
 uint64_t rl_now(void);           // milliseconds, for timeouts
 
 int rl_pointer_output(void);     // the display under the pointer, -1 when the compositor will not say
@@ -75,8 +78,67 @@ void rl_language(struct _PangoLayout *lay);
 void rl_uri(const char *path, char *out, size_t cap);
 const uint8_t *rl_thumb_png(size_t *len);
 
+// Desktops without the wlroots protocols (portal_linux.c). `rl_portal_shot` gives the whole desktop as
+// one picture; `rl_kwin_state` KDE's windows and pointer as JSON, to be freed.
+typedef struct sd_bus sd_bus;
+typedef struct sd_bus_message sd_bus_message;
+typedef int (*RlPortalReader)(const char *key, sd_bus_message *m, void *ud);   // 1 when it read the variant
+sd_bus *rl_desk_bus(void);
+int rl_portal_register(sd_bus *bus);
+void rl_portal_token(char *out, size_t cap);
+int rl_portal_request(sd_bus_message *m, const char *token, RlPortalReader read, void *ud, int ms);
+int rl_portal_shot(struct _cairo_surface **out);
+void rl_tell(const char *english);     // says why something could not be done, in the person's language
+char *rl_kwin_state(void);
+int rl_desk_locked(void);
+void rl_uri_path(const char *uri, char *out, size_t cap);
+
+// An ordinary window of a fixed size without a title bar, for desktops without layer-shell (GNOME):
+// the desktop decides where it goes. With `full`, a full-screen window on that display. `sized` comes
+// with the size whenever it has to be drawn, `closed` when the desktop takes it away.
+struct xdg_surface;
+struct xdg_toplevel;
+typedef struct {
+    struct xdg_surface *xs;
+    struct xdg_toplevel *top;
+    int w, h;
+    void (*sized)(int w, int h);
+    void (*closed)(void);
+} RlPlain;
+void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
+                   void (*sized)(int w, int h), void (*closed)(void));
+void rl_plain_close(RlPlain *p);
+// The global shortcut where the desktop hands them out (keys_linux.c).
+void rl_keys_start(const char *spec, const char *label, void (*pressed)(void), void (*changed)(void));
+sd_bus **rl_keys_bus(void);
+int rl_keys_offered(void);
+const char *rl_keys_text(void);
+void rl_keys_quiet(int on);
+void rl_keys_change(void);
+// One display as a running stream, for scrolling capture without a screen copy protocol (cast_linux.c).
+const char *rl_cast_open(int index);   // NULL, or why it could not start
+int rl_cast_on(void);
+int rl_cast_frame(uint8_t **px, int64_t *w, int64_t *h);
+void rl_cast_close(void);
+int rl_screen_copy(void);        // 1 when the compositor itself hands out pictures of the screen
+int rl_wlroots(void);            // 1 on compositors with the wlroots protocols (Hyprland, sway)
+
+// A one-pixel window that takes the keyboard for a moment (focus_linux.c).
+typedef struct RlFocus RlFocus;
+RlFocus *rl_focus_open(void);
+int rl_focus_has(const RlFocus *f);
+int rl_focus_output(RlFocus *f);
+int rl_focus_receive(RlFocus *f, const char *mime, int fd);
+int rl_focus_serve(RlFocus *f, const char *const *mimes, int n, const uint8_t *data, size_t len, int ready);
+void rl_focus_close(RlFocus *f);
+// What lets a new window come to the front: given by whoever started Redeye, or by the shortcut
+// portal. Good for one window; NULL when there is none.
+const char *rl_activation_token(void);
+void rl_activation_set(const char *token);
+
 // Puts data on the clipboard under one MIME type, served by a background process. 0 on success.
 int rl_copy(const char *mime, const uint8_t *data, size_t len);
+struct zwlr_data_control_manager_v1 *rl_ext_control(struct wl_registry *r, uint32_t name);
 
 // The agent request card (host_linux.c), for the confirm step.
 #define RL_CARD_W 340

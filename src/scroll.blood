@@ -95,15 +95,19 @@ fn show_side(mut v: Side, rows: [u8], w: u64) needs { Host } {
     Host.scroll_present(s.px, s.w.to_u32(), s.h.to_u32())
 }
 
-/// Opens the frame around the area and the panel beside it. None when neither can be shown.
-fn open_side(area: Rect, index: u32) -> Option<Side> needs { Host } {
+/// How opening went. Told: it could not be shown, and the host has said why.
+pub enum Opened { Shown { side: Side }, Failed, Told }
+
+/// Opens the frame around the area and the panel beside it.
+fn open_side(area: Rect, index: u32) -> Opened needs { Host } {
     let how = Host.scroll_open(area.x, area.y, area.w, area.h, index, PANEL_W.to_u32(), PANEL_H.to_u32(), bar_width().ceil().to_u32(), BAR_H.to_u32())
-    if how <= 0 { return .None }
+    if how < 0 { return .Told }
+    if how == 0 { return .Failed }
     let w: u32 = 1
     let h: u32 = 1
     let k: f64 = 1.0
     Host.scroll_size(mut w, mut h, mut k)
-    .Some(Side { w: w.to_u64(), h: h.to_u64(), k, full: how == 1, over: 0, pressed: 0, lost: false, start: 0, buttons: Vec.new() })
+    .Shown(Side { w: w.to_u64(), h: h.to_u64(), k, full: how == 1, over: 0, pressed: 0, lost: false, start: 0, buttons: Vec.new() })
 }
 
 /// Takes in the pointer and keys for up to `wait_ms`. 0 go on, or SCROLL_DONE or SCROLL_CANCEL.

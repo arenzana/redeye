@@ -153,7 +153,7 @@ fn agent_run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails {
         let pw: u32 = 0
         let ph: u32 = 0
         let rc = Host.grab_window(mut buf, found_id, mut pw, mut ph)
-        if rc != 0 { fail CaptureFailed { why: "the system returned code ${rc}" } }
+        if rc != 0 { fail CaptureFailed { why: grab_problem(rc) } }
         buf.truncate(pw.to_u64() * ph.to_u64() * 4)
         Host.overlay_request(std.bytes.of_str(o.agent), std.bytes.of_str(o.want), std.bytes.of_str(o.reason), std.bytes.of_str(o.session))
         o.confirm = !set.agents_free

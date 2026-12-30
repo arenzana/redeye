@@ -7,9 +7,10 @@ installs updates itself.
     ./uninstall.sh      removes them again (settings and screenshots stay)
 
 Then start Redeye from your launcher, or run `~/.local/bin/redeye app`. For a capture key, bind
-`~/.local/bin/redeye area` in your compositor; Settings shows the exact line.
+`~/.local/bin/redeye area` in your compositor; Settings shows the exact line. On GNOME and KDE, use
+Set Shortcut in Settings instead.
 
-Needs a Wayland compositor with the wlroots protocols (Hyprland, Sway and relatives) and these
+Needs a Wayland session (Hyprland, Sway, GNOME or KDE Plasma) and these
 system libraries, which a desktop already has: wayland, libxkbcommon, cairo, pango, glib,
 libsystemd, and glibc 2.38 or newer. Updating itself also uses the system's libcurl and tar.
 

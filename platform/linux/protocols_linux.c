@@ -9,3 +9,8 @@
 #include "protocols/xdg-decoration-unstable-v1-protocol.c"
 #include "protocols/wlr-foreign-toplevel-management-unstable-v1-protocol.c"
 #include "protocols/hyprland-toplevel-export-v1-protocol.c"
+#include "protocols/ext-foreign-toplevel-list-v1-protocol.c"
+#include "protocols/ext-image-capture-source-v1-protocol.c"
+#include "protocols/ext-image-copy-capture-v1-protocol.c"
+#include "protocols/ext-data-control-v1-protocol.c"
+#include "protocols/xdg-activation-v1-protocol.c"

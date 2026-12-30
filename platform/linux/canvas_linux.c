@@ -46,6 +46,7 @@ static struct {
     struct xdg_toplevel *top;
     struct zxdg_toplevel_decoration_v1 *deco;
     struct zwlr_layer_surface_v1 *layer;
+    RlPlain plain;                // the history bar where there is no layer-shell
     struct wp_viewport *view;
     struct wl_callback *frame_cb;
     int own_head;               // we draw the title bar
@@ -196,8 +197,6 @@ static void top_close(void *d, struct xdg_toplevel *t) { (void)d; (void)t; push_
 static void top_bounds(void *d, struct xdg_toplevel *t, int32_t w, int32_t h) { (void)d; (void)t; (void)w; (void)h; }
 static void top_caps(void *d, struct xdg_toplevel *t, struct wl_array *caps) { (void)d; (void)t; (void)caps; }
 static const struct xdg_toplevel_listener top_listener = { top_configure, top_close, top_bounds, top_caps };
-static void wm_ping(void *d, struct xdg_wm_base *b, uint32_t serial) { (void)d; xdg_wm_base_pong(b, serial); }
-static const struct xdg_wm_base_listener wm_listener = { wm_ping };
 static void deco_mode(void *d, struct zxdg_toplevel_decoration_v1 *x, uint32_t mode) {
     (void)d; (void)x;
     int own = mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
@@ -211,6 +210,8 @@ static void layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t s
     sized((int32_t)w, (int32_t)h);
 }
 static void layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; push_kind(IN_CLOSE); }
+static void plain_sized(int w, int h) { sized(w, h); }
+static void plain_closed(void) { push_kind(IN_CLOSE); }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { layer_configure, layer_closed };
 
 static void frame_done(void *d, struct wl_callback *cb, uint32_t t) {
@@ -240,7 +241,7 @@ static void catch_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t s
 static void catch_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; }
 static const struct zwlr_layer_surface_v1_listener catch_listener = { catch_configure, catch_closed };
 static void catches_open(void) {
-    if (!rl_viewporter) return;
+    if (!rl_viewporter || !rl_layer_shell) return;
     for (int i = 0; i < rl_nout; i++) {
         Catch *c = &cv.catches[cv.ncatch++];
         c->surf = wl_compositor_create_surface(rl_comp);
@@ -277,7 +278,7 @@ int32_t redeye_canvas_open(uint32_t kind, const uint8_t *title, size_t n, uint32
     cv.scale = 2;
     if (redeye_script_active()) { cv.w = w ? (int32_t)w : 1280; cv.h = (int32_t)h; return 0; }
     if (rl_ensure() != 0) return 1;
-    if (cv.bar ? !rl_layer_shell : !rl_wm_base) return 2;
+    if (!rl_wm_base && !(cv.bar && rl_layer_shell)) return 2;
     snprintf(cv.title, sizeof cv.title, "%.*s", (int)n, (const char *)title);
     int at = rl_pointer_output();
     RlOutput *o = &rl_out[at < 0 ? 0 : at];
@@ -293,7 +294,11 @@ int32_t redeye_canvas_open(uint32_t kind, const uint8_t *title, size_t n, uint32
     rl_input_add(cv.surf, pointer, NULL, NULL, "default");
     rl_input_typing(cv.surf, typed, focus);
     cv.open = 1;
-    if (cv.bar) {
+    if (cv.bar && !rl_layer_shell) {
+        // A window as wide as fits; the desktop puts it where it puts windows.
+        cv.want_w = o->lw - 40;
+        rl_plain_open(&cv.plain, cv.surf, cv.title, cv.want_w, cv.want_h, NULL, plain_sized, plain_closed);
+    } else if (cv.bar) {
         cv.want_w = o->lw;
         // When the compositor does not say where the pointer is, it picks the display in use.
         cv.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, cv.surf, at < 0 ? NULL : o->out, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "redeye-history");
@@ -304,7 +309,6 @@ int32_t redeye_canvas_open(uint32_t kind, const uint8_t *title, size_t n, uint32
     } else {
         if (o->lw > 0 && cv.want_w > o->lw - 40) cv.want_w = o->lw - 40;
         if (o->lh > 0 && cv.want_h > o->lh - 80) cv.want_h = o->lh - 80;
-        xdg_wm_base_add_listener(rl_wm_base, &wm_listener, NULL);
         cv.xs = xdg_wm_base_get_xdg_surface(rl_wm_base, cv.surf);
         xdg_surface_add_listener(cv.xs, &xs_listener, NULL);
         cv.top = xdg_surface_get_toplevel(cv.xs);
@@ -322,7 +326,7 @@ int32_t redeye_canvas_open(uint32_t kind, const uint8_t *title, size_t n, uint32
         xdg_toplevel_set_min_size(cv.top, cv.want_w, cv.want_h);
         xdg_toplevel_set_max_size(cv.top, cv.want_w, cv.want_h);
     }
-    wl_surface_commit(cv.surf);   // without a buffer this asks for a size
+    if (!cv.plain.top) wl_surface_commit(cv.surf);   // without a buffer this asks for a size
     uint64_t end = rl_now() + 5000;
     while (!cv.configured && rl_now() < end) if (rl_pump(50) < 0) break;
     if (!cv.configured) { redeye_canvas_close(); return 2; }
@@ -469,6 +473,7 @@ void redeye_canvas_close(void) {
     if (cv.top) xdg_toplevel_destroy(cv.top);
     if (cv.xs) xdg_surface_destroy(cv.xs);
     if (cv.layer) zwlr_layer_surface_v1_destroy(cv.layer);
+    rl_plain_close(&cv.plain);
     wl_surface_destroy(cv.surf);
     for (int i = 0; i < cv.ncatch; i++) {
         rl_input_remove(cv.catches[i].surf);
@@ -651,6 +656,7 @@ static const struct zwlr_data_control_device_v1_listener pd_listener = { pd_offe
 static void pr_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
     Paste *p = d;
     if (!strcmp(iface, zwlr_data_control_manager_v1_interface.name)) p->mgr = wl_registry_bind(r, name, &zwlr_data_control_manager_v1_interface, ver < 2 ? ver : 2);
+    else if (!strcmp(iface, "ext_data_control_manager_v1") && !p->mgr) p->mgr = rl_ext_control(r, name);
     else if (!strcmp(iface, wl_seat_interface.name) && !p->seat) p->seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
 }
 static void pr_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
@@ -680,6 +686,15 @@ static int first_file(const char *list, size_t n, char *out, size_t cap) {
     return 1;
 }
 
+// What came through the pipe for PICTURES[k]: the picture, or the file the list names.
+static uint8_t *taken(int fd, int k, size_t *len) {
+    uint8_t *got = read_fd(fd, len, rl_now() + 5000);
+    if (!got || k != NPICT - 1) return got;
+    char path[4096];
+    int have = first_file((const char *)got, *len, path, sizeof path) == 0;
+    free(got);
+    return have ? read_path(path, len) : NULL;
+}
 // Never waits more than a few seconds, whatever the app that owns the clipboard does.
 static uint8_t *paste(size_t *len) {
     struct wl_display *dpy = wl_display_connect(NULL);
@@ -689,7 +704,8 @@ static uint8_t *paste(size_t *len) {
     struct wl_registry *reg = wl_display_get_registry(dpy);
     wl_registry_add_listener(reg, &pr_listener, &p);
     wl_display_roundtrip(dpy);
-    if (p.mgr && p.seat) {
+    int control = p.mgr && p.seat;
+    if (control) {
         struct zwlr_data_control_device_v1 *dev = zwlr_data_control_manager_v1_get_data_device(p.mgr, p.seat);
         zwlr_data_control_device_v1_add_listener(dev, &pd_listener, &p);
         wl_display_roundtrip(dpy);
@@ -700,17 +716,22 @@ static uint8_t *paste(size_t *len) {
             zwlr_data_control_offer_v1_receive(p.now->id, PICTURES[k], fd[1]);
             wl_display_flush(dpy);
             close(fd[1]);
-            got = read_fd(fd[0], len, rl_now() + 5000);
+            got = taken(fd[0], k, len);
             close(fd[0]);
-            if (got && k == NPICT - 1) {
-                char path[4096];
-                int have = first_file((const char *)got, *len, path, sizeof path) == 0;
-                free(got);
-                got = have ? read_path(path, len) : NULL;
-            }
         }
     }
     wl_display_disconnect(dpy);
+    // GNOME: only a focused window may read the clipboard.
+    RlFocus *f = control ? NULL : rl_focus_open();
+    for (int k = 0; f && k < NPICT && !got; k++) {
+        int fd[2];
+        if (pipe2(fd, O_CLOEXEC) != 0) break;
+        int has = rl_focus_receive(f, PICTURES[k], fd[1]);
+        close(fd[1]);
+        if (has) got = taken(fd[0], k, len);
+        close(fd[0]);
+    }
+    rl_focus_close(f);
     return got;
 }
 

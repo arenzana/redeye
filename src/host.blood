@@ -76,10 +76,14 @@ pub extern service Host {
     /// Starts another redeye process. `args` are separated by newlines. 0 when it started.
     fn spawn(args: [u8]) -> i32 = "redeye_spawn"
 
+    /// Whether scrolling capture can work here at all, asked before anything is captured. 0 yes; else
+    /// the host has told the person why not.
+    fn scroll_ready() -> i32 = "redeye_scroll_ready"
     /// Scrolling capture: a frame around the area, which clicks and scrolling pass through, and a
     /// panel for the core to paint. Neither may show up in what `grab` returns. The area is in the
     /// display's coordinates; the panel's two sizes are in points: the full one, for beside the
-    /// area, and a small bar for when that has no place. 1 opened full, 2 opened small, 0 failed.
+    /// area, and a small bar for when that has no place. 1 opened full, 2 opened small, 0 failed, -1 failed and the
+    /// host has told the person why.
     fn scroll_open(x: i64, y: i64, w: i64, h: i64, index: u32, full_w: u32, full_h: u32, bar_w: u32, bar_h: u32) -> i32 = "redeye_scroll_open"
     /// The panel's size in pixels, and pixels per point.
     fn scroll_size(mut w: u32, mut h: u32, mut scale: f64) = "redeye_scroll_size"

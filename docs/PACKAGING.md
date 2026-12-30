@@ -94,7 +94,8 @@ not available to the author as things stand. Until that is settled, Windows buil
 - **No Flatpak or Snap.** The sandbox blocks the capture protocols and the compositor's socket,
   leaving only the portal picker, which is not the product.
 - **Depends on:** `wayland`, `libxkbcommon`, `cairo`, `pango`, `glib2`, `systemd-libs`, `glibc`
-  (Arch names). Optional: `xdg-desktop-portal` or `zenity` (folder picker),
+  (Arch names). Optional: `xdg-desktop-portal` with the desktop's backend (needed on
+  GNOME and KDE, elsewhere for the folder picker), `libpipewire` (scrolling capture on KDE), `zenity`,
   `wl-clipboard`, a CJK font, and `tesseract` with a language pack for text capture
   once that is built.
 - **Shortcut:** on Hyprland and Sway the package documents one line of compositor config

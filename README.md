@@ -9,11 +9,13 @@ macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 
 **[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.2.0](https://github.com/arenzana/redeye/releases/tag/v0.2.0)
 
-> **Status: early.** On macOS, Windows and Linux (wlroots compositors such as Hyprland and sway),
+> **Status: early.** On macOS, Windows and Linux (Hyprland, sway, GNOME and KDE Plasma on Wayland),
 > Redeye is a menu bar (tray) app: it freezes the screen and lets you drag an area, click a window
 > or take the whole display, then copies or saves the shot and leaves a preview in the corner. On
-> Linux the shortcut is a line in your compositor's config. The mark-up editor, the screenshot
-> history and scrolling capture are in the source and not yet in a release.
+> Hyprland and sway the shortcut is a line in the compositor's config. The mark-up editor, the
+> screenshot history, scrolling capture and support for GNOME and KDE Plasma are in the source and
+> not yet in a release. Not on GNOME: scrolling capture, and agent requests while the never list has
+> any app on it. [Why](packaging/linux/README.md#gnome-and-kde-plasma).
 
 ## Why
 
@@ -125,7 +127,7 @@ the setting off deletes them.
 The picker says it is a scrolling capture. Drag an area and scroll it yourself at a calm pace; Redeye
 joins what passes through, and a panel beside the area shows the picture as it grows and how tall it
 is. The panel is never in the shot. On Linux, with no room beside the area and no second display, it
-is a small bar without the preview. Headers and footers that stay put appear once. If you go too fast it says so:
+is a small bar without the preview, and GNOME cannot do it at all. Headers and footers that stay put appear once. If you go too fast it says so:
 scroll back a little and it picks up again. Done keeps the shot, Cancel or Esc drops it. The limit is
 30,000 pixels.
 

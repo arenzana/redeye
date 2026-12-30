@@ -1,5 +1,5 @@
 pkgbase = redeye-bin
-	pkgdesc = Screenshots, without accounts. For Wayland compositors with the wlroots protocols (Hyprland, Sway); AI agents see only what you pick
+	pkgdesc = Screenshots, without accounts. For Wayland: Hyprland, Sway, GNOME and KDE Plasma; AI agents see only what you pick
 	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://arenzana.github.io/redeye/
@@ -12,7 +12,8 @@ pkgbase = redeye-bin
 	depends = pango
 	depends = glib2
 	depends = systemd-libs
-	optdepends = xdg-desktop-portal: the folder picker in Settings
+	optdepends = xdg-desktop-portal: needed on GNOME and KDE; the folder picker in Settings
+	optdepends = libpipewire: scrolling capture on KDE
 	optdepends = zenity: folder picker without a portal
 	optdepends = wl-clipboard: clipboard fallback
 	optdepends = noto-fonts-cjk: Chinese text
