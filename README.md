@@ -2,8 +2,8 @@
 
 **Screenshots, without accounts. For you and your agents.**
 
-No sign-in, no cloud, no subscription: one capture mode, the shot already on your clipboard, a
-preview in the corner for everything else. When an AI agent needs to see your screen, it asks and
+No sign-in, no cloud, no subscription: one shortcut for an area, a window or the whole screen, the
+shot already on your clipboard, a preview in the corner for everything else. When an AI agent needs to see your screen, it asks and
 you pick what it gets ([skill](integrations/skill/redeye/SKILL.md), [design](docs/AI.md)). For
 macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 
@@ -25,7 +25,8 @@ for you: few settings, no tabs.
 ## What it will do
 
 1. **Capture.** The screen freezes. Drag an area, click a window, or press Space for the whole
-   screen. A loupe and a live size readout help you place the edges.
+   screen. A loupe and a live size readout help you place the edges. Scrolling capture, for what is
+   taller than the screen, is started on its own.
 2. **Keep.** The shot is on the clipboard at once. A thumbnail waits in the corner: drag it into any
    app, or press one key to save, mark up, pin, or copy the text in it. Ignore it and it fades.
 3. **Mark up.** Arrow, text, box, highlight, pixelate, step numbers, crop. Marks stay editable.
