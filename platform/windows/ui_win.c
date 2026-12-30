@@ -10,7 +10,9 @@ enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5,
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11,
     ACT_SHORTCUT = 12, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
+    ACT_LOUPE = 17, ACT_AGENTS = 18,
 };
+enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2 };
 enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TICK = 4, ONB_CHECK = 5 };
 
 #define WM_TRAY (WM_APP + 1)
@@ -27,6 +29,7 @@ static HWND g_msg;                 // hidden window that owns the tray icon and 
 static NOTIFYICONDATAW g_nid;
 static int g_tray;
 static int g_icon_wanted = 1;     // the user can hide the tray icon in Settings
+static int g_loupe_on = 1, g_agents_free;   // shown in Settings; the core owns them
 static wchar_t g_version[32];
 static UINT g_taskbar_created;
 
@@ -136,7 +139,7 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
 // ---------------------------------------------------------------------------------------------
 
 enum { PANEL_SETTINGS = 1, PANEL_ONBOARD = 2 };
-enum { ID_PRIMARY = 201, ID_SECONDARY = 202, ID_CHECK = 203, ID_COPY = 211, ID_SAVE = 212, ID_CHOOSE = 213, ID_LOGIN = 214, ID_GUIDE = 215, ID_SHORTCUT = 216, ID_ICON = 217 };
+enum { ID_PRIMARY = 201, ID_SECONDARY = 202, ID_CHECK = 203, ID_COPY = 211, ID_SAVE = 212, ID_CHOOSE = 213, ID_LOGIN = 214, ID_GUIDE = 215, ID_SHORTCUT = 216, ID_ICON = 217, ID_LOUPE = 218, ID_AGENTS = 219, ID_OPENDIR = 220 };
 
 static HWND g_settings, g_onboard;
 static HBRUSH g_bg_brush;
@@ -205,6 +208,26 @@ static HWND add_check(HWND parent, int id, const wchar_t *text) {
     return b;
 }
 
+// A tooltip for one control of a panel.
+static void add_tip(HWND parent, HWND control, const wchar_t *text) {
+    static HWND tips;
+    static HWND owner;
+    if (!tips || owner != parent) {
+        tips = CreateWindowExW(WS_EX_TOPMOST, L"tooltips_class32", NULL, WS_POPUP | 0x01 /* TTS_ALWAYSTIP */ | 0x02 /* TTS_NOPREFIX */,
+                               CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, parent, NULL, GetModuleHandleW(NULL), NULL);
+        owner = parent;
+        if (tips) SendMessageW(tips, WM_USER + 24 /* TTM_SETMAXTIPWIDTH */, 0, 360);
+    }
+    if (!tips) return;
+    struct { UINT size, flags; HWND wnd; UINT_PTR id; RECT rect; HINSTANCE inst; const wchar_t *text; LPARAM lp; void *reserved; } ti = {0};
+    ti.size = sizeof(ti);
+    ti.flags = 0x0001 /* TTF_IDISHWND */ | 0x0010 /* TTF_SUBCLASS */;
+    ti.wnd = parent;
+    ti.id = (UINT_PTR)control;
+    ti.text = text;
+    SendMessageW(tips, WM_USER + 50 /* TTM_ADDTOOLW */, 0, (LPARAM)&ti);
+}
+
 static void draw_button(const DRAWITEMSTRUCT *d, int main) {
     RECT r = d->rcItem;
     int down = (d->itemState & ODS_SELECTED) != 0;
@@ -248,18 +271,29 @@ static void layout_onboard(HWND w) {
     place(w, ID_CHECK, m, by + (bh - px(22)) / 2, cw, px(22));
 }
 
+// The settings window, top to bottom (unscaled): three sections with a hairline between them.
+enum {
+    SET_W = 480, SET_H = 540, SET_M = 32,
+    SET_HEAD1 = 74, SET_SHORTCUT = 96, SET_LOUPE = 138, SET_AGENTS = 168, SET_LINE1 = 206,
+    SET_HEAD2 = 220, SET_COPY = 244, SET_SAVE = 274, SET_FOLDER = 306, SET_LINE2 = 352,
+    SET_HEAD3 = 366, SET_LOGIN = 390, SET_ICON = 420, SET_LINE3 = 458, SET_GUIDE = 476,
+};
+
 static void layout_settings(HWND w) {
     RECT c; GetClientRect(w, &c);
-    int m = px(32), y = px(76), row = px(34);
-    place(w, ID_COPY, m, y, c.right - 2 * m, px(24)); y += row;
-    place(w, ID_SAVE, m, y, c.right - 2 * m, px(24)); y += row + px(30);
-    int cw = text_width(w, g_f_ui, L"Choose\x2026") + px(32);
-    place(w, ID_CHOOSE, m + px(20), y, cw, px(32)); y += px(32) + px(22);
-    place(w, ID_LOGIN, m, y, c.right - 2 * m, px(24)); y += row;
-    place(w, ID_ICON, m, y, c.right - 2 * m, px(24)); y += px(24) + px(22);
-    place(w, ID_SHORTCUT, c.right - m - px(190), y, px(190), px(32));
-    int gw = text_width(w, g_f_ui, L"Welcome Guide\x2026") + px(32);
-    place(w, ID_GUIDE, m, c.bottom - px(28) - px(32), gw, px(32));
+    int m = px(SET_M), wide = c.right - 2 * m;
+    place(w, ID_SHORTCUT, c.right - m - px(170), px(SET_SHORTCUT), px(170), px(32));
+    place(w, ID_LOUPE, m, px(SET_LOUPE), wide, px(24));
+    place(w, ID_AGENTS, m, px(SET_AGENTS), wide, px(24));
+    place(w, ID_COPY, m, px(SET_COPY), wide, px(24));
+    place(w, ID_SAVE, m, px(SET_SAVE), wide, px(24));
+    int ow = text_width(w, g_f_ui, L"Open") + px(32), cw = text_width(w, g_f_ui, L"Choose\x2026") + px(32);
+    place(w, ID_OPENDIR, c.right - m - ow, px(SET_FOLDER), ow, px(32));
+    place(w, ID_CHOOSE, c.right - m - ow - px(8) - cw, px(SET_FOLDER), cw, px(32));
+    place(w, ID_LOGIN, m, px(SET_LOGIN), wide, px(24));
+    place(w, ID_ICON, m, px(SET_ICON), wide, px(24));
+    int gw = text_width(w, g_f_ui, L"Show Welcome Guide") + px(32);
+    place(w, ID_GUIDE, m, px(SET_GUIDE), gw, px(32));
 }
 
 static void paint_onboard(HWND w, HDC dc) {
@@ -289,23 +323,29 @@ static void paint_onboard(HWND w, HDC dc) {
 static void paint_settings(HWND w, HDC dc) {
     RECT c; GetClientRect(w, &c);
     fill(dc, 0, 0, c.right, c.bottom, C_BG);
-    int m = px(32);
+    int m = px(SET_M);
     SetBkMode(dc, TRANSPARENT);
     HGDIOBJ old = SelectObject(dc, g_f_head);
     SetTextColor(dc, RGB(255, 255, 255));
-    TextOutW(dc, m, px(28), L"Settings", 8);
-    // The folder sits under "Save to folder", aligned with its label.
-    RECT f = { m + px(20), px(76) + px(34) + px(30), c.right - m, px(76) + px(34) + px(54) };
+    TextOutW(dc, m, px(26), L"Settings", 8);
+    SelectObject(dc, g_f_small);
+    SetTextColor(dc, C_MUTED);
+    TextOutW(dc, m, px(SET_HEAD1), L"Capture", 7);
+    TextOutW(dc, m, px(SET_HEAD2), L"After capture", 13);
+    TextOutW(dc, m, px(SET_HEAD3), L"System", 6);
+    const int lines[3] = { SET_LINE1, SET_LINE2, SET_LINE3 };
+    for (int i = 0; i < 3; i++) fill(dc, m, px(lines[i]), c.right - 2 * m, 1, RGB(0x2A, 0x2D, 0x33));
+    RECT n = { m, px(SET_SHORTCUT), c.right - m - px(180), px(SET_SHORTCUT) + px(32) };
+    SelectObject(dc, g_f_body);
+    SetTextColor(dc, RGB(255, 255, 255));
+    DrawTextW(dc, L"Capture shortcut", -1, &n, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    // The folder sits under "Also save a file every time", aligned with its label.
+    RECT f = { m + px(20), px(SET_FOLDER), c.right - m - px(190), px(SET_FOLDER) + px(32) };
     SelectObject(dc, g_f_small);
     SetTextColor(dc, C_MUTED);
     wchar_t path[MAX_PATH * 2];
     lstrcpynW(path, g_state.folder, MAX_PATH * 2);
-    DrawTextW(dc, path, -1, &f, DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX | DT_MODIFYSTRING);
-    int ry = px(76) + px(34) + px(34) + px(30) + px(32) + px(22) + px(34) + px(24) + px(22);
-    RECT n = { m, ry, c.right - m - px(200), ry + px(32) };
-    SelectObject(dc, g_f_body);
-    SetTextColor(dc, RGB(255, 255, 255));
-    DrawTextW(dc, L"Capture shortcut", -1, &n, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    DrawTextW(dc, path, -1, &f, DT_SINGLELINE | DT_VCENTER | DT_PATH_ELLIPSIS | DT_NOPREFIX | DT_MODIFYSTRING);
     SelectObject(dc, old);
 }
 
@@ -322,6 +362,9 @@ static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         EndPaint(w, &ps);
         return 0;
     }
+    case WM_PRINTCLIENT:           // drawing into a picture (the snapshots for the docs)
+        if (kind == PANEL_ONBOARD) paint_onboard(w, (HDC)wp); else paint_settings(w, (HDC)wp);
+        return 0;
     case WM_CTLCOLORBTN:
     case WM_CTLCOLORSTATIC:
         SetTextColor((HDC)wp, RGB(255, 255, 255));
@@ -343,6 +386,9 @@ static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_CHOOSE: redeye_post_action(ACT_CHOOSE, 0); break;
         case ID_LOGIN: redeye_post_action(ACT_LOGIN, 0); break;
         case ID_ICON: redeye_post_action(ACT_ICON, 0); break;
+        case ID_LOUPE: redeye_post_action(ACT_LOUPE, 0); break;
+        case ID_AGENTS: redeye_post_action(ACT_AGENTS, 0); break;
+        case ID_OPENDIR: redeye_post_action(ACT_OPEN, 0); break;
         case ID_GUIDE: redeye_post_action(ACT_GUIDE, 0); break;
         case ID_SHORTCUT:
             g_recording = !g_recording;
@@ -408,6 +454,8 @@ static void settings_refresh(void) {
     CheckDlgButton(g_settings, ID_SAVE, g_state.save ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_settings, ID_LOGIN, g_state.login ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_settings, ID_ICON, g_icon_wanted ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_settings, ID_LOUPE, g_loupe_on ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_settings, ID_AGENTS, g_agents_free ? BST_CHECKED : BST_UNCHECKED);
     if (!g_recording) {
         wchar_t t[64];
         shortcut_display(t, 64);
@@ -416,23 +464,50 @@ static void settings_refresh(void) {
     InvalidateRect(g_settings, NULL, TRUE);
 }
 
+static int panel_snapshot(HWND w, const wchar_t *path);
+
+static int ui_hidden(void) {
+    wchar_t v[4];
+    return GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", v, 4) != 0;
+}
+
+// REDEYE_SETTINGS_SNAPSHOT names a file: write the settings window to it.
+static void settings_snapshot(void) {
+    wchar_t path[MAX_PATH * 2];
+    DWORD n = GetEnvironmentVariableW(L"REDEYE_SETTINGS_SNAPSHOT", path, MAX_PATH * 2);
+    if (g_settings && n > 0 && n < MAX_PATH * 2) panel_snapshot(g_settings, path);
+}
+
 // Shows the settings window. 0 when it is showing.
 int32_t redeye_settings_open(void) {
     if (!g_settings) {
-        g_settings = panel_create(PANEL_SETTINGS, L"Redeye Settings", 460, 434);
+        g_settings = panel_create(PANEL_SETTINGS, L"Redeye Settings", SET_W, SET_H);
         if (!g_settings) return 1;
+        add_button(g_settings, ID_SHORTCUT, L"");
+        HWND loupe = add_check(g_settings, ID_LOUPE, L"Show the magnifier while picking");
+        HWND agents = add_check(g_settings, ID_AGENTS, L"Let agents capture without asking");
         add_check(g_settings, ID_COPY, L"Copy to clipboard");
-        add_check(g_settings, ID_SAVE, L"Save to folder");
+        add_check(g_settings, ID_SAVE, L"Also save a file every time");
         add_button(g_settings, ID_CHOOSE, L"Choose\x2026");
+        add_button(g_settings, ID_OPENDIR, L"Open");
         add_check(g_settings, ID_LOGIN, L"Start Redeye when I sign in");
         add_check(g_settings, ID_ICON, L"Show the Redeye icon by the clock");
-        add_button(g_settings, ID_GUIDE, L"Welcome Guide\x2026");
-        add_button(g_settings, ID_SHORTCUT, L"");
+        add_button(g_settings, ID_GUIDE, L"Show Welcome Guide");
+        add_tip(g_settings, loupe, L"Off: only the crosshair pointer");
+        add_tip(g_settings, agents, L"Agent requests take the whole screen at once: no card, no picking. Still logged.");
         layout_settings(g_settings);
         settings_refresh();
     }
-    rd_bring_front(g_settings);
+    if (!ui_hidden()) rd_bring_front(g_settings);
+    settings_snapshot();
     return 0;
+}
+
+// Shows an on/off setting that has no other channel: 1 the magnifier, 2 agents without asking.
+void redeye_settings_flag(uint32_t which, int32_t on) {
+    if (which == FLAG_MAGNIFIER) g_loupe_on = on != 0;
+    if (which == FLAG_AGENTS_FREE) g_agents_free = on != 0;
+    settings_refresh();
 }
 
 void redeye_settings_close(void) {
@@ -451,7 +526,7 @@ static void localize(wchar_t *t, size_t cap) {
     const wchar_t *swap[][2] = {
         { L"\x2318\x21E7" L"2", keys },
         { L"\x2318\x21E7" L"2", keys },
-        { L"Redeye lives in the menu bar.", L"Redeye lives in the notification area, by the clock." },
+        { L"Redeye lives in the menu bar", L"Redeye lives in the notification area, by the clock," },
         { L"The menu bar item has the rest", L"The Redeye icon by the clock has the rest" },
         { L"leaves this Mac", L"leaves this PC" },
         { L"Start Redeye at login", L"Start Redeye when I sign in" },
@@ -516,8 +591,67 @@ void redeye_onboard_close(void) {
     if (g_onboard) { KillTimer(g_onboard, 1); DestroyWindow(g_onboard); }
 }
 
-// Not built on Windows (the Mac uses it for the pictures in the docs).
-int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) { (void)path; (void)len; return 1; }
+int WINAPI GdiplusStartup(ULONG_PTR *token, const void *in, void *out);
+int WINAPI GdipCreateBitmapFromHBITMAP(HBITMAP bmp, HPALETTE pal, void **out);
+int WINAPI GdipSaveImageToFile(void *img, const wchar_t *path, const CLSID *encoder, const void *params);
+int WINAPI GdipDisposeImage(void *img);
+
+// Writes a panel (its client area, with its controls) to a PNG file, shown or not. 0 on success.
+static int panel_snapshot(HWND w, const wchar_t *path) {
+    static const CLSID png = { 0x557CF406, 0x1A04, 0x11D3, { 0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E } };
+    static ULONG_PTR token;
+    if (!token) {
+        struct { UINT32 version; void *cb; BOOL a, b; } in = { 1, NULL, FALSE, FALSE };
+        if (GdiplusStartup(&token, &in, NULL) != 0) { token = 0; return 1; }
+    }
+    // Print the whole window (frame included: without it Windows draws the controls shifted by
+    // the frame's size), then keep the client area.
+    RECT c, wr;
+    GetClientRect(w, &c);
+    GetWindowRect(w, &wr);
+    POINT origin = { 0, 0 };
+    ClientToScreen(w, &origin);
+    int ww = wr.right - wr.left, wh = wr.bottom - wr.top, ox = origin.x - wr.left, oy = origin.y - wr.top;
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL, *all_bits = NULL;
+    bi.bmiHeader.biWidth = ww; bi.bmiHeader.biHeight = -wh;
+    HBITMAP all = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &all_bits, NULL, 0);
+    bi.bmiHeader.biWidth = c.right; bi.bmiHeader.biHeight = -c.bottom;
+    HBITMAP bmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    HDC dc = CreateCompatibleDC(NULL), cut = CreateCompatibleDC(NULL);
+    if (!all || !bmp || !dc || !cut) return 1;
+    HGDIOBJ old = SelectObject(dc, all), old_cut = SelectObject(cut, bmp);
+    SendMessageW(w, WM_PRINT, (WPARAM)dc, PRF_NONCLIENT | PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+    BitBlt(cut, 0, 0, c.right, c.bottom, dc, ox, oy, SRCCOPY);
+    GdiFlush();
+    // GDI leaves the alpha byte at zero; the picture is opaque.
+    uint8_t *p = (uint8_t *)bits;
+    for (size_t i = 0, n = (size_t)c.right * (size_t)c.bottom; i < n; i++) p[i * 4 + 3] = 255;
+    SelectObject(dc, old); SelectObject(cut, old_cut);
+    DeleteDC(dc); DeleteDC(cut);
+    DeleteObject(all);
+    void *img = NULL;
+    int rc = 1;
+    if (GdipCreateBitmapFromHBITMAP(bmp, NULL, &img) == 0 && img) {
+        rc = GdipSaveImageToFile(img, path, &png, NULL) == 0 ? 0 : 1;
+        GdipDisposeImage(img);
+    }
+    DeleteObject(bmp);
+    return rc;
+}
+
+// The walkthrough card as a PNG (for the pictures in the docs). 0 on success.
+int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) {
+    if (!g_onboard) return 1;
+    wchar_t *p = rd_wide(path, len);
+    if (!p) return 1;
+    for (wchar_t *c = p; *c; c++) if (*c == L'/') *c = L'\\';
+    int rc = panel_snapshot(g_onboard, p);
+    free(p);
+    return rc;
+}
 
 // Windows asks no permission to capture the screen.
 void redeye_open_privacy_settings(void) {}
@@ -792,6 +926,7 @@ void redeye_menu_state(int32_t copy, int32_t save, int32_t login, int32_t allowe
         free(f);
     }
     settings_refresh();
+    settings_snapshot();
 }
 
 // Blocks until a menu item, a window control or the shortcut is used; returns its action.
@@ -911,27 +1046,5 @@ void redeye_relaunch(void) {
     ExitProcess(0);
 }
 
-// On/off settings without their own channel (1 = the magnifier). No checkbox for it on Windows
-// yet: set `magnifier` in config.toml.
-// Linux only (a keybind handing a capture to the running tray app); here the hotkey is ours.
-int32_t redeye_handoff(uint32_t action) { (void)action; return 0; }
-void redeye_settings_flag(uint32_t which, int32_t on) { (void)which; (void)on; }
-
-// The agent request card is not drawn on this system yet; the request is still logged.
-void redeye_overlay_request(const uint8_t *a, size_t an, const uint8_t *w, size_t wn,
-                            const uint8_t *r, size_t rn, const uint8_t *s, size_t sn) {
-    (void)a; (void)an; (void)w; (void)wn; (void)r; (void)rn; (void)s; (void)sn;
-}
-int64_t redeye_caller(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-int32_t redeye_request_snapshot(const uint8_t *path, size_t n) { (void)path; (void)n; return 1; }
-
-// No confirm step on this system yet: the pick itself is the consent.
-int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) { (void)png; (void)len; return 1; }
-
-// The agent commands' window list, single-window capture and never-capture list are not built
-// on this system yet.
-void redeye_grab_exclude(const uint8_t *names, size_t n) { (void)names; (void)n; }
-int64_t redeye_window_list(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
-int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_w, uint32_t *out_h) {
-    (void)buf; (void)len; (void)id; (void)out_w; (void)out_h; return 1;
-}
+// The preview, the agent request card and the agent commands' window access.
+#include "agent_win.c"

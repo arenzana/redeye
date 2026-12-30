@@ -8,4 +8,15 @@ LLD="${REDEYE_LLD:-/opt/homebrew/opt/lld/bin}"
 export INCLUDE="$X/crt/include;$X/sdk/include/ucrt;$X/sdk/include/um;$X/sdk/include/shared"
 export LIB="$X/crt/lib/x86_64;$X/sdk/lib/um/x86_64;$X/sdk/lib/ucrt/x86_64"
 export PATH="$LLD:$LLVM:$PATH"
-exec "$LLVM/clang" -fuse-ld=lld-link "$@"
+# REDEYE_WIN_GUI=1: link the .exe for the Windows subsystem, so that opening it from Explorer or
+# the Start menu shows no console window (scripts/build-windows.sh builds RedeyeApp.exe this way).
+# The default is a console program, which is what a command line, a script or an agent needs:
+# PowerShell does not wait for a Windows-subsystem program or capture its output.
+gui=""
+if [ -n "${REDEYE_WIN_GUI:-}" ]; then
+    for a in "$@"; do
+        case "$a" in *.exe) gui="-Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup" ;; esac
+    done
+fi
+# shellcheck disable=SC2086
+exec "$LLVM/clang" -fuse-ld=lld-link "$@" $gui

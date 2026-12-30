@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cross-builds dist/windows/redeye.exe (Windows 11 x64) on a Mac.
+# Cross-builds dist/windows/redeye.exe and dist/windows/RedeyeApp.exe (Windows 11 x64) on a Mac.
 #
 # Needs, once:
 #   brew install llvm lld
@@ -14,5 +14,10 @@ cd "$(dirname "$0")/.."
 X="${REDEYE_XWIN:-$HOME/Library/Caches/redeye-xwin/sdk}"
 [ -d "$X/sdk/include/um" ] || { echo "build-windows.sh: no Windows SDK at $X (see the top of this script)" >&2; exit 1; }
 mkdir -p dist/windows
+# Two programs from the same source:
+#   redeye.exe     the command line (a console program), for terminals, scripts and agents
+#   RedeyeApp.exe  the same, linked for the Windows subsystem: the one to open from Explorer, pin
+#                  to Start or run at sign-in, because it shows no console window
 BLOOD_CC="$PWD/packaging/windows/clang" blood build --target windows-x64 -o dist/windows/redeye.exe
-echo "built dist/windows/redeye.exe"
+REDEYE_WIN_GUI=1 BLOOD_CC="$PWD/packaging/windows/clang" blood build --target windows-x64 -o dist/windows/RedeyeApp.exe
+echo "built dist/windows/redeye.exe and dist/windows/RedeyeApp.exe"

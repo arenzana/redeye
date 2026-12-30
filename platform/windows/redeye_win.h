@@ -24,4 +24,9 @@ int rd_monitor_rect(uint32_t index, RECT *out);
 
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 
+// agent_win.c
+int rd_request_active(void);
+void rd_request_draw(HDC dc, int bw, int bh, int px, int py, int loupe_right, double s);
+void rd_blackout(uint8_t *rgba, int64_t x, int64_t y, int64_t w, int64_t h);
+
 #endif

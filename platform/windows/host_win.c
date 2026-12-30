@@ -14,6 +14,38 @@ enum { EV_NONE = 0, EV_DOWN = 1, EV_DRAG = 2, EV_UP = 3, EV_MOVE = 4, EV_KEY = 5
 enum { KEY_ESCAPE = 1, KEY_SPACE = 2 };
 
 // ---------------------------------------------------------------------------------------------
+// The console
+// ---------------------------------------------------------------------------------------------
+
+#include <io.h>
+
+// RedeyeApp.exe is the same program linked for the Windows subsystem, so that opening it from
+// Explorer shows no console window. If it is started from a console anyway it should still
+// print: output that was redirected is left alone, and otherwise the parent's console is
+// attached. In redeye.exe (a console program) the handles are already there and this does
+// nothing. It runs before the program's own code.
+__attribute__((constructor)) static void rd_console(void) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
+    int have_out = out && out != INVALID_HANDLE_VALUE, have_err = err && err != INVALID_HANDLE_VALUE;
+    if (have_out && have_err) return;
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;     // no console either: nothing to print to
+    if (!have_out) {
+        HANDLE con = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (con != INVALID_HANDLE_VALUE) {
+            SetStdHandle(STD_OUTPUT_HANDLE, con);
+            if (freopen("CONOUT$", "w", stdout)) { setvbuf(stdout, NULL, _IONBF, 0); _dup2(_fileno(stdout), 1); }
+        }
+    }
+    if (!have_err) {
+        HANDLE con = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (con != INVALID_HANDLE_VALUE) {
+            SetStdHandle(STD_ERROR_HANDLE, con);
+            if (freopen("CONOUT$", "w", stderr)) { setvbuf(stderr, NULL, _IONBF, 0); _dup2(_fileno(stderr), 2); }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------------------------
 
@@ -162,6 +194,8 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
                 buf[i * 4 + 3] = 255;
             }
         }
+        // Apps on the never-capture list are left out of the picture itself.
+        if (ok) rd_blackout(buf, x, y, w, h);
         SelectObject(mem, old);
     }
     if (bmp) DeleteObject(bmp);
@@ -477,6 +511,14 @@ static void ov_render(int64_t x, int64_t y, int64_t w, int64_t h, double cx, dou
         ov_frame(dc, lx - 2, ly - 2, size + 4, size + 4, 2, RGB(0x2A, 0x2D, 0x33));
         ov_frame(dc, lx + (cells / 2) * cell - 1, ly + (cells / 2) * cell - 1, cell + 2, cell + 2, 1, RD_RED);
     }
+    // An agent asked for this shot: say who, what and why, next to the pointer.
+    if (rd_request_active()) {
+        POINT m = { (int)cx, (int)cy };
+        if (cx < 0 || cy < 0) { GetCursorPos(&m); ScreenToClient(g_ov.wnd, &m); }   // magnifier off
+        if (g_ov.script_step > 0 && (cx < 0 || cy < 0)) { m.x = 200; m.y = 200; }
+        int loupe_right = m.x + ov_px(22) + 17 * (ov_px(8) < 4 ? 4 : ov_px(8)) + 4 <= g_ov.w;
+        rd_request_draw(dc, g_ov.w, g_ov.h, m.x, m.y, loupe_right, g_ov.s);
+    }
     ov_label(dc, L"Drag an area     Click a window     Space  whole screen     Esc or right click  cancel",
              g_ov.font, g_ov.w / 2, g_ov.h - ov_px(64), 1);
     InvalidateRect(g_ov.wnd, NULL, FALSE);
@@ -598,43 +640,4 @@ void redeye_overlay_close(void) {
     DeleteObject(g_ov.font); DeleteObject(g_ov.mono);
     memset(&g_ov, 0, sizeof(g_ov));
     rd_pump(30);          // let the window actually leave the screen
-}
-
-// ---------------------------------------------------------------------------------------------
-// The corner preview after a capture
-// ---------------------------------------------------------------------------------------------
-
-// Not built on Windows yet: there is no preview window. The shot is kept so that a later
-// "save" can still write it; the notification from the tray icon stands in for the preview.
-static uint8_t *g_thumb_png;
-static size_t g_thumb_len;
-
-void redeye_thumb_close(void) {
-    free(g_thumb_png);
-    g_thumb_png = NULL; g_thumb_len = 0;
-}
-
-void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
-    (void)saved;
-    redeye_thumb_close();
-    if (!len) return;
-    g_thumb_png = (uint8_t *)malloc(len);
-    if (!g_thumb_png) return;
-    memcpy(g_thumb_png, png, len);
-    g_thumb_len = len;
-}
-
-// Writes the kept shot to `path`. 0 on success.
-int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
-    if (!g_thumb_png) return 1;
-    wchar_t *w = rd_wide(path, len);
-    if (!w) return 1;
-    for (wchar_t *c = w; *c; c++) if (*c == L'/') *c = L'\\';
-    HANDLE f = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    free(w);
-    if (f == INVALID_HANDLE_VALUE) return 1;
-    DWORD wrote = 0;
-    BOOL ok = WriteFile(f, g_thumb_png, (DWORD)g_thumb_len, &wrote, NULL) && wrote == g_thumb_len;
-    CloseHandle(f);
-    return ok ? 0 : 1;
 }
