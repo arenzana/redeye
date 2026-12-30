@@ -10,9 +10,9 @@ enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5,
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11,
     ACT_SHORTCUT = 12, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
-    ACT_LOUPE = 17, ACT_AGENTS = 18,
+    ACT_LOUPE = 17, ACT_AGENTS = 18, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
 };
-enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2 };
+enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3 };
 enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TICK = 4, ONB_CHECK = 5 };
 
 #define WM_TRAY (WM_APP + 1)
@@ -30,6 +30,10 @@ static NOTIFYICONDATAW g_nid;
 static int g_tray;
 static int g_icon_wanted = 1;     // the user can hide the tray icon in Settings
 static int g_loupe_on = 1, g_agents_free;   // shown in Settings; the core owns them
+static int g_auto_update = 1;
+static HANDLE g_once;              // held while this is the one Redeye of the session
+enum { TIMER_UPDATE = 7 };
+void rd_update_cleanup(void);
 static wchar_t g_version[32];
 static UINT g_taskbar_created;
 
@@ -139,7 +143,7 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
 // ---------------------------------------------------------------------------------------------
 
 enum { PANEL_SETTINGS = 1, PANEL_ONBOARD = 2 };
-enum { ID_PRIMARY = 201, ID_SECONDARY = 202, ID_CHECK = 203, ID_COPY = 211, ID_SAVE = 212, ID_CHOOSE = 213, ID_LOGIN = 214, ID_GUIDE = 215, ID_SHORTCUT = 216, ID_ICON = 217, ID_LOUPE = 218, ID_AGENTS = 219, ID_OPENDIR = 220 };
+enum { ID_PRIMARY = 201, ID_SECONDARY = 202, ID_CHECK = 203, ID_COPY = 211, ID_SAVE = 212, ID_CHOOSE = 213, ID_LOGIN = 214, ID_GUIDE = 215, ID_SHORTCUT = 216, ID_ICON = 217, ID_LOUPE = 218, ID_AGENTS = 219, ID_OPENDIR = 220, ID_UPDATE = 221 };
 
 static HWND g_settings, g_onboard;
 static HBRUSH g_bg_brush;
@@ -200,11 +204,77 @@ static HWND add_button(HWND parent, int id, const wchar_t *text) {
 }
 
 // A check box whose state is set by the core, never by the click itself.
+// Check boxes are drawn here, the way the Mac and Linux builds draw theirs: a red box with a
+// white tick when on, a dark one when off. The control itself stays a normal check box, so the
+// keyboard, screen readers and CheckDlgButton work as usual.
+static WNDPROC g_check_base;
+
+static void draw_check(HWND b, HDC dc) {
+    RECT r; GetClientRect(b, &r);
+    fill(dc, 0, 0, r.right, r.bottom, C_BG);
+    int on = SendMessageW(b, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    int box = px(18), y = (r.bottom - box) / 2;
+    HBRUSH br = CreateSolidBrush(on ? C_REDFILL : RGB(0x1E, 0x20, 0x24));
+    HPEN pen = CreatePen(PS_SOLID, 1, on ? C_REDFILL : C_LINE);
+    HGDIOBJ ob = SelectObject(dc, br), op = SelectObject(dc, pen);
+    RoundRect(dc, 0, y, box, y + box, px(6), px(6));
+    SelectObject(dc, ob); SelectObject(dc, op);
+    DeleteObject(br); DeleteObject(pen);
+    if (on) {
+        HPEN tick = CreatePen(PS_SOLID, px(2), RGB(255, 255, 255));
+        HGDIOBJ o = SelectObject(dc, tick);
+        POINT pts[3] = { { box * 26 / 100, y + box * 52 / 100 }, { box * 43 / 100, y + box * 69 / 100 }, { box * 75 / 100, y + box * 32 / 100 } };
+        Polyline(dc, pts, 3);
+        SelectObject(dc, o);
+        DeleteObject(tick);
+    }
+    wchar_t t[200];
+    GetWindowTextW(b, t, 200);
+    RECT tr = { box + px(10), 0, r.right, r.bottom };
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, C_TEXT);
+    HGDIOBJ of = SelectObject(dc, g_f_body);
+    DrawTextW(dc, t, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (GetFocus() == b && !(SendMessageW(b, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS)) {
+        RECT m = tr;
+        DrawTextW(dc, t, -1, &m, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_CALCRECT);
+        RECT f = { tr.left - px(3), y - px(1), tr.left + (m.right - m.left) + px(3), y + box + px(1) };
+        DrawFocusRect(dc, &f);
+    }
+    SelectObject(dc, of);
+}
+
+static LRESULT CALLBACK check_proc(HWND b, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(b, &ps);
+        draw_check(b, dc);
+        EndPaint(b, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT: draw_check(b, (HDC)wp); return 0;
+    case BM_SETCHECK: case BM_SETSTATE: case WM_SETTEXT: case WM_ENABLE:
+    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_UPDATEUISTATE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_KEYDOWN: case WM_KEYUP: {
+        // The system control would repaint itself in its own style: hold its drawing, then
+        // draw ours once.
+        SendMessageW(b, WM_SETREDRAW, FALSE, 0);
+        LRESULT r = CallWindowProcW(g_check_base, b, msg, wp, lp);
+        SendMessageW(b, WM_SETREDRAW, TRUE, 0);
+        RedrawWindow(b, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+        return r;
+    }
+    }
+    return CallWindowProcW(g_check_base, b, msg, wp, lp);
+}
+
 static HWND add_check(HWND parent, int id, const wchar_t *text) {
     HWND b = CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_CHECKBOX,
                              0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
-    SetWindowTheme(b, L"", L"");            // classic drawing honors our text and background colors
+    SetWindowTheme(b, L"", L"");
     SendMessageW(b, WM_SETFONT, (WPARAM)g_f_body, TRUE);
+    g_check_base = (WNDPROC)SetWindowLongPtrW(b, GWLP_WNDPROC, (LONG_PTR)check_proc);
     return b;
 }
 
@@ -303,10 +373,10 @@ static void layout_onboard(HWND w) {
 
 // The settings window, top to bottom (unscaled): three sections with a hairline between them.
 enum {
-    SET_W = 480, SET_H = 540, SET_M = 32,
+    SET_W = 480, SET_H = 570, SET_M = 32,
     SET_HEAD1 = 74, SET_SHORTCUT = 96, SET_LOUPE = 138, SET_AGENTS = 168, SET_LINE1 = 206,
     SET_HEAD2 = 220, SET_COPY = 244, SET_SAVE = 274, SET_FOLDER = 306, SET_LINE2 = 352,
-    SET_HEAD3 = 366, SET_LOGIN = 390, SET_ICON = 420, SET_LINE3 = 458, SET_GUIDE = 476,
+    SET_HEAD3 = 366, SET_LOGIN = 390, SET_ICON = 420, SET_UPDATE = 450, SET_LINE3 = 488, SET_GUIDE = 506,
 };
 
 // The shortcut button holds the shortcut or the prompt to press a new one, whichever is wider.
@@ -323,7 +393,7 @@ static void layout_settings(HWND w) {
     int m = px(SET_M);
     // As wide as the longest line needs in this language, never under SET_W.
     int need = px(SET_W);
-    const int checks[] = { ID_LOUPE, ID_AGENTS, ID_COPY, ID_SAVE, ID_LOGIN, ID_ICON };
+    const int checks[] = { ID_LOUPE, ID_AGENTS, ID_COPY, ID_SAVE, ID_LOGIN, ID_ICON, ID_UPDATE };
     for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
         wchar_t t[160];
         GetDlgItemTextW(w, checks[i], t, 160);
@@ -346,6 +416,7 @@ static void layout_settings(HWND w) {
     place(w, ID_CHOOSE, c.right - m - ow - px(8) - cw, px(SET_FOLDER), cw, px(32));
     place(w, ID_LOGIN, m, px(SET_LOGIN), wide, px(24));
     place(w, ID_ICON, m, px(SET_ICON), wide, px(24));
+    place(w, ID_UPDATE, m, px(SET_UPDATE), wide, px(24));
     int gw = text_width(w, g_f_ui, T("Show Welcome Guide")) + px(32);
     place(w, ID_GUIDE, m, px(SET_GUIDE), gw, px(32));
 }
@@ -385,6 +456,13 @@ static void paint_settings(HWND w, HDC dc) {
     TextOutW(dc, m, px(26), title, (int)wcslen(title));
     SelectObject(dc, g_f_small);
     SetTextColor(dc, C_MUTED);
+    {   // which Redeye this is, top right
+        wchar_t about[64];
+        wsprintfW(about, L"Redeye %s", g_version);
+        SIZE sz;
+        GetTextExtentPoint32W(dc, about, (int)wcslen(about), &sz);
+        TextOutW(dc, c.right - m - sz.cx, px(34), about, (int)wcslen(about));
+    }
     TextOutW(dc, m, px(SET_HEAD1), h1, (int)wcslen(h1));
     TextOutW(dc, m, px(SET_HEAD2), h2, (int)wcslen(h2));
     TextOutW(dc, m, px(SET_HEAD3), h3, (int)wcslen(h3));
@@ -444,6 +522,7 @@ static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case ID_ICON: redeye_post_action(ACT_ICON, 0); break;
         case ID_LOUPE: redeye_post_action(ACT_LOUPE, 0); break;
         case ID_AGENTS: redeye_post_action(ACT_AGENTS, 0); break;
+        case ID_UPDATE: redeye_post_action(ACT_AUTO_UPDATE, 0); break;
         case ID_OPENDIR: redeye_post_action(ACT_OPEN, 0); break;
         case ID_GUIDE: redeye_post_action(ACT_GUIDE, 0); break;
         case ID_SHORTCUT:
@@ -512,6 +591,7 @@ static void settings_refresh(void) {
     CheckDlgButton(g_settings, ID_ICON, g_icon_wanted ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_settings, ID_LOUPE, g_loupe_on ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_settings, ID_AGENTS, g_agents_free ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_settings, ID_UPDATE, g_auto_update ? BST_CHECKED : BST_UNCHECKED);
     if (!g_recording) {
         wchar_t t[64];
         shortcut_display(t, 64);
@@ -549,8 +629,10 @@ int32_t redeye_settings_open(void) {
         add_button(g_settings, ID_OPENDIR, T("Open"));
         add_check(g_settings, ID_LOGIN, T("Start Redeye when I sign in"));
         add_check(g_settings, ID_ICON, T("Show the Redeye icon by the clock"));
+        HWND update = add_check(g_settings, ID_UPDATE, T("Update automatically"));
         add_button(g_settings, ID_GUIDE, T("Show Welcome Guide"));
         add_tip(g_settings, loupe, T("Off: only the crosshair pointer"));
+        add_tip(g_settings, update, T("Off: only when you choose Check for Updates"));
         add_tip(g_settings, agents, T("Agent requests take the whole screen at once: no card, no picking. Still logged."));
         layout_settings(g_settings);
         settings_refresh();
@@ -560,10 +642,12 @@ int32_t redeye_settings_open(void) {
     return 0;
 }
 
-// Shows an on/off setting that has no other channel: 1 the magnifier, 2 agents without asking.
+// Shows an on/off setting that has no other channel: 1 the magnifier, 2 agents without asking,
+// 3 update automatically.
 void redeye_settings_flag(uint32_t which, int32_t on) {
     if (which == FLAG_MAGNIFIER) g_loupe_on = on != 0;
     if (which == FLAG_AGENTS_FREE) g_agents_free = on != 0;
+    if (which == FLAG_AUTO_UPDATE) g_auto_update = on != 0;
     settings_refresh();
 }
 
@@ -767,6 +851,7 @@ static void tray_menu(void) {
     wchar_t about[64];
     wsprintfW(about, L"Redeye %s", g_version);
     AppendMenuW(m, MF_STRING | MF_GRAYED, 0, about);
+    AppendMenuW(m, MF_STRING, ACT_UPDATE_NOW, T("Check for Updates\u2026"));
     AppendMenuW(m, MF_STRING, ACT_QUIT, T("Quit Redeye"));
     POINT p; GetCursorPos(&p);
     SetForegroundWindow(g_msg);            // or the menu will not close when clicking elsewhere
@@ -788,7 +873,14 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_HOTKEY && wp == 1) { redeye_post_action(ACT_AREA, 0); return 0; }
     // For scripted tests and other tools: post WM_APP + 2 with an action code to the "RedeyeTray"
     // window to do what the matching menu item does.
-    if (msg == WM_APP + 2 && wp >= ACT_AREA && wp <= ACT_ICON) { redeye_post_action((uint32_t)wp, 0); return 0; }
+    if (msg == WM_APP + 2 && ((wp >= ACT_AREA && wp <= ACT_ICON) || wp == ACT_UPDATE_NOW)) { redeye_post_action((uint32_t)wp, 0); return 0; }
+    // Look for a new version shortly after starting, then every six hours. Only when idle: a
+    // tick that arrives while something else is waiting is dropped and the next one tries again.
+    if (msg == WM_TIMER && wp == TIMER_UPDATE) {
+        SetTimer(w, TIMER_UPDATE, 6 * 3600 * 1000, NULL);
+        redeye_post_action(ACT_UPDATE_TICK, 1);
+        return 0;
+    }
     if (msg == WM_SETTINGCHANGE || (g_taskbar_created && msg == g_taskbar_created)) {
         // Explorer restarted or the theme changed: put the icon back in the right color.
         if (g_icon_wanted && (g_tray || msg == g_taskbar_created)) { if (g_tray) Shell_NotifyIconW(NIM_DELETE, &g_nid); tray_add(); }
@@ -832,7 +924,8 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 
     // One Redeye per user session. Opening it again asks the running one to show Settings.
-    HANDLE once = CreateMutexW(NULL, FALSE, L"Local\\RedeyeApp");
+    g_once = CreateMutexW(NULL, FALSE, L"Local\\RedeyeApp");
+    HANDLE once = g_once;
     if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND other = FindWindowW(L"RedeyeTray", NULL);
         if (other) PostMessageW(other, WM_APP + 2, ACT_REOPEN, 0);
@@ -853,6 +946,11 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     tray_add();
     atexit(tray_remove);
+    rd_update_cleanup();
+    {
+        wchar_t t[4];
+        SetTimer(g_msg, TIMER_UPDATE, GetEnvironmentVariableW(L"REDEYE_UPDATE_URL", t, 4) || GetLastError() != ERROR_ENVVAR_NOT_FOUND ? 5000 : 90000, NULL);
+    }
     if (!started_at_sign_in()) redeye_post_action(ACT_LAUNCHED, 1);
     return g_tray ? 0 : 1;
 }
@@ -1130,11 +1228,21 @@ int32_t redeye_login_set(int32_t on) {
     return rc == ERROR_SUCCESS ? 0 : 1;
 }
 
-// Quits and starts Redeye again.
+// Quits and starts Redeye again: the windowed program when it sits beside this one (after an
+// update it is the new one), else this program.
 void redeye_relaunch(void) {
-    wchar_t exe[MAX_PATH * 2], cmd[MAX_PATH * 2 + 8];
+    wchar_t exe[MAX_PATH * 2], app[MAX_PATH * 2], cmd[MAX_PATH * 2 + 8];
     tray_remove();
+    // Let go of the one-Redeye-per-session mark first, or the new one would see this one and quit.
+    if (g_once) { CloseHandle(g_once); g_once = NULL; }
+    if (g_msg) { DestroyWindow(g_msg); g_msg = NULL; }
     if (GetModuleFileNameW(NULL, exe, MAX_PATH * 2)) {
+        lstrcpynW(app, exe, MAX_PATH * 2);
+        wchar_t *slash = wcsrchr(app, L'\\');
+        if (slash) {
+            lstrcpyW(slash + 1, L"RedeyeApp.exe");
+            if (GetFileAttributesW(app) != INVALID_FILE_ATTRIBUTES) lstrcpynW(exe, app, MAX_PATH * 2);
+        }
         wsprintfW(cmd, L"\"%s\"", exe);
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi;
@@ -1147,3 +1255,6 @@ void redeye_relaunch(void) {
 
 // The preview, the agent request card and the agent commands' window access.
 #include "agent_win.c"
+
+// Self-update.
+#include "update_win.c"
