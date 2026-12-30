@@ -135,7 +135,7 @@ footer{border-top:1px solid var(--line);padding:38px 0 60px;font-size:14.5px;col
       <h1>Screenshots, without accounts. <span>For you and your agents.</span></h1>
       <p class="lede">No sign-in, no cloud, no subscription. Press a shortcut, pick an area or a window, and the shot is on your clipboard. When an AI agent needs to see your screen, it asks, and you pick what it gets.</p>
       <div class="cta">
-        <a class="btn main" id="primary" href="#download">Download Redeye <small>0.1.0</small></a>
+        <a class="btn main" id="primary" href="#download">Download Redeye <small>0.2.0</small></a>
         <a class="btn" href="https://github.com/arenzana/redeye">Source on GitHub</a>
       </div>
       <p class="note">Free and open source (MIT). macOS, Windows and Linux. An early release: see <a href="#status">what works today</a>.</p>
@@ -245,7 +245,7 @@ redeye agent pick \
   <section id="status">
     <p class="eyebrow">Status</p>
     <h2>What works today.</h2>
-    <p class="sub">Redeye is early and says so. Version 0.1.0 is the first public build; this table is the honest state of each system.</p>
+    <p class="sub">Redeye is early and says so. Version 0.2.0 is the first public build; this table is the honest state of each system.</p>
     <div style="overflow-x:auto">
     <table>
       <thead><tr><th></th><th>macOS</th><th>Windows</th><th>Linux</th></tr></thead>
@@ -260,8 +260,9 @@ redeye agent pick \
         <tr><td>Never-capture list</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
         <tr><td>Per-agent permissions, MCP server</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
         <tr><td>English, Spanish, French, German, Chinese</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+        <tr><td>Updates itself</td><td>Yes</td><td>Yes</td><td>Yes from the tarball; packages leave it to the package manager</td></tr>
         <tr><td>Signed build</td><td>Developer ID, notarized</td><td class="no">Not signed: SmartScreen will warn</td><td class="no">Not applicable</td></tr>
-        <tr><td>Mark-up editor, pin, history, text capture, self-update</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
+        <tr><td>Mark-up editor, pin, history, text capture</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
       </tbody>
     </table>
     </div>
@@ -269,12 +270,12 @@ redeye agent pick \
 
   <section id="download">
     <p class="eyebrow">Download</p>
-    <h2>Redeye 0.1.0</h2>
-    <p class="sub">Builds are on <a href="https://github.com/arenzana/redeye/releases/tag/v0.1.0">GitHub Releases</a>, with checksums. Or build it yourself: the README has the steps.</p>
+    <h2>Redeye 0.2.0</h2>
+    <p class="sub">Builds are on <a href="https://github.com/arenzana/redeye/releases/tag/v0.2.0">GitHub Releases</a>, with checksums. Or build it yourself: the README has the steps.</p>
     <div class="dl">
-      <a data-os="mac" href="https://github.com/arenzana/redeye/releases/download/v0.1.0/Redeye-0.1.0-macos-arm64.dmg"><strong>macOS</strong><span>macOS 15.2 or later, Apple silicon. Signed and notarized.</span><em>Redeye-0.1.0-macos-arm64.dmg</em></a>
-      <a data-os="win" href="https://github.com/arenzana/redeye/releases/download/v0.1.0/Redeye-0.1.0-windows-x64.zip"><strong>Windows</strong><span>Windows 11, 64-bit. Not code signed yet.</span><em>Redeye-0.1.0-windows-x64.zip</em></a>
-      <a data-os="linux" href="https://github.com/arenzana/redeye/releases/download/v0.1.0/redeye-0.1.0-linux-x86_64.tar.gz"><strong>Linux</strong><span>x86_64, Wayland with wlroots protocols.</span><em>redeye-0.1.0-linux-x86_64.tar.gz</em></a>
+      <a data-os="mac" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/Redeye-0.2.0-macos-arm64.dmg"><strong>macOS</strong><span>macOS 15.2 or later, Apple silicon. Signed and notarized.</span><em>Redeye-0.2.0-macos-arm64.dmg</em></a>
+      <a data-os="win" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/Redeye-0.2.0-windows-x64.zip"><strong>Windows</strong><span>Windows 11, 64-bit. Not code signed yet.</span><em>Redeye-0.2.0-windows-x64.zip</em></a>
+      <a data-os="linux" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/redeye-0.2.0-linux-x86_64.tar.gz"><strong>Linux</strong><span>x86_64, Wayland with wlroots protocols. Also as .deb and .rpm on the release page.</span><em>redeye-0.2.0-linux-x86_64.tar.gz</em></a>
     </div>
     <p class="note">Works with <a href="https://github.com/anomalyco/switchblade">Switchblade</a>: command packs for all three systems are in the repository.</p>
   </section>

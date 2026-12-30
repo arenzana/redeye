@@ -21,7 +21,7 @@ options=('!strip' '!debug')
 provides=('redeye')
 conflicts=('redeye')
 source_x86_64=("https://github.com/arenzana/redeye/releases/download/v$pkgver/redeye-$pkgver-linux-x86_64.tar.gz")
-sha256sums_x86_64=('23839a5209a207971d93aadcd0026c62725fead79b6e9d4ab25ead3c0f7a3b80')
+sha256sums_x86_64=('1d3747a1bbdc1a2e95c3f699ba203af3f0c324fbbd547b6071460ab5ab3338e6')
 
 package() {
     cd "redeye-$pkgver-linux-$CARCH"
