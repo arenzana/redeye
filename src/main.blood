@@ -271,6 +271,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
 pub fn main() -> u8 needs { std.sys.Stdio } {
     provide { Host, std.sys.Host } {
         // Opened as an app (no arguments, inside a bundle) or asked for: run the menu bar app.
+        Host.lang(std.bytes.of_str(load_settings().language))
         let args = std.os.args()
         if (args.len() == 0 && Host.in_bundle() == 1) || (args.len() == 1 && args[0] == "app") { return app() }
         if args.len() >= 1 && args[0] == "agent" { return agent_main(args) }

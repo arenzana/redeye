@@ -2,6 +2,14 @@
 // button presses through the same queue as the menu; the steps and words are in
 // src/onboarding.blood.
 #import <AppKit/AppKit.h>
+NSString *redeye_T(const char *english);
+static CGFloat g_base_height;   // the welcome window's usual content height
+#define T(s) redeye_T(s)
+const char *redeye_tr(const char *english);
+NSString *redeye_T(const char *english) { return [NSString stringWithUTF8String:redeye_tr(english)] ?: @""; }
+// Text that arrives from the core in English.
+static NSString *TR(NSString *s) { return s.length ? redeye_T(s.UTF8String) : s; }
+
 
 NSBitmapImageRep *redeye_snapshot_rep(NSView *v);
 #include <stdint.h>
@@ -140,7 +148,7 @@ int32_t redeye_onboard_open(void) {
                     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
                       backing:NSBackingStoreBuffered defer:NO];
         g_win.releasedWhenClosed = NO;
-        g_win.title = @"Welcome to Redeye";
+        g_win.title = T("Welcome to Redeye");
         g_win.titleVisibility = NSWindowTitleHidden;
         g_win.titlebarAppearsTransparent = YES;
         g_win.movableByWindowBackground = YES;
@@ -149,6 +157,7 @@ int32_t redeye_onboard_open(void) {
         g_target = [RedeyeOnboardTarget new];
         g_win.delegate = g_target;
 
+        g_base_height = frame.size.height;
         RedeyeOnboardRoot *root = [[RedeyeOnboardRoot alloc] initWithFrame:frame];
         g_win.contentView = root;
 
@@ -161,7 +170,16 @@ int32_t redeye_onboard_open(void) {
         g_title = label(26, NSFontWeightSemibold, NSColor.whiteColor);
         g_body = label(14.5, NSFontWeightRegular, rgb(0xD5D7DC));
 
-        g_check = [NSButton checkboxWithTitle:@"" target:g_target action:@selector(check:)];
+        g_check = [NSClassFromString(@"RedeyeCheck") new];
+        [g_check setButtonType:NSButtonTypeSwitch];
+        g_check.bordered = NO;
+        g_check.title = @"";
+        g_check.target = g_target;
+        g_check.action = @selector(check:);
+        g_check.focusRingType = NSFocusRingTypeNone;
+        // Wrapped text has to know its width for the window to size itself to the card.
+        g_title.preferredMaxLayoutWidth = frame.size.width - 88;
+        g_body.preferredMaxLayoutWidth = frame.size.width - 88;
         g_check.translatesAutoresizingMaskIntoConstraints = NO;
         g_primary = button(g_target, @selector(primary:), YES);
         g_primary.keyEquivalent = @"\r";
@@ -188,8 +206,12 @@ int32_t redeye_onboard_open(void) {
             [g_primary.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-32],
             [g_secondary.trailingAnchor constraintEqualToAnchor:g_primary.leadingAnchor constant:-10],
             [g_secondary.centerYAnchor constraintEqualToAnchor:g_primary.centerYAnchor],
+            // The checkbox has its own line above the buttons: translations are longer.
             [g_check.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:m],
-            [g_check.centerYAnchor constraintEqualToAnchor:g_primary.centerYAnchor],
+            [g_check.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor constant:-m],
+            [g_check.heightAnchor constraintEqualToConstant:22],
+            [g_check.bottomAnchor constraintEqualToAnchor:g_primary.topAnchor constant:-18],
+            [g_check.topAnchor constraintGreaterThanOrEqualToAnchor:g_body.bottomAnchor constant:22],
         ]];
 
         g_timer = [NSTimer timerWithTimeInterval:1.0 target:g_target selector:@selector(tick:) userInfo:nil repeats:YES];
@@ -217,22 +239,33 @@ void redeye_onboard_show(uint32_t index, const uint8_t *title, size_t title_len,
     @autoreleasepool {
         g_steps.index = index;
         g_steps.needsDisplay = YES;
-        g_count.stringValue = [NSString stringWithFormat:@"%u of 3", index + 1];
-        g_title.stringValue = str(title, title_len);
+        g_count.stringValue = [NSString stringWithFormat:T("%u of 3"), index + 1];
+        g_title.stringValue = TR(str(title, title_len));
         NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
         ps.lineSpacing = 4;
         ps.paragraphSpacing = 2;
-        g_body.attributedStringValue = [[NSAttributedString alloc] initWithString:str(body, body_len)
+        g_body.attributedStringValue = [[NSAttributedString alloc] initWithString:TR(str(body, body_len))
             attributes:@{ NSFontAttributeName: g_body.font, NSForegroundColorAttributeName: rgb(0xD5D7DC),
                           NSParagraphStyleAttributeName: ps }];
-        g_primary.title = str(primary, primary_len);
-        g_secondary.title = str(secondary, secondary_len);
+        g_primary.title = TR(str(primary, primary_len));
+        g_secondary.title = TR(str(secondary, secondary_len));
         [g_primary invalidateIntrinsicContentSize]; [g_secondary invalidateIntrinsicContentSize];
         g_primary.needsDisplay = YES; g_secondary.needsDisplay = YES;
         g_secondary.hidden = secondary_len == 0;
-        g_check.title = str(check, check_len);
+        g_check.title = TR(str(check, check_len));
         g_check.hidden = check_len == 0;
         g_check.state = check_on ? NSControlStateValueOn : NSControlStateValueOff;
+        [g_check invalidateIntrinsicContentSize];
+        // Grow the window when this card's text needs more room than the usual size.
+        NSView *root = g_win.contentView;
+        CGFloat need = MAX(g_base_height, ceil(root.fittingSize.height));
+        NSRect f = g_win.frame;
+        NSRect want = [g_win frameRectForContentRect:NSMakeRect(0, 0, root.frame.size.width, need)];
+        if (fabs(want.size.height - f.size.height) > 0.5) {
+            f.origin.y -= want.size.height - f.size.height;
+            f.size.height = want.size.height;
+            [g_win setFrame:f display:YES];
+        }
     }
 }
 
@@ -321,7 +354,7 @@ NSString *redeye_key_name(unsigned short code);
     (void)s;
     if (g_set_monitor) { record_stop(); return; }
     redeye_shortcut_suspend();
-    keys_title(@"Type shortcut…");
+    keys_title(T("Type shortcut…"));
     g_set_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         if (e.keyCode == 53) { record_stop(); return nil; }
         NSEventModifierFlags f = e.modifierFlags;
@@ -440,6 +473,10 @@ static NSTextField *plain(NSView *root, NSString *text, CGFloat size, NSFontWeig
     }
 }
 - (void)setState:(NSControlStateValue)state { [super setState:state]; [self setNeedsDisplay:YES]; }
+- (NSSize)intrinsicContentSize {
+    NSSize ts = [self.title sizeWithAttributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:14] }];
+    return NSMakeSize(ceil(ts.width) + 30, 22);
+}
 @end
 
 static NSButton *toggle(NSView *root, NSString *title, NSInteger tag, CGFloat y) {
@@ -485,7 +522,7 @@ void redeye_settings_state(int32_t copy, int32_t save, int32_t login, int32_t al
     g_set_login.state = login ? NSControlStateValueOn : NSControlStateValueOff;
     g_set_folder.stringValue = folder.stringByAbbreviatingWithTildeInPath;
     g_set_folder.textColor = save ? rgb(0xD5D7DC) : rgb(0x8A8F99);
-    g_set_perm.stringValue = allowed ? @"Screen recording is allowed" : @"Screen recording is not allowed yet";
+    g_set_perm.stringValue = allowed ? T("Screen recording is allowed") : T("Screen recording is not allowed yet");
     g_set_allow.hidden = allowed != 0;
     settings_snapshot();
 }
@@ -502,7 +539,7 @@ int32_t redeye_settings_open(void) {
                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
                           backing:NSBackingStoreBuffered defer:NO];
             g_set.releasedWhenClosed = NO;
-            g_set.title = @"Redeye Settings";
+            g_set.title = T("Redeye Settings");
             g_set.titleVisibility = NSWindowTitleHidden;
             g_set.titlebarAppearsTransparent = YES;
             g_set.movableByWindowBackground = YES;
@@ -513,43 +550,43 @@ int32_t redeye_settings_open(void) {
             g_set.contentView = root;
             NSColor *head = rgb(0xA9ADB6), *text = rgb(0xE6E8EC);
 
-            plain(root, @"Settings", 22, NSFontWeightSemibold, NSColor.whiteColor, NSMakeRect(36, 40, 300, 28));
+            plain(root, T("Settings"), 22, NSFontWeightSemibold, NSColor.whiteColor, NSMakeRect(36, 40, 300, 28));
             NSTextField *ver = plain(root, [NSString stringWithFormat:@"Redeye %@", g_redeye_version ?: @""], 12,
                                      NSFontWeightRegular, head, NSMakeRect(R - 160, 48, 160, 16));
             ver.alignment = NSTextAlignmentRight;
 
-            plain(root, @"Capture", 12, NSFontWeightMedium, head, NSMakeRect(36, 90, 300, 16));
-            plain(root, @"Capture an area, a window or the whole screen", 14, NSFontWeightRegular, text, NSMakeRect(36, 114, 360, 20));
+            plain(root, T("Capture"), 12, NSFontWeightMedium, head, NSMakeRect(36, 90, 300, 16));
+            plain(root, T("Capture an area, a window or the whole screen"), 14, NSFontWeightRegular, text, NSMakeRect(36, 114, 360, 20));
             g_set_keys = button(g_set_target, @selector(record:), NO);
             g_set_keys.translatesAutoresizingMaskIntoConstraints = YES;
-            g_set_keys.toolTip = @"Click, then type the new shortcut";
+            g_set_keys.toolTip = T("Click, then type the new shortcut");
             [root addSubview:g_set_keys];
             g_set_right = R;
             redeye_settings_shortcut(g_set_display ?: @"⌘⇧2");
 
-            g_set_loupe = toggle(root, @"Show the magnifier while picking", ACT_LOUPE, 146);
+            g_set_loupe = toggle(root, T("Show the magnifier while picking"), ACT_LOUPE, 146);
             g_set_loupe.state = g_set_loupe_on ? NSControlStateValueOn : NSControlStateValueOff;
-            g_set_loupe.toolTip = @"Off: only the crosshair pointer";
-            g_set_yolo = toggle(root, @"Let agents capture without asking", ACT_YOLO, 176);
+            g_set_loupe.toolTip = T("Off: only the crosshair pointer");
+            g_set_yolo = toggle(root, T("Let agents capture without asking"), ACT_YOLO, 176);
             g_set_yolo.state = g_set_yolo_on ? NSControlStateValueOn : NSControlStateValueOff;
-            g_set_yolo.toolTip = @"Agent requests take the whole screen at once: no card, no picking. Still logged.";
+            g_set_yolo.toolTip = T("Agent requests take the whole screen at once: no card, no picking. Still logged.");
 
-            plain(root, @"After capture", 12, NSFontWeightMedium, head, NSMakeRect(36, 232, 300, 16));
-            g_set_copy = toggle(root, @"Copy to clipboard", ACT_COPY, 256);
-            g_set_save = toggle(root, @"Also save a file every time", ACT_SAVE, 286);
+            plain(root, T("After capture"), 12, NSFontWeightMedium, head, NSMakeRect(36, 232, 300, 16));
+            g_set_copy = toggle(root, T("Copy to clipboard"), ACT_COPY, 256);
+            g_set_save = toggle(root, T("Also save a file every time"), ACT_SAVE, 286);
             g_set_folder = plain(root, @"", 13, NSFontWeightRegular, text, NSMakeRect(58, 322, 250, 18));
-            RedeyeButton *open = quiet(root, @"Open", ACT_OPEN, R, 316);
-            quiet(root, @"Choose…", ACT_CHOOSE, NSMinX(open.frame) - 8, 316);
+            RedeyeButton *open = quiet(root, T("Open"), ACT_OPEN, R, 316);
+            quiet(root, T("Choose…"), ACT_CHOOSE, NSMinX(open.frame) - 8, 316);
 
-            plain(root, @"System", 12, NSFontWeightMedium, head, NSMakeRect(36, 386, 300, 16));
-            g_set_login = toggle(root, @"Start Redeye at login", ACT_LOGIN, 410);
-            g_set_icon = toggle(root, @"Show Redeye in the menu bar", ACT_ICON, 440);
+            plain(root, T("System"), 12, NSFontWeightMedium, head, NSMakeRect(36, 386, 300, 16));
+            g_set_login = toggle(root, T("Start Redeye at login"), ACT_LOGIN, 410);
+            g_set_icon = toggle(root, T("Show Redeye in the menu bar"), ACT_ICON, 440);
             g_set_icon.state = g_set_icon_on ? NSControlStateValueOn : NSControlStateValueOff;
-            g_set_icon.toolTip = @"When hidden, open Redeye again from your launcher to get back to Settings";
+            g_set_icon.toolTip = T("When hidden, open Redeye again from your launcher to get back to Settings");
             g_set_perm = plain(root, @"", 14, NSFontWeightRegular, text, NSMakeRect(36, 476, 300, 20));
-            g_set_allow = quiet(root, @"Open System Settings", ACT_PERMISSION, R, 471);
+            g_set_allow = quiet(root, T("Open System Settings"), ACT_PERMISSION, R, 471);
 
-            quiet(root, @"Show Welcome Guide", ACT_GUIDE, 36 + 170, 534);
+            { RedeyeButton *guide = quiet(root, T("Show Welcome Guide"), ACT_GUIDE, 36 + 170, 534); NSRect gf = guide.frame; gf.origin.x = 32; guide.frame = gf; }
         }
         if (!getenv("REDEYE_ONBOARD_HIDDEN")) {
             g_set.level = NSFloatingWindowLevel;

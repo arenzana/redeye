@@ -2,6 +2,9 @@
 // Save, Mark Up and Close. It can be dragged into another app as a file. It never takes focus,
 // and it stays until it is closed, used, dragged out, or replaced by the next shot.
 #import <AppKit/AppKit.h>
+NSString *redeye_T(const char *english);
+#define T(s) redeye_T(s)
+
 #include <stdint.h>
 
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
@@ -96,6 +99,17 @@ static NSButton *place(NSView *root, NSString *title, SEL action, BOOL main, CGF
     return b;
 }
 
+// The width the window needs for its buttons in the current language, never under 272.
+static CGFloat width_for(NSArray<NSString *> *titles) {
+    CGFloat total = 24 + 8 * (CGFloat)(titles.count - 1) + 12;
+    for (NSString *t in titles) {
+        NSButton *b = redeye_ui_button(nil, NULL, NO);
+        b.title = t;
+        total += b.intrinsicContentSize.width - 12;
+    }
+    return MAX(272, ceil(total));
+}
+
 // Shows the preview for a new shot (replacing any earlier one). `saved` says a file was already
 // written, so the first button offers the folder instead of saving again.
 void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
@@ -116,7 +130,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
                     [NSString stringWithFormat:@"Shot %@.png", [f stringFromDate:NSDate.date]]]];
         [g_png writeToURL:g_file atomically:YES];
 
-        const CGFloat W = 272, H = 216;
+        const CGFloat H = 216, W = width_for(@[saved ? T("Show in Folder") : T("Save"), T("Mark Up"), T("Close")]);
         g_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
                        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                          backing:NSBackingStoreBuffered defer:NO];
@@ -132,11 +146,11 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         RedeyeThumbView *root = [[RedeyeThumbView alloc] initWithFrame:NSMakeRect(0, 0, W, H)];
         g_panel.contentView = root;
         CGFloat y = H - 12 - 28;
-        NSButton *first = saved ? place(root, @"Show in Folder", @selector(reveal:), YES, 12, y, NO)
-                                : place(root, @"Save", @selector(save:), YES, 12, y, NO);
-        place(root, @"Mark Up", @selector(markup:), NO, NSMaxX(first.frame) + 8, y, NO);
-        NSButton *x = place(root, @"Close", @selector(close:), NO, W - 12, y, YES);
-        x.toolTip = @"Close the preview. The shot stays on the clipboard.";
+        NSButton *first = saved ? place(root, T("Show in Folder"), @selector(reveal:), YES, 12, y, NO)
+                                : place(root, T("Save"), @selector(save:), YES, 12, y, NO);
+        place(root, T("Mark Up"), @selector(markup:), NO, NSMaxX(first.frame) + 8, y, NO);
+        NSButton *x = place(root, T("Close"), @selector(close:), NO, W - 12, y, YES);
+        x.toolTip = T("Close the preview. The shot stays on the clipboard.");
 
         // Bottom-left of the screen the pointer is on.
         NSScreen *screen = NSScreen.mainScreen;
@@ -201,7 +215,7 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         [g_image addRepresentation:rep];
         g_file = nil;   // nothing to drag out: the only ways on are the two buttons
 
-        const CGFloat W = 272, H = 216;
+        const CGFloat H = 216, W = width_for(@[T("Share with Agent"), T("Cancel")]);
         g_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
                        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                          backing:NSBackingStoreBuffered defer:NO];
@@ -217,8 +231,8 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         RedeyeThumbView *root = [[RedeyeThumbView alloc] initWithFrame:NSMakeRect(0, 0, W, H)];
         g_panel.contentView = root;
         CGFloat y = H - 12 - 28;
-        place(root, @"Share with Agent", @selector(share:), YES, 12, y, NO);
-        place(root, @"Cancel", @selector(refuse:), NO, W - 12, y, YES);
+        place(root, T("Share with Agent"), @selector(share:), YES, 12, y, NO);
+        place(root, T("Cancel"), @selector(refuse:), NO, W - 12, y, YES);
 
         NSScreen *screen = NSScreen.mainScreen;
         for (NSScreen *sc in NSScreen.screens) if (NSMouseInRect(NSEvent.mouseLocation, sc.frame, NO)) screen = sc;
@@ -229,7 +243,7 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         // the preview, so who is asking and why is on screen with the two choices.
         RedeyeCardView *cardView = nil;
         if (redeye_request_active() && !redeye_request_was_seen()) {
-            redeye_request_footer(@"Nothing is shared until you choose below.");
+            redeye_request_footer(T("Nothing is shared until you choose below."));
             CGFloat cw = redeye_request_card_width(), ch = redeye_request_card_height();
             g_card = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, cw, ch)
                           styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel

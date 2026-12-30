@@ -1,6 +1,9 @@
 // The menu bar item on macOS. It shows state the core gives it and reports which item was chosen;
 // what each choice does is decided in src/app.blood.
 #import <AppKit/AppKit.h>
+NSString *redeye_T(const char *english);
+#define T(s) redeye_T(s)
+
 #import <Carbon/Carbon.h>
 #import <ServiceManagement/ServiceManagement.h>
 #include <stdint.h>
@@ -223,13 +226,13 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
 
         NSMenu *menu = [NSMenu new];
         menu.autoenablesItems = NO;
-        g_area = add(menu, @"Capture Area or Window", ACT_AREA);
-        add(menu, @"Capture Whole Screen", ACT_SCREEN);
+        g_area = add(menu, T("Capture Area or Window"), ACT_AREA);
+        add(menu, T("Capture Whole Screen"), ACT_SCREEN);
         [menu addItem:NSMenuItem.separatorItem];
         // Shown only while the screen recording permission is missing.
-        g_perm = add(menu, @"Allow Screen Recording…", ACT_PERMISSION);
-        add(menu, @"Open Folder", ACT_OPEN);
-        NSMenuItem *settings = add(menu, @"Settings…", ACT_SETTINGS);
+        g_perm = add(menu, T("Allow Screen Recording…"), ACT_PERMISSION);
+        add(menu, T("Open Folder"), ACT_OPEN);
+        NSMenuItem *settings = add(menu, T("Settings…"), ACT_SETTINGS);
         settings.keyEquivalent = @",";
         [menu addItem:NSMenuItem.separatorItem];
         g_redeye_version = [[NSString alloc] initWithBytes:version length:len encoding:NSUTF8StringEncoding];
@@ -237,7 +240,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
                                                        action:nil keyEquivalent:@""];
         about.enabled = NO;
         [menu addItem:about];
-        add(menu, @"Quit Redeye", ACT_QUIT);
+        add(menu, T("Quit Redeye"), ACT_QUIT);
         g_item.menu = menu;
 
         EventTypeSpec spec = { kEventClassKeyboard, kEventHotKeyPressed };
@@ -279,6 +282,10 @@ void redeye_menu_flash(const uint8_t *text, size_t len) {
     @autoreleasepool {
         NSString *t = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
         if (!t || !g_item) return;
+        // The core speaks English: a whole message, or a capture report ending in these words.
+        t = redeye_T(t.UTF8String);
+        t = [t stringByReplacingOccurrencesOfString:@", copied" withString:T(", copied")];
+        t = [t stringByReplacingOccurrencesOfString:@", saved" withString:T(", saved")];
         g_item.button.title = [NSString stringWithFormat:@" %@", t];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             g_item.button.title = @"";
@@ -304,8 +311,8 @@ int64_t redeye_choose_folder(uint8_t *out, size_t cap) {
         panel.canChooseDirectories = YES;
         panel.canChooseFiles = NO;
         panel.canCreateDirectories = YES;
-        panel.prompt = @"Save Here";
-        panel.message = @"Where should Redeye save screenshots?";
+        panel.prompt = T("Save Here");
+        panel.message = T("Where should Redeye save screenshots?");
         panel.level = NSFloatingWindowLevel;
         [NSApp activateIgnoringOtherApps:YES];
         [panel orderFrontRegardless];

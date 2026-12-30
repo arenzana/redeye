@@ -50,6 +50,7 @@ pub extern service Host {
     fn shortcut_set(spec: [u8]) -> i32 = "redeye_shortcut_set"
     fn shortcut_take(mut out: [u8]) -> i64 = "redeye_shortcut_take"
     /// Linux: asks the Redeye already running in this session to do an action. 1 when it took it.
+    fn lang(code: [u8]) = "redeye_lang_init"
     fn handoff(action: u32) -> i32 = "redeye_handoff"
 }
 

@@ -2,6 +2,9 @@
 // the pointer while the person picks. What the agent says about itself is labeled as said; what
 // Redeye found out by looking at the calling process is labeled as seen.
 #import <AppKit/AppKit.h>
+NSString *redeye_T(const char *english);
+#define T(s) redeye_T(s)
+
 #include <libproc.h>
 #include <stdint.h>
 #include <string.h>
@@ -39,7 +42,7 @@ static NSString *caller_chain(void) {
         if (name.length && ![names.lastObject isEqualToString:name]) [names addObject:name];
         pid = (pid_t)info.pbi_ppid;
     }
-    return names.count ? [names componentsJoinedByString:@"  ‹  "] : @"unknown";
+    return names.count ? [names componentsJoinedByString:@"  ‹  "] : T("unknown");
 }
 
 static NSString *folder(void) {
@@ -98,18 +101,18 @@ static CGFloat card(NSPoint o, BOOL draw) {
         last = h; } while (0)
     CGFloat last = 0;
 
-    NSString *who = g_agent.length ? g_agent : @"A program";
-    TEXT(@"SCREENSHOT REQUEST", [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold], red, cut, 14, 0, inner);
+    NSString *who = g_agent.length ? g_agent : T("A program");
+    TEXT(T("SCREENSHOT REQUEST"), [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold], red, cut, 14, 0, inner);
     y += last + 6;
-    TEXT(([NSString stringWithFormat:@"%@ wants to see", who]), [NSFont systemFontOfSize:13 weight:NSFontWeightRegular], soft, cut, 18, 0, inner);
+    TEXT(([NSString stringWithFormat:T("%@ wants to see"), who]), [NSFont systemFontOfSize:13 weight:NSFontWeightRegular], soft, cut, 18, 0, inner);
     y += last + 3;
-    NSString *want = g_want.length ? g_want : @"part of your screen (it did not say what)";
+    NSString *want = g_want.length ? g_want : T("part of your screen (it did not say what)");
     TEXT(want, [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold], white, wrap, 62, 0, inner);
     y += last + 12;
 
-    TEXT(@"Why", [NSFont systemFontOfSize:11 weight:NSFontWeightMedium], dim, cut, 14, 0, inner);
+    TEXT(T("Why"), [NSFont systemFontOfSize:11 weight:NSFontWeightMedium], dim, cut, 14, 0, inner);
     y += last + 3;
-    NSString *why = g_reason.length ? g_reason : @"No reason given";
+    NSString *why = g_reason.length ? g_reason : T("No reason given");
     TEXT(why, [NSFont systemFontOfSize:13 weight:NSFontWeightRegular], g_reason.length ? white : soft, wrap, 70, 0, inner);
     y += last + 12;
 
@@ -120,23 +123,28 @@ static CGFloat card(NSPoint o, BOOL draw) {
     NSFont *lab = [NSFont systemFontOfSize:11 weight:NSFontWeightRegular];
     NSFont *val = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
     NSArray<NSArray<NSString *> *> *rows = @[
-        @[@"Started by", caller_chain()],
-        @[@"Folder", folder()],
-        @[@"Session", g_session.length ? g_session : @"not given"],
+        @[T("Started by"), caller_chain()],
+        @[T("Folder"), folder()],
+        @[T("Session"), g_session.length ? g_session : T("not given")],
     ];
+    // The label column is as wide as the longest label in this language.
+    CGFloat col = 0;
+    for (NSArray<NSString *> *row in rows)
+        col = MAX(col, ceil([row[0] sizeWithAttributes:@{ NSFontAttributeName: lab }].width));
+    col += 14;
     for (NSArray<NSString *> *row in rows) {
-        TEXT(row[0], lab, dim, cut, 15, 0, 74);
-        TEXT(row[1], val, soft, cut, 15, 78, inner - 78);
+        TEXT(row[0], lab, dim, cut, 15, 0, col - 4);
+        TEXT(row[1], val, soft, cut, 15, col, inner - col);
         y += last + 5;
     }
     y += 3;
-    TEXT(@"Agent, request and session are what it says. Started by and folder are what Redeye sees.",
+    TEXT(T("Agent, request and session are what it says. Started by and folder are what Redeye sees."),
          [NSFont systemFontOfSize:10 weight:NSFontWeightRegular], dim, wrap, 30, 0, inner);
     y += last + 12;
 
     if (draw) { [rgb(0.165, 0.176, 0.2) setFill]; NSRectFill(NSMakeRect(o.x + kPad, y, inner, 1)); }
     y += 10;
-    TEXT((g_footer ?: @"Drag or click to share only that.  Esc to refuse."), [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], white, cut, 16, 0, inner);
+    TEXT((g_footer ?: T("Drag or click to share only that.  Esc to refuse.")), [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], white, cut, 16, 0, inner);
     y += last + kPad;
     #undef TEXT
     return y - o.y;

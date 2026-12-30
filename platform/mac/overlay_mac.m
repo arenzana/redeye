@@ -2,6 +2,9 @@
 // captured before it opened. It draws what the core tells it to and reports raw input; the rules
 // (what a drag, a click or a key means) live in src/selection.blood.
 #import <AppKit/AppKit.h>
+NSString *redeye_T(const char *english);
+#define T(s) redeye_T(s)
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,7 +127,7 @@ void redeye_request_mark_seen(void);
     }
 
     // Key hints.
-    NSString *hint = @"Drag an area     Click a window     Space  whole screen     Esc or right click  cancel";
+    NSString *hint = T("Drag an area     Click a window     Space  whole screen     Esc or right click  cancel");
     NSDictionary *attrs = @{
         NSFontAttributeName: [NSFont systemFontOfSize:13],
         NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.835 green:0.843 blue:0.863 alpha:1],
