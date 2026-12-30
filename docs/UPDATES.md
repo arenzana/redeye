@@ -1,10 +1,43 @@
 # Updates
 
-Not built. This is what self-updating needs, modeled on how
-[Switchblade](https://github.com/anomalyco/switchblade) does it (its `src/updater/` and
-`libs/switchblade_host/mac/update_mac.m`).
+Redeye updates itself on macOS. Windows and Linux do not yet; the plan for them is below.
 
-## Where it stands (30 Dec 2026)
+## How it works (macOS, built)
+
+- **Where updates come from:** GitHub Releases. Each release carries the zipped app and a small
+  `update.toml` that names the version, the download and its SHA-256. Redeye reads
+  `https://github.com/arenzana/redeye/releases/latest/download/update.toml`, so publishing a
+  release is all it takes. A pre-release is not "latest" and is never offered.
+- **When:** about 90 seconds after starting, then every six hours, and only while idle. The menu
+  has **Check for Updates…** for doing it now.
+- **What is checked before anything is replaced:** the SHA-256 from the manifest; that the new app
+  is validly signed by the same developer team and has the same identifier as the running copy;
+  that macOS accepts it as notarized; that its version is the one the manifest names and is
+  higher than the running one. Any failure leaves the installed copy untouched.
+- **Installing:** unpack next to the app, swap the bundle in one step, relaunch. Same signer
+  means the screen recording permission carries over.
+- **Who updates:** a signed app bundle in a folder it can write to. A copy built inside a source
+  checkout, or the bare command line binary, does not update itself.
+- **Turning it off:** `auto_update = false` in `config.toml`. Check for Updates… still works.
+
+Making a release's update file:
+
+```sh
+REDEYE_SIGN_ID="Developer ID Application: ..." scripts/bundle-macos.sh
+REDEYE_NOTARY_KEY=AuthKey.p8 REDEYE_NOTARY_KEY_ID=... REDEYE_NOTARY_ISSUER=... scripts/update-zip-macos.sh
+```
+
+It prints the three `update.toml` lines. Attach the zip and `update.toml` to the release.
+
+Tested (30 Dec 2026) against a local server with `REDEYE_UPDATE_URL`: a 0.1.0 copy updated itself
+to 0.2.0 and relaunched; a wrong checksum, a version that did not match the manifest, an app
+re-signed by someone else and a missing download were each refused.
+
+Not built yet: a signature on the manifest itself (today its authenticity rests on HTTPS to
+GitHub plus the signer check on the app), staged rollout, a "what changed" note, a Settings
+checkbox, Windows and Linux.
+
+## Background and the plan for Windows and Linux
 
 - **macOS:** the author has a Developer ID certificate, and official Mac builds are signed and
   notarized, so they can update themselves. A copy someone compiles and signs themselves updates by

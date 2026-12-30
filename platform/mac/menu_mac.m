@@ -11,7 +11,7 @@ NSString *redeye_T(const char *english);
 enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5,
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_SHORTCUT = 12,
-    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
+    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20,
 };
 
 void redeye_settings_state(int32_t copy, int32_t save, int32_t login, int32_t allowed, NSString *folder);
@@ -224,6 +224,12 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         g_item.button.imagePosition = NSImageLeft;
         g_item.button.toolTip = @"Redeye";
 
+        // Look for a new version shortly after starting, then every six hours. Only when idle:
+        // a tick that arrives during a capture is dropped and the next one tries again.
+        NSTimeInterval first = getenv("REDEYE_UPDATE_URL") ? 5 : 90;
+        [NSTimer scheduledTimerWithTimeInterval:first repeats:NO block:^(NSTimer *t) { redeye_post_action(ACT_UPDATE_TICK, 1); }];
+        [NSTimer scheduledTimerWithTimeInterval:6 * 3600 repeats:YES block:^(NSTimer *t) { redeye_post_action(ACT_UPDATE_TICK, 1); }];
+
         NSMenu *menu = [NSMenu new];
         menu.autoenablesItems = NO;
         g_area = add(menu, T("Capture Area or Window"), ACT_AREA);
@@ -240,6 +246,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
                                                        action:nil keyEquivalent:@""];
         about.enabled = NO;
         [menu addItem:about];
+        add(menu, T("Check for Updates…"), ACT_UPDATE_NOW);
         add(menu, T("Quit Redeye"), ACT_QUIT);
         g_item.menu = menu;
 

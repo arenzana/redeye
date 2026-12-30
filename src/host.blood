@@ -50,6 +50,9 @@ pub extern service Host {
     fn shortcut_set(spec: [u8]) -> i32 = "redeye_shortcut_set"
     fn shortcut_take(mut out: [u8]) -> i64 = "redeye_shortcut_take"
     /// Linux: asks the Redeye already running in this session to do an action. 1 when it took it.
+    fn update_platform(mut out: [u8]) -> i64 = "redeye_update_platform"
+    fn http_get(url: [u8], mut out: [u8]) -> i64 = "redeye_http_get"
+    fn update_install(url: [u8], sha256: [u8], version: [u8]) -> i32 = "redeye_update_install"
     fn lang(code: [u8]) = "redeye_lang_init"
     fn handoff(action: u32) -> i32 = "redeye_handoff"
 }

@@ -19,6 +19,8 @@ const ACT_THUMB_SAVE: u32 = 16
 const ACT_LOUPE: u32 = 17
 const FLAG_MAGNIFIER: u32 = 1
 const ACT_AGENTS_FREE: u32 = 18
+const ACT_UPDATE_TICK: u32 = 19
+const ACT_UPDATE_NOW: u32 = 20
 const FLAG_AGENTS_FREE: u32 = 2
 const ONB_BASE: u32 = 100
 
@@ -222,6 +224,10 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         }
         else if act == ACT_LOUPE { s.magnifier = !s.magnifier; store_settings(s); Host.settings_flag(FLAG_MAGNIFIER, if s.magnifier { 1 } else { 0 }) }
         else if act == ACT_AGENTS_FREE { s.agents_free = !s.agents_free; store_settings(s); Host.settings_flag(FLAG_AGENTS_FREE, if s.agents_free { 1 } else { 0 }) }
+        else if act == ACT_UPDATE_TICK || act == ACT_UPDATE_NOW {
+            let manual = act == ACT_UPDATE_NOW
+            if (manual || s.auto_update) && update_step(manual) { Host.relaunch() }
+        }
         else if act == ACT_ICON { s.icon = !s.icon; store_settings(s); Host.menu_icon(if s.icon { 1 } else { 0 }) }
         else if act == ACT_SHORTCUT {
             let buf: Vec<u8> = Vec.filled(96u64, 0u8)

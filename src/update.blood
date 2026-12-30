@@ -1,0 +1,101 @@
+namespace redeye
+
+/// Where the update manifest lives: a small text file attached to the latest GitHub release,
+/// next to the downloads it describes. Pre-releases are not "latest", so they are not offered.
+const UPDATE_URL: str = "https://github.com/arenzana/redeye/releases/latest/download/update.toml"
+
+/// What the manifest says about one system's download.
+pub struct Update { version: str, url: str, sha256: str }
+
+fn version_part(v: str, index: u64) -> u32 {
+    let parts = v.split(".")
+    if index >= parts.len() { return 0 }
+    // "2-beta" counts as 2.
+    let p = parts[index].clone()
+    let dash = p.find("-") ?? p.len()
+    std.num.parse_u32(p[0..dash]) ?? 0u32
+}
+
+/// Whether `remote` is a later version than `local` (numbers compared part by part).
+pub fn is_newer(remote: str, local: str) -> bool {
+    let i: u64 = 0
+    while i < 3 {
+        let a = version_part(remote, i)
+        let b = version_part(local, i)
+        if a > b { return true }
+        if a < b { return false }
+        i += 1
+    }
+    false
+}
+
+/// Reads the manifest for `platform` (such as "macos_arm64"). The manifest is plain `key = "value"`
+/// lines: `version`, then `<platform>_url` and `<platform>_sha256`.
+pub fn parse_update(text: str, platform: str) -> Update {
+    let u = Update { version: "", url: "", sha256: "" }
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        let at = t.find("=") ?? std.u64.MAX
+        if at == std.u64.MAX { continue }
+        let k = t[0..at].trim()
+        let v = toml_value(t[at + 1..t.len()]).clone()
+        if k == "version" { u.version = v }
+        else if k == "${platform}_url" { u.url = v }
+        else if k == "${platform}_sha256" { u.sha256 = v }
+    }
+    u
+}
+
+/// One update pass. Returns true when a new version is in place and Redeye should relaunch.
+/// `manual` says the person asked, so every outcome is reported; otherwise only an update is.
+pub fn update_step(manual: bool) -> bool needs { Host, std.sys.Env, std.sys.Fs } {
+    let pbuf: Vec<u8> = Vec.filled(64u64, 0u8)
+    let pn = Host.update_platform(mut pbuf)
+    if pn <= 0 {
+        if manual { Host.menu_flash(std.bytes.of_str("This copy does not update itself")) }
+        return false
+    }
+    let platform = (std.text.from_utf8(pbuf.slice(0, pn.to_u64())) ?? "").clone()
+    let over = std.os.env("REDEYE_UPDATE_URL") ?? ""
+    let url = if over.is_empty() { UPDATE_URL } else { over }
+    let buf: Vec<u8> = Vec.filled(16384u64, 0u8)
+    let n = Host.http_get(std.bytes.of_str(url), mut buf)
+    if n <= 0 {
+        note("update check: no answer from ${url}")
+        if manual { Host.menu_flash(std.bytes.of_str("Could not check for updates")) }
+        return false
+    }
+    let u = parse_update(std.text.from_utf8(buf.slice(0, n.to_u64())) ?? "", platform)
+    if u.url.is_empty() || u.sha256.is_empty() || !is_newer(u.version, VERSION) {
+        if manual { Host.menu_flash(std.bytes.of_str("Redeye is up to date")) }
+        return false
+    }
+    Host.menu_flash(std.bytes.of_str("Updating Redeye"))
+    Host.menu_settle()
+    let rc = Host.update_install(std.bytes.of_str(u.url), std.bytes.of_str(u.sha256), std.bytes.of_str(u.version))
+    if rc != 0 {
+        note("update to ${u.version} failed with code ${rc}")
+        Host.menu_flash(std.bytes.of_str("The update could not be installed"))
+        return false
+    }
+    note("updated to ${u.version}")
+    true
+}
+
+test "versions compare by number" {
+    assert is_newer("0.2.0", "0.1.0")
+    assert is_newer("0.10.0", "0.9.9")
+    assert is_newer("1.0.0", "0.99.99")
+    assert !is_newer("0.1.0", "0.1.0")
+    assert !is_newer("0.1.0", "0.2.0")
+    assert is_newer("0.2.1-beta", "0.2.0")
+}
+
+test "the manifest gives this system's download" {
+    let m = "# Redeye updates\nversion = \"0.2.0\"\nmacos_arm64_url = \"https://example.org/a.zip\"\nmacos_arm64_sha256 = \"abc\"\nlinux_x86_64_url = \"https://example.org/l.tgz\"\n"
+    let u = parse_update(m, "macos_arm64")
+    assert u.version == "0.2.0" && u.url == "https://example.org/a.zip" && u.sha256 == "abc"
+    let l = parse_update(m, "linux_x86_64")
+    assert l.url == "https://example.org/l.tgz" && l.sha256 == ""
+}

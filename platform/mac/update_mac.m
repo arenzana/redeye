@@ -1,0 +1,143 @@
+// Self-update on macOS. The core decides when (src/update.blood); this file fetches, checks and
+// installs. An update is installed only when it is a valid, notarized app signed by the same
+// team as the copy that is running, with the same identifier and a higher version.
+#import <AppKit/AppKit.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <Security/Security.h>
+#include <stdint.h>
+#include <string.h>
+
+static NSString *text_of(const uint8_t *p, size_t n) {
+    return n ? ([[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"") : @"";
+}
+
+static NSData *fetch(NSString *address, NSTimeInterval timeout) {
+    NSURL *url = [NSURL URLWithString:address];
+    if (!url) return nil;
+    NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    cfg.timeoutIntervalForRequest = timeout;
+    cfg.timeoutIntervalForResource = timeout * 4;
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    __block NSData *got = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [[[NSURLSession sessionWithConfiguration:cfg] dataTaskWithURL:url
+        completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            NSInteger status = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 200;
+            if (!e && d && status == 200) got = d;
+            dispatch_semaphore_signal(done);
+        }] resume];
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * 5 * NSEC_PER_SEC)));
+    return got;
+}
+
+// The signing team and identifier of a bundle, or nil when it is not validly signed.
+static NSDictionary *signer(NSURL *bundle) {
+    SecStaticCodeRef code = NULL;
+    if (SecStaticCodeCreateWithPath((__bridge CFURLRef)bundle, kSecCSDefaultFlags, &code) != errSecSuccess) return nil;
+    NSDictionary *out = nil;
+    if (SecStaticCodeCheckValidity(code, kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode, NULL) == errSecSuccess) {
+        CFDictionaryRef info = NULL;
+        if (SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) == errSecSuccess && info) {
+            NSDictionary *d = CFBridgingRelease(info);
+            NSString *team = d[(__bridge NSString *)kSecCodeInfoTeamIdentifier];
+            NSString *ident = d[(__bridge NSString *)kSecCodeInfoIdentifier];
+            if (team.length && ident.length) out = @{ @"team": team, @"id": ident };
+        }
+    }
+    CFRelease(code);
+    return out;
+}
+
+static int run(NSString *tool, NSArray<NSString *> *args) {
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:tool];
+    t.arguments = args;
+    t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+    t.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (![t launchAndReturnError:nil]) return -1;
+    [t waitUntilExit];
+    return t.terminationStatus;
+}
+
+// Which download this copy takes, or nothing when it does not update itself: not an app bundle,
+// not signed by a developer team, somewhere it cannot write, or a build inside a source checkout.
+int64_t redeye_update_platform(uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSString *bundle = NSBundle.mainBundle.bundlePath;
+        if (![bundle.pathExtension isEqualToString:@"app"]) return 0;
+        if (!getenv("REDEYE_UPDATE_URL")) {
+            NSString *up = bundle.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+            if ([NSFileManager.defaultManager fileExistsAtPath:[up stringByAppendingPathComponent:@".git"]]) return 0;
+        }
+        if (![NSFileManager.defaultManager isWritableFileAtPath:bundle.stringByDeletingLastPathComponent]) return 0;
+        if (!signer(NSBundle.mainBundle.bundleURL)) return 0;
+#if defined(__arm64__)
+        const char *name = "macos_arm64";
+#else
+        const char *name = "macos_x86_64";
+#endif
+        size_t n = strlen(name);
+        if (n > cap) return 0;
+        memcpy(out, name, n);
+        return (int64_t)n;
+    }
+}
+
+// Fetches a small text file. Returns its length, 0 when it could not be fetched, -1 when it
+// does not fit.
+int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSData *d = fetch(text_of(url, url_n), 8);
+        if (!d.length) return 0;
+        if (d.length > cap) return -1;
+        memcpy(out, d.bytes, d.length);
+        return (int64_t)d.length;
+    }
+}
+
+// Downloads the zipped app, checks it and puts it in place of the running one. The caller
+// relaunches on 0. 1 download, 2 checksum, 3 unpack, 4 signature or identity, 5 not notarized,
+// 6 version, 7 could not replace.
+int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
+                              const uint8_t *version, size_t version_n) {
+    @autoreleasepool {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSData *zip = fetch(text_of(url, url_n), 30);
+        if (!zip.length) return 1;
+
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(zip.bytes, (CC_LONG)zip.length, digest);
+        NSMutableString *hex = [NSMutableString string];
+        for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+        if (![hex isEqualToString:text_of(sha, sha_n).lowercaseString]) return 2;
+
+        NSURL *me = NSBundle.mainBundle.bundleURL;
+        // Unpack next to the app, so the swap stays on one volume.
+        NSURL *work = [fm URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask
+                        appropriateForURL:me create:YES error:nil];
+        if (!work) return 3;
+        NSURL *zipFile = [work URLByAppendingPathComponent:@"update.zip"];
+        if (![zip writeToURL:zipFile atomically:YES]) return 3;
+        if (run(@"/usr/bin/ditto", @[@"-x", @"-k", zipFile.path, work.path]) != 0) { [fm removeItemAtURL:work error:nil]; return 3; }
+        NSURL *fresh = [work URLByAppendingPathComponent:me.lastPathComponent];
+        if (![fm fileExistsAtPath:fresh.path]) { [fm removeItemAtURL:work error:nil]; return 3; }
+
+        NSDictionary *mine = signer(me), *theirs = signer(fresh);
+        if (!mine || !theirs || ![mine[@"team"] isEqualToString:theirs[@"team"]] ||
+            ![mine[@"id"] isEqualToString:theirs[@"id"]]) { [fm removeItemAtURL:work error:nil]; return 4; }
+        if (run(@"/usr/sbin/spctl", @[@"-a", @"-t", @"exec", fresh.path]) != 0) { [fm removeItemAtURL:work error:nil]; return 5; }
+
+        NSString *have = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"0";
+        NSString *got = [NSBundle bundleWithURL:fresh].infoDictionary[@"CFBundleShortVersionString"] ?: @"0";
+        if (![got isEqualToString:text_of(version, version_n)] ||
+            [got compare:have options:NSNumericSearch] != NSOrderedDescending) { [fm removeItemAtURL:work error:nil]; return 6; }
+
+        // Swap. The old bundle is kept beside the new one until the swap has succeeded.
+        NSURL *result = nil;
+        NSError *err = nil;
+        BOOL ok = [fm replaceItemAtURL:me withItemAtURL:fresh backupItemName:@"Redeye.previous.app"
+                               options:0 resultingItemURL:&result error:&err];
+        [fm removeItemAtURL:work error:nil];
+        return ok ? 0 : 7;
+    }
+}

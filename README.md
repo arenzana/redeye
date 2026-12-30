@@ -60,6 +60,7 @@ copy = true                   # put every shot on the clipboard
 save = true                   # also write every shot to a file
 folder = "~/Dropbox/Screenshots"   # empty = ~/Pictures/Redeye
 magnifier = true              # false: only the crosshair pointer while picking
+auto_update = true            # macOS: install new versions by themselves
 agents_capture_without_asking = false   # true: agent requests take the whole screen, no card, no picking
 agents_never = ["1Password", "Bitwarden", "Keychain Access", "Passwords"]   # apps agents never get
 menu_bar_icon = true          # false hides it; open Redeye again to reach Settings
@@ -86,6 +87,13 @@ then type a new one), copy to the clipboard, save a file every time and where, s
 The menu bar icon can be hidden; opening Redeye again from a launcher brings Settings back.
 
 <img src="docs/assets/settings.png" alt="Settings" width="520">
+
+### Updates
+
+On macOS the app updates itself from [GitHub Releases](https://github.com/arenzana/redeye/releases):
+it checks a few times a day, verifies the download (checksum, same developer signature,
+notarized) and relaunches. `auto_update = false` turns that off; **Check for Updates…** in the menu
+checks on demand. Details in [docs/UPDATES.md](docs/UPDATES.md). Windows and Linux: not yet.
 
 ### Languages
 

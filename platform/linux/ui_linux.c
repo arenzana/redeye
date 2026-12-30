@@ -1950,3 +1950,10 @@ int32_t redeye_login_set(int32_t on) {
 // Global shortcuts belong to the compositor on Wayland: Settings shows the line to add there.
 int32_t redeye_shortcut_set(const uint8_t *spec, size_t len) { (void)spec; (void)len; return 0; }
 int64_t redeye_shortcut_take(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+
+// Self-update is built for macOS first. Here Redeye does not update itself yet.
+int64_t redeye_update_platform(uint8_t *out, size_t cap) { (void)out; (void)cap; return 0; }
+int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) { (void)url; (void)url_n; (void)out; (void)cap; return 0; }
+int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n, const uint8_t *version, size_t version_n) {
+    (void)url; (void)url_n; (void)sha; (void)sha_n; (void)version; (void)version_n; return 1;
+}
