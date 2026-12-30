@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Redeye: screenshots, without accounts</title>
-<meta name="description" content="Screenshots, without accounts. An open-source screenshot tool for macOS, Windows and Linux: no sign-in, no cloud, nothing leaves your computer.">
+<title>Redeye: screenshots, without accounts. For you and your agents.</title>
+<meta name="description" content="Screenshots, without accounts. For you and your agents. An open-source screenshot tool for macOS, Windows and Linux: no sign-in, no cloud, and AI agents see only what you pick.">
 <meta property="og:title" content="Redeye">
-<meta property="og:description" content="Screenshots, without accounts. Open source, for macOS, Windows and Linux.">
+<meta property="og:description" content="Screenshots, without accounts. For you and your agents. Open source, for macOS, Windows and Linux.">
 <meta property="og:image" content="https://arenzana.github.io/redeye/img/icon.png">
 <link rel="icon" href="favicon.png">
 <style>
@@ -26,7 +26,8 @@ nav{display:flex;gap:26px;font-size:15px}
 nav a{text-decoration:none;color:var(--soft)}
 nav a:hover{color:var(--text)}
 h1,h2,h3{color:var(--text);margin:0;font-weight:600;letter-spacing:-0.02em}
-h1{font-size:clamp(40px,6.2vw,76px);line-height:1.03;max-width:12ch}
+h1{font-size:clamp(40px,6.2vw,76px);line-height:1.03;max-width:14ch}
+h1 span{display:block;color:var(--red)}
 h2{font-size:clamp(28px,3.4vw,40px);line-height:1.15}
 h3{font-size:19px;letter-spacing:-0.01em}
 .lede{font-size:clamp(18px,2vw,21px);max-width:54ch;margin:24px 0 0}
@@ -121,6 +122,7 @@ footer{border-top:1px solid var(--line);padding:38px 0 60px;font-size:14.5px;col
     <a class="brand" href="./"><img src="img/mark.svg" alt="">Redeye</a>
     <nav>
       <a class="hide" href="#how">How it works</a>
+      <a class="hide" href="#agents">Agents</a>
       <a class="hide" href="#config">Configuration</a>
       <a href="#download">Download</a>
       <a href="https://github.com/arenzana/redeye">GitHub</a>
@@ -130,8 +132,8 @@ footer{border-top:1px solid var(--line);padding:38px 0 60px;font-size:14.5px;col
   <main>
   <div class="hero">
     <div>
-      <h1>Screenshots, without accounts.</h1>
-      <p class="lede">No sign-in, no cloud, no subscription. Press a shortcut, pick an area or a window, and the shot is on your clipboard. It stays on your computer unless you put it somewhere else.</p>
+      <h1>Screenshots, without accounts. <span>For you and your agents.</span></h1>
+      <p class="lede">No sign-in, no cloud, no subscription. Press a shortcut, pick an area or a window, and the shot is on your clipboard. When an AI agent needs to see your screen, it asks, and you pick what it gets.</p>
       <div class="cta">
         <a class="btn main" id="primary" href="#download">Download Redeye <small>0.1.0</small></a>
         <a class="btn" href="https://github.com/arenzana/redeye">Source on GitHub</a>
@@ -189,6 +191,29 @@ footer{border-top:1px solid var(--line);padding:38px 0 60px;font-size:14.5px;col
     </div>
   </section>
 
+  <section id="agents">
+    <div class="split" style="align-items:start">
+      <div>
+        <p class="eyebrow">For agents</p>
+        <h2>Your agent asks. You pick what it sees.</h2>
+        <p class="sub">Coding and desktop agents take screenshots by calling the system tool under a blanket permission: you do not know what was captured and cannot limit it. Redeye gives them a better route. The agent says what it needs, the screen freezes, and you choose the area or window.</p>
+        <ul class="plain">
+          <li>A cancel is a no. The agent does not ask again or go around you.</li>
+          <li>Only what answers the question, not the whole screen.</li>
+          <li>Everything stays on your computer. No account on either side.</li>
+        </ul>
+        <p class="note">Works today through the <a href="https://github.com/arenzana/redeye/blob/main/integrations/skill/redeye/SKILL.md">agent skill</a>. Per-agent permissions, a never-capture list, a log and an MCP server are <a href="https://github.com/arenzana/redeye/blob/main/docs/AI.md">designed and not built yet</a>.</p>
+      </div>
+      <div>
+<pre><span class="c"># what the agent runs</span>
+redeye area --no-copy --out shot.png
+
+<span class="c"># you drag an area, click a window, or press Esc</span>
+<span class="c"># Esc: no file is written, and the agent stops there</span></pre>
+      </div>
+    </div>
+  </section>
+
   <section id="config">
     <div class="split" style="align-items:start">
       <div>
@@ -227,6 +252,8 @@ footer{border-top:1px solid var(--line);padding:38px 0 60px;font-size:14.5px;col
         <tr><td>Clipboard and save to folder</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
         <tr><td>Menu bar or tray app, Settings, shortcut</td><td>Yes</td><td>Yes</td><td class="no">Not yet: command line and a compositor keybind</td></tr>
         <tr><td>Corner preview</td><td>Yes</td><td class="no">Not yet</td><td class="no">Not yet</td></tr>
+        <tr><td>Agent skill: the agent asks, you pick</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+        <tr><td>Agent permissions, never-capture list, log, MCP server</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
         <tr><td>Signed build</td><td>Developer ID, notarized</td><td class="no">Not signed: SmartScreen will warn</td><td class="no">Not applicable</td></tr>
         <tr><td>Mark-up editor, pin, history, text capture, self-update</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
       </tbody>

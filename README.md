@@ -1,8 +1,11 @@
 # Redeye
 
-Screenshots, without accounts. No sign-in, no cloud, no subscription: one capture mode, the shot
-already on your clipboard, a preview in the corner for everything else. For macOS, Windows and
-Linux, written in [Blood](https://blood-lang.org).
+**Screenshots, without accounts. For you and your agents.**
+
+No sign-in, no cloud, no subscription: one capture mode, the shot already on your clipboard, a
+preview in the corner for everything else. When an AI agent needs to see your screen, it asks and
+you pick what it gets ([skill](integrations/skill/redeye/SKILL.md), [design](docs/AI.md)). For
+macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 
 **[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.1.0](https://github.com/arenzana/redeye/releases/tag/v0.1.0)
 
