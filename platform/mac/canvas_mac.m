@@ -378,6 +378,10 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
         t.executableURL = [NSURL fileURLWithPath:exe];
         t.arguments = [s componentsSeparatedByString:@"\n"];
         t.standardInput = NSFileHandle.fileHandleWithNullDevice;
+        // Nobody reads what this copy prints, so it hands its messages back (redeye_tell).
+        NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+        env[@"REDEYE_FROM_APP"] = @"1";
+        t.environment = env;
         return [t launchAndReturnError:nil] ? 0 : 1;
     }
 }
@@ -391,13 +395,16 @@ static CFStringRef port_name(void) {
 }
 
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
-enum { ACT_AREA = 1, ACT_SHOW = 26 };
+enum { ACT_AREA = 1, ACT_SCROLL = 24, ACT_SHOW = 26, ACT_ASK_SCREEN = 27, MSG_TELL = 100 };
+void redeye_menu_flash(const uint8_t *text, size_t len);
 
 // Only what leaves the choice with the person, or shows them something. A whole-screen capture is not
 // accepted: it would let a program without the screen recording grant borrow Redeye's.
 static CFDataRef on_message(CFMessagePortRef port, SInt32 id, CFDataRef data, void *info) {
-    (void)port; (void)data; (void)info;
-    if (id == ACT_AREA || id == ACT_SHOW) redeye_post_action((uint32_t)id, 0);
+    (void)port; (void)info;
+    if (id == ACT_AREA || id == ACT_SCROLL || id == ACT_ASK_SCREEN || id == ACT_SHOW) redeye_post_action((uint32_t)id, 0);
+    else if (id == MSG_TELL && data && CFDataGetLength(data) > 0 && CFDataGetLength(data) < 400)
+        redeye_menu_flash(CFDataGetBytePtr(data), (size_t)CFDataGetLength(data));
     return NULL;
 }
 
@@ -411,14 +418,67 @@ void redeye_handoff_listen(void) {
     CFRelease(src);
 }
 
-// 1 when the running app took the action, 0 when there is none (or it does not take this one).
-int32_t redeye_handoff(uint32_t action) {
-    if (action != ACT_AREA && action != ACT_SHOW) return 0;
+static CFMessagePortRef app_port(void) {
     CFStringRef name = port_name();
     CFMessagePortRef p = CFMessagePortCreateRemote(NULL, name);
     CFRelease(name);
-    if (!p) return 0;
-    SInt32 rc = CFMessagePortSendRequest(p, (SInt32)action, NULL, 1, 0, NULL, NULL);
-    CFRelease(p);
-    return rc == kCFMessagePortSuccess ? 1 : 0;
+    return p;
+}
+
+// Opens the app and waits until it listens. macOS judges a command by the program that started it,
+// so one started by a launcher without the screen recording grant can only work through the app.
+static CFMessagePortRef start_app(void) {
+    NSBundle *b = NSBundle.mainBundle;
+    if (![b.bundlePath hasSuffix:@".app"]) return NULL;
+    NSWorkspaceOpenConfiguration *c = [NSWorkspaceOpenConfiguration configuration];
+    c.activates = NO;
+    c.addsToRecentItems = NO;
+    c.createsNewApplicationInstance = YES;   // this command is itself a running copy of the app
+    c.arguments = @[@"app"];
+    const char *home = getenv("HOME");
+    NSMutableDictionary *env = [NSMutableDictionary dictionaryWithObject:@"1" forKey:@"REDEYE_QUIET_START"];
+    if (home) env[@"HOME"] = @(home);
+    // Settings for tests go along.
+    NSDictionary<NSString *, NSString *> *mine = NSProcessInfo.processInfo.environment;
+    for (NSString *k in mine) if ([k hasPrefix:@"REDEYE_"] && ![k isEqualToString:@"REDEYE_FROM_APP"]) env[k] = mine[k];
+    c.environment = env;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL ok = NO;
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:b.bundleURL configuration:c
+                                    completionHandler:^(NSRunningApplication *a, NSError *e) { ok = a && !e; dispatch_semaphore_signal(done); }];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0 || !ok) return NULL;
+    for (int i = 0; i < 100; i++) {
+        CFMessagePortRef p = app_port();
+        if (p) return p;
+        usleep(50000);
+    }
+    return NULL;
+}
+
+// 1 when the running app took the action, 0 when there is none (or it does not take this one).
+int32_t redeye_handoff(uint32_t action) {
+    if (action != ACT_AREA && action != ACT_SCROLL && action != ACT_ASK_SCREEN && action != ACT_SHOW) return 0;
+    @autoreleasepool {
+        CFMessagePortRef p = app_port();
+        if (!p && action != ACT_SHOW && !CGPreflightScreenCaptureAccess()) p = start_app();
+        if (!p) return 0;
+        SInt32 rc = CFMessagePortSendRequest(p, (SInt32)action, NULL, 2, 0, NULL, NULL);
+        CFRelease(p);
+        return rc == kCFMessagePortSuccess ? 1 : 0;
+    }
+}
+
+// Shows a message to the person when this copy was started by the app, whose output nobody sees.
+// 1 when it was shown, 0 when printing it is enough.
+int32_t redeye_tell(const uint8_t *text, size_t n) {
+    if (!getenv("REDEYE_FROM_APP") || !n) return 0;
+    @autoreleasepool {
+        CFMessagePortRef p = app_port();
+        if (!p) return 0;
+        if (n > 399) for (n = 399; n > 0 && (text[n] & 0xC0) == 0x80;) n--;   // never inside a character
+        NSData *d = [NSData dataWithBytes:text length:n];
+        SInt32 rc = CFMessagePortSendRequest(p, MSG_TELL, (__bridge CFDataRef)d, 2, 0, NULL, NULL);
+        CFRelease(p);
+        return rc == kCFMessagePortSuccess ? 1 : 0;
+    }
 }

@@ -7,6 +7,7 @@
 #include <string.h>
 #include "../common/canvas_script.h"
 NSColor *redeye_rgb(uint32_t hex);
+NSString *redeye_T(const char *english);
 void redeye_grab_without_self(int on);
 
 @interface RedeyeFrameView : NSView
@@ -180,4 +181,15 @@ void redeye_scroll_close(void) {
     g_frame = nil; g_side = nil; g_view = nil;
 }
 
-int32_t redeye_scroll_ready(void) { return 0; }   // always possible here
+// Always possible here, but one at a time: two would each wait for the same Esc.
+int redeye_only_one(const char *what);
+int32_t redeye_tell(const uint8_t *text, size_t n);
+int32_t redeye_scroll_ready(void) {
+    static int held = -2;
+    if (held >= 0) return 0;
+    held = redeye_only_one("scroll");
+    if (held != -1) return 0;
+    static const char why[] = "Scrolling capture is already running";
+    if (!redeye_tell((const uint8_t *)why, sizeof why - 1)) fprintf(stderr, "redeye: %s\n", redeye_T(@(why).UTF8String).UTF8String);
+    return 1;
+}

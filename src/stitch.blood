@@ -9,6 +9,8 @@ const BINS: u64 = 24
 const SAME: u32 = 3
 /// The tallest picture, in pixels.
 pub const MAX_TALL: u64 = 30000
+/// The most pixels in one picture: more would take gigabytes to encode.
+const MAX_PIXELS: u64 = 100000000
 
 pub struct Stitch { w: u64, h: u64, rows: Vec<u8>, last: Vec<u8> }
 
@@ -102,7 +104,7 @@ pub fn Stitch.add(mut s: Stitch, px: [u8]) -> Added {
     // On a mostly empty page (a terminal, a wide window) even a wrong shift differs little, so the
     // best one also has to stand out: a sixteenth of what the shifts score on average.
     if best > (SAME * BINS.to_u32()).to_u64() * 100 || best * 16 > all / (span - keep) { return Added.Lost }
-    if s.height() + shift > MAX_TALL { return Added.Full }
+    if s.height() + shift > MAX_TALL || (s.height() + shift) * s.w > MAX_PIXELS { return Added.Full }
     // Drop the old bottom bar, then add the new rows with the bar below them.
     let line = s.w * 4
     s.rows.truncate(s.rows.len() - foot * line)

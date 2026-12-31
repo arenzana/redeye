@@ -11,13 +11,16 @@ NSString *redeye_T(const char *english);
 enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5,
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_SHORTCUT = 12,
-    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_HISTORY = 23, ACT_SCROLL = 24,
+    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_ASK_SCREEN = 27,
 };
 
 void redeye_settings_state(int32_t copy, int32_t save, int32_t login, int32_t allowed, NSString *folder);
 NSString *g_redeye_version;
 
-static uint32_t g_pending;
+// Actions waiting for redeye_menu_event, oldest first: two that arrive together are both done.
+static uint32_t g_waiting[16];
+static int g_waiting_n;
+int redeye_overlay_is_open(void);
 static NSStatusItem *g_item;
 static NSMenuItem *g_perm;
 static NSImage *g_icon;
@@ -31,8 +34,11 @@ static void wake(void) {
 
 // Queues an action for redeye_menu_event. With `only_if_idle`, drops it when one is waiting.
 void redeye_post_action(uint32_t action, int32_t only_if_idle) {
-    if (only_if_idle && g_pending) return;
-    g_pending = action;
+    if (only_if_idle && g_waiting_n) return;
+    // The shortcut pressed again while a pick is open must not open another one after it.
+    if (redeye_overlay_is_open() && (action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL || action == ACT_ASK_SCREEN)) return;
+    for (int i = 0; i < g_waiting_n; i++) if (g_waiting[i] == action) return;
+    if (g_waiting_n < 16) g_waiting[g_waiting_n++] = action;
     wake();
 }
 
@@ -54,7 +60,8 @@ void redeye_handoff_listen(void);
     (void)n;
     NSAppleEventDescriptor *e = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
     BOOL login = [e paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
-    if (!login) redeye_post_action(ACT_LAUNCHED, 1);
+    // Started by a command that needed the app: no window beyond what was asked for.
+    if (!login && !getenv("REDEYE_QUIET_START")) redeye_post_action(ACT_LAUNCHED, 1);
 }
 @end
 static RedeyeAppDelegate *g_delegate;
@@ -62,14 +69,13 @@ static RedeyeAppDelegate *g_delegate;
 @interface RedeyeMenuTarget : NSObject
 @end
 @implementation RedeyeMenuTarget
-- (void)pick:(NSMenuItem *)sender { g_pending = (uint32_t)sender.tag; wake(); }
+- (void)pick:(NSMenuItem *)sender { redeye_post_action((uint32_t)sender.tag, 0); }
 @end
 static RedeyeMenuTarget *g_target;
 
 static OSStatus on_hotkey(EventHandlerCallRef next, EventRef event, void *user) {
     (void)next; (void)event; (void)user;
-    g_pending = ACT_AREA;
-    wake();
+    redeye_post_action(ACT_AREA, 0);
     return noErr;
 }
 
@@ -280,13 +286,50 @@ void redeye_menu_icon(int32_t show) {
 // Blocks until a menu item or the shortcut is used; returns its action.
 uint32_t redeye_menu_event(void) {
     for (;;) {
-        if (g_pending) { uint32_t a = g_pending; g_pending = 0; return a; }
+        if (g_waiting_n) {
+            uint32_t a = g_waiting[0];
+            memmove(g_waiting, g_waiting + 1, (size_t)--g_waiting_n * sizeof g_waiting[0]);
+            return a;
+        }
         @autoreleasepool {
             NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantFuture
                                                inMode:NSDefaultRunLoopMode dequeue:YES];
             if (e) [NSApp sendEvent:e];
         }
     }
+}
+
+// With the menu bar mark hidden, messages show in a small panel under the menu bar instead.
+static NSPanel *g_toast;
+static void toast(NSString *t) {
+    [g_toast orderOut:nil];
+    g_toast = nil;
+    if (!t) return;
+    NSDictionary *a = @{ NSFontAttributeName: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium], NSForegroundColorAttributeName: NSColor.whiteColor };
+    NSScreen *screen = NSScreen.mainScreen;
+    if (!screen) return;
+    NSSize s = [t sizeWithAttributes:a];
+    CGFloat w = MIN(ceil(s.width) + 32, screen.visibleFrame.size.width - 40), h = 34;
+    NSRect v = screen.visibleFrame;
+    NSPanel *p = [[NSPanel alloc] initWithContentRect:NSMakeRect(NSMidX(v) - w / 2, NSMaxY(v) - h - 12, w, h)
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    p.releasedWhenClosed = NO;
+    p.opaque = NO;
+    p.backgroundColor = NSColor.clearColor;
+    p.level = NSStatusWindowLevel;
+    p.ignoresMouseEvents = YES;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    NSView *back = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    back.wantsLayer = YES;
+    back.layer.backgroundColor = [NSColor colorWithSRGBRed:0.063 green:0.067 blue:0.078 alpha:1].CGColor;
+    back.layer.cornerRadius = 8;
+    NSTextField *f = [NSTextField labelWithAttributedString:[[NSAttributedString alloc] initWithString:t attributes:a]];
+    f.lineBreakMode = NSLineBreakByTruncatingTail;
+    f.frame = NSMakeRect(16, (h - ceil(s.height)) / 2, w - 32, ceil(s.height));
+    [back addSubview:f];
+    p.contentView = back;
+    [p orderFrontRegardless];
+    g_toast = p;
 }
 
 // Shows a short message beside the menu bar mark for a moment ("640 × 400 copied").
@@ -298,9 +341,16 @@ void redeye_menu_flash(const uint8_t *text, size_t len) {
         t = redeye_T(t.UTF8String);
         t = [t stringByReplacingOccurrencesOfString:@", copied" withString:T(", copied")];
         t = [t stringByReplacingOccurrencesOfString:@", saved" withString:T(", saved")];
-        g_item.button.title = [NSString stringWithFormat:@" %@", t];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        // A later message keeps its own time on screen.
+        static int turn;
+        int mine = ++turn;
+        if (g_item.visible) g_item.button.title = [NSString stringWithFormat:@" %@", t];
+        else toast(t);
+        double stay = t.length > 40 ? 5 : 2.5;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(stay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (mine != turn) return;
             g_item.button.title = @"";
+            toast(nil);
         });
     }
 }

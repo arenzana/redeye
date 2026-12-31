@@ -94,6 +94,9 @@ pub extern service Host {
     fn scroll_close() = "redeye_scroll_close"
     /// A line at the top of the next overlay that says what the pick is for.
     fn overlay_note(text: [u8]) = "redeye_overlay_note"
+    /// Shows a message (in English, translated by the host) when nobody would see it printed.
+    /// 1 when it was shown, 0 when printing it is enough.
+    fn tell(text: [u8]) -> i32 = "redeye_tell"
 }
 
 pub struct Display { bounds: Rect, scale: f64 }

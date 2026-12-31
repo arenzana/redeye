@@ -60,7 +60,7 @@ Opening `dist/Redeye.app` runs the same menu bar app.
 
 Every setting is in one TOML file, `~/.config/redeye/config.toml`, so it can live in your dotfiles
 (link the file or the whole folder). The Settings window writes the same file and changes only the
-lines it owns; your comments stay. Edits made by hand apply the next time Redeye starts.
+lines it owns; your comments stay. Edits made by hand apply the next time you use Redeye.
 
 ```toml
 shortcut = "cmd+shift+s"      # modifiers and a key joined by +; empty = the default
