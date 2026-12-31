@@ -31,7 +31,7 @@ enum { ACT_OPEN = 6, ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_CLEAR = 28 };
 static NSMutableArray<RedeyeThumb *> *g_thumbs;   // oldest first
 static uint32_t g_number, g_current;
 static int g_hidden;
-static const CGFloat kH = 216, kEdge = 20, kGap = 10;
+static const CGFloat kH = 216, kEdge = 20, kGap = 10, kIcon = 40;
 
 static RedeyeThumb *current(void) {
     for (RedeyeThumb *t in g_thumbs) if (t.number == g_current) return t;
@@ -195,6 +195,20 @@ static NSButton *place(NSView *root, id target, NSString *title, SEL action, BOO
     return b;
 }
 
+// A button that is only an icon. The words are its tooltip, and what VoiceOver reads.
+static NSButton *place_icon(NSView *root, id target, NSString *symbol, NSString *words, SEL action, BOOL main, CGFloat x, CGFloat y) {
+    NSButton *b = redeye_ui_button(target, action, main);
+    b.translatesAutoresizingMaskIntoConstraints = YES;
+    NSImageSymbolConfiguration *c = [[NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightMedium]
+        configurationByApplyingConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[NSColor.whiteColor]]];
+    b.image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:words] imageWithSymbolConfiguration:c];
+    b.toolTip = words;
+    b.accessibilityLabel = words;
+    b.frame = NSMakeRect(x, y, kIcon, 28);
+    [root addSubview:b];
+    return b;
+}
+
 // The width the window needs for its buttons in the current language, never under 272.
 static CGFloat width_for(NSArray<NSString *> *titles) {
     CGFloat total = 24 + 8 * (CGFloat)(titles.count - 1) + 12;
@@ -281,7 +295,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         t.file = [dir URLByAppendingPathComponent:[name stringByAppendingString:@".png"]];
         if (![t.png writeToURL:t.file atomically:YES]) t.file = nil;
 
-        const CGFloat W = width_for(@[saved ? T("Show in Folder") : T("Save"), T("Mark Up"), T("Close")]);
+        const CGFloat W = 272;
         t.panel = corner_panel(W);
         t.panel.title = @"Redeye Preview";   // how a capture by any copy of Redeye knows to leave it out (agent_mac.m)
         t.room = pointer_room();
@@ -290,11 +304,12 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         root.image = t.small;
         t.panel.contentView = root;
         CGFloat y = kH - 12 - 28;
-        NSButton *first = saved ? place(root, t, T("Show in Folder"), @selector(reveal:), YES, 12, y, NO)
-                                : place(root, t, T("Save"), @selector(save:), YES, 12, y, NO);
-        place(root, t, T("Mark Up"), @selector(markup:), NO, NSMaxX(first.frame) + 8, y, NO);
-        NSButton *x = place(root, t, T("Close"), @selector(close:), NO, W - 12, y, YES);
-        x.toolTip = T("Close the preview. The shot stays on the clipboard.");
+        t.panel.allowsToolTipsWhenApplicationIsInactive = YES;   // Redeye never is the active app here
+        if (saved) place_icon(root, t, @"folder", T("Show in Folder"), @selector(reveal:), YES, 12, y);
+        else place_icon(root, t, @"square.and.arrow.down", T("Save"), @selector(save:), YES, 12, y);
+        place_icon(root, t, @"pencil", T("Mark Up"), @selector(markup:), NO, 12 + kIcon + 8, y);
+        place_icon(root, t, @"xmark", T("Close"), @selector(close:), NO, W - 12 - kIcon, y).toolTip =
+            T("Close the preview. The shot stays on the clipboard.");
         [g_thumbs addObject:t];
         lay_out();
 

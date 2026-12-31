@@ -89,6 +89,12 @@ static NSColor *rgb(uint32_t hex) {
     BOOL down = self.isHighlighted;
     if (self.main) { [(down ? rgb(0xA92B30) : rgb(0xC7353A)) setFill]; [p fill]; }
     else { [(down ? rgb(0x2A2D33) : rgb(0x1E2024)) setFill]; [p fill]; [rgb(0x3A3E46) setStroke]; [p stroke]; }
+    if (self.image) {   // an icon in place of words
+        NSSize is = self.image.size;
+        [self.image drawInRect:NSMakeRect(round((self.bounds.size.width - is.width) / 2), round((self.bounds.size.height - is.height) / 2), is.width, is.height)
+                      fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+        return;
+    }
     NSSize ts = [self.title sizeWithAttributes:[self attrs]];
     [self.title drawAtPoint:NSMakePoint((self.bounds.size.width - ts.width) / 2, (self.bounds.size.height - ts.height) / 2 - 0.5)
              withAttributes:[self attrs]];
