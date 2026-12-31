@@ -31,6 +31,8 @@ contents:
   - src: dist/linux/stage/redeye.png
     dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
     file_info: { mode: 0644 }
+  - dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org
+    type: dir
   - src: dist/linux/stage/gnome-extension/metadata.json
     dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/metadata.json
     file_info: { mode: 0644 }
@@ -75,6 +77,8 @@ overrides:
       - src: dist/linux/stage/redeye.png
         dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
         file_info: { mode: 0644 }
+      - dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org
+        type: dir
       - src: dist/linux/stage/gnome-extension/metadata.json
         dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/metadata.json
         file_info: { mode: 0644 }
@@ -121,6 +125,8 @@ overrides:
       - src: dist/linux/stage/redeye.png
         dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
         file_info: { mode: 0644 }
+      - dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org
+        type: dir
       - src: dist/linux/stage/gnome-extension/metadata.json
         dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/metadata.json
         file_info: { mode: 0644 }
