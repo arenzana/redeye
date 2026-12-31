@@ -221,8 +221,9 @@ static NSString *clean(NSString *s) {
 
 // Ordinary windows on screen, front to back, one per line:
 // id \t app \t title \t x \t y \t w \t h. Returns the length, or -1 when it does not fit.
-int64_t redeye_window_list(uint8_t *out, size_t cap) {
+int64_t redeye_window_list(uint8_t *out, size_t cap, int32_t titles) {
     if (redeye_borrowed()) return 0;
+    (void)titles;   // the core leaves them out when they are not for the agent
     @autoreleasepool {
         NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));

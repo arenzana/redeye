@@ -285,7 +285,8 @@ __attribute__((constructor)) static void agent_environment(int argc, char **argv
     snprintf(run, sizeof run, "/run/user/%u", (unsigned)getuid());
     if (access(run, W_OK) == 0) setenv("XDG_RUNTIME_DIR", run, 1);
     static const char *const tests[] = { "REDEYE_SELFTEST", "REDEYE_CAPTURE", "REDEYE_NO_PORTAL", "REDEYE_NO_TOPLEVEL_EXPORT",
-                                         "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG" };
+                                         "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG", "REDEYE_DEBUG", "REDEYE_NO_EXTENSION",
+                                         "REDEYE_STANDALONE" };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) unsetenv(tests[i]);
 }
 
@@ -1742,18 +1743,18 @@ static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, i
 }
 
 // id \t app \t title \t x \t y \t w \t h, one window per line, front to back. Returns the
-// length, or -1 when it does not fit.
-int64_t redeye_window_list(uint8_t *out, size_t cap) {
+// length, or -1 when it does not fit. Without `titles` they stay empty, and GNOME is not asked for them.
+int64_t redeye_window_list(uint8_t *out, size_t cap, int32_t titles) {
     if (ensure()) return 0;
     static AWin wins[MAX_AWIN];
-    g_titles = 1;
+    g_titles = titles != 0;
     int n = all_windows(wins, MAX_AWIN);
     g_titles = 0;
     size_t at = 0;
     for (int i = 0; i < n; i++) {
         if (wins[i].popup || (g_nexcl > 0 && !wins[i].app[0])) continue;
         char line[512];
-        int len = snprintf(line, sizeof line, "%u\t%s\t%s\t%ld\t%ld\t%ld\t%ld\n", wins[i].id, wins[i].app, wins[i].title,
+        int len = snprintf(line, sizeof line, "%u\t%s\t%s\t%ld\t%ld\t%ld\t%ld\n", wins[i].id, wins[i].app, titles ? wins[i].title : "",
                            (long)wins[i].x, (long)wins[i].y, (long)wins[i].w, (long)wins[i].h);
         if (len <= 0 || (size_t)len >= sizeof line) continue;
         if (at + (size_t)len > cap) return -1;

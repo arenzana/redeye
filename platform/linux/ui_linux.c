@@ -1057,7 +1057,7 @@ static int g_worked;             // memory was freed that the system can have ba
 static int g_away_shot, g_away_scroll;   // why the previews are out of sight
 // The confirm step of an agent request: a preview of its own, in the process of the command.
 static Thumb *g_ask;
-static int g_answer;             // -1 waiting, 1 share, 0 cancel
+static int g_answer;             // -1 waiting, 1 share, 0 cancel, -2 the question is gone and nobody answered it
 static struct { struct wl_data_device *device; struct wl_data_source *source; struct wl_surface *icon; Thumb *t; } g_drag;
 
 static int g_nhold;
@@ -1165,13 +1165,13 @@ static void thumb_layer_closed(void *d, struct zwlr_layer_surface_v1 *l) {
     (void)l;
     Thumb *t = d;
     t->configured = 0;
-    if (t == g_ask) { if (g_answer < 0) g_answer = 0; }   // taken away by the compositor: not a yes
+    if (t == g_ask) { if (g_answer == -1) g_answer = -2; }   // taken away by the compositor: no answer
     else t->lost = 1;                                     // its display went: thumbs_settle finds another
 }
 static void thumb_sized(RlPlain *p, int w, int h) { (void)w; (void)h; thumb_ready((Thumb *)((char *)p - offsetof(Thumb, plain))); }
 static void thumb_closed(RlPlain *p) {
     Thumb *t = (Thumb *)((char *)p - offsetof(Thumb, plain));
-    if (t == g_ask) { if (g_answer < 0) g_answer = 0; }
+    if (t == g_ask) { if (g_answer == -1) g_answer = 0; }
     else thumb_drop(t);          // an ordinary window: the person closed it
 }
 static const struct zwlr_layer_surface_v1_listener thumb_layer_listener = { thumb_layer_configure, thumb_layer_closed };
@@ -1857,7 +1857,7 @@ static void card_close(void) {
 }
 static void card_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; card_close(); }
 // Without the card nobody knows what they agree to.
-static void card_gone(RlPlain *p) { (void)p; card_close(); if (g_answer < 0) g_answer = 0; }
+static void card_gone(RlPlain *p) { (void)p; card_close(); if (g_answer == -1) g_answer = 0; }
 static const struct zwlr_layer_surface_v1_listener card_listener = { card_configure, card_closed };
 static void card_size(void) {
     cairo_surface_t *probe = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
@@ -1869,12 +1869,12 @@ static void card_size(void) {
 
 // The last step of an agent request: the shot in the corner with two choices and nothing else
 // (no dragging out, no other buttons). Blocks until the person chooses. 1 = share with the
-// agent, 0 = cancel. Runs in the command's own process, not in the tray app.
+// agent, 0 = cancel, -1 = it could not be shown, or went away unanswered. Runs in the command's own process, not in the tray app.
 static int32_t ask(Thumb *t, int32_t demo);
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
     rl_ensure();
     Thumb *t = thumb_new(png, len);
-    if (!t) return 0;
+    if (!t) return -1;
     g_ask = t; g_answer = -1;
     int32_t answer = ask(t, demo);
     g_ask = NULL;
@@ -1908,15 +1908,15 @@ static int32_t ask(Thumb *t, int32_t demo) {
             cairo_surface_destroy(cs);
         }
     }
-    // Nobody can answer what is not shown: that is a no.
-    if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) return 0;
+    // Nobody can answer what is not shown, and it is not the person who says no then.
+    if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) return -1;
     thumbs_measure();
     // Without layer-shell the card could end up anywhere, behind the preview too, unless the extension
     // places it. GNOME without the extension lists no windows to ask for by name: there the picker always
     // comes first.
     int on = thumb_place(t) < 0 ? 0 : thumb_place(t);
     if (with_card && !rl_layer_shell &&
-        !(g_placed && rl_shell_place("Redeye request", on, g_room[on].x + TH_EDGE, g_room[on].y + g_room[on].h - TH_EDGE - TH_H - TH_GAP - card.h))) return 0;
+        !(g_placed && rl_shell_place("Redeye request", on, g_room[on].x + TH_EDGE, g_room[on].y + g_room[on].h - TH_EDGE - TH_H - TH_GAP - card.h))) return -1;
 
     thumb_map(t);
     if (with_card) {
@@ -1937,10 +1937,10 @@ static int32_t ask(Thumb *t, int32_t demo) {
         else rl_plain_open(&card.plain, card.surf, "Redeye request", card.w, card.h, NULL, 1, card_sized, card_gone);
     }
     wl_display_flush(rl_dpy);
-    while (g_answer < 0) {
-        if (ui_wait(-1) < 0) { g_answer = 0; break; }
+    while (g_answer == -1) {
+        if (ui_wait(-1) < 0) { g_answer = -2; break; }
     }
-    int answer = g_answer == 1;
+    int answer = g_answer < 0 ? -1 : g_answer;
     card_close();
     t->open = 0;
     thumb_unmap(t);

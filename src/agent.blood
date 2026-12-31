@@ -26,9 +26,9 @@ fn json_error(reason: str, message: str) -> str { "{\"ok\": false, \"reason\": $
 struct Win { id: u32, app: str, title: str, x: str, y: str, w: i64, h: i64 }
 
 /// The windows on screen, front to back, without the never-listed apps.
-fn agent_windows(set: Settings) -> Vec<Win> needs { Host } {
+fn agent_windows(set: Settings, titles: bool) -> Vec<Win> needs { Host } {
     let buf: Vec<u8> = Vec.filled(131072u64, 0u8)
-    let n = Host.window_list(mut buf)
+    let n = Host.window_list(mut buf, if titles { 1 } else { 0 })
     let out: Vec<Win> = Vec.new()
     if n <= 0 { return out }
     let text = std.text.from_utf8(buf.slice(0, n.to_u64())) ?? ""
@@ -49,7 +49,7 @@ fn agent_windows(set: Settings) -> Vec<Win> needs { Host } {
 /// from a request for something that is not there).
 fn never_on_screen(set: Settings, o: Options) -> bool needs { Host } {
     let buf: Vec<u8> = Vec.filled(131072u64, 0u8)
-    let n = Host.window_list(mut buf)
+    let n = Host.window_list(mut buf, 0)
     if n <= 0 { return false }
     let text = std.text.from_utf8(buf.slice(0, n.to_u64())) ?? ""
     for line in text.lines() {
@@ -100,7 +100,7 @@ fn agent_run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env, std.sys.
         if Host.permission() != 1 { fail NoPermission {} }
         let list = "["
         let first = true
-        for w in agent_windows(set) {
+        for w in agent_windows(set, set.agents_free) {
             if !first { list.push(", ") }
             first = false
             // Titles can say a lot (a document, a page, a chat). They are given only when the
@@ -138,7 +138,7 @@ fn agent_run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env, std.sys.
         let found_app = ""
         let fw: i64 = 0
         let fh: i64 = 0
-        for w in agent_windows(set) {
+        for w in agent_windows(set, false) {
             if found_id == 0 && ((o.window != 0 && w.id == o.window) || (!o.app.is_empty() && w.app == o.app)) {
                 found_id = w.id
                 found_app = w.app.clone()
