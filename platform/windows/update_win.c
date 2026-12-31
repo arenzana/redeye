@@ -53,6 +53,14 @@ static int upd_turn(int take) {
     return got == WAIT_OBJECT_0 || got == WAIT_ABANDONED;
 }
 
+// A command that looks for an update keeps the turn until it ends, so that of two started at once only one
+// asks, downloads and installs.
+static int upd_alone(void) {
+    static int mine;
+    if (!g_msg && !mine) mine = upd_turn(1);
+    return g_msg || mine;
+}
+
 // At start: remove what the last update left behind (the programs it replaced, which could not
 // be deleted while they ran, and its work folder).
 void rd_update_cleanup(void) {
@@ -178,7 +186,7 @@ static uint8_t *upd_fetch_aside(const wchar_t *url, size_t max, size_t *len, int
 // Fetches a small text file. Returns its length, 0 when it could not be fetched, -1 when it
 // does not fit, -2 when the person asked for something else meanwhile.
 int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) {
-    wchar_t *wurl = rd_wide(url, url_n);
+    wchar_t *wurl = upd_alone() ? rd_wide(url, url_n) : NULL;
     if (!wurl) return 0;
     size_t n = 0; int big = 0, stopped = 0;
     uint8_t *body = upd_fetch_aside(wurl, cap, &n, &big, &stopped);

@@ -132,8 +132,8 @@ with `redeye area` (the person picks) and will grow with the agent interface.
   real mouse, pen or touch input: a message sent to the window, or a click made by another program, does
   nothing. Remote control tools that make clicks that way cannot press it either; Cancel always works.
   Programs of the same user can still get around Redeye altogether: they can take their own picture of
-  the screen, run `redeye capture` without saying that they are an agent, ask the running app for a
-  shot, read the history folder, or change `config.toml` so that agents are not asked about. Only a
+  the screen, run `redeye capture` without saying that they are an agent, open the picker
+  of the running app and press its keys by message, read the history folder, or change `config.toml` so that agents are not asked about. Only a
   separate user account stops that. What an agent puts in the environment of its own request (another
   home folder, the variables for tests) changes nothing: the person's own settings hold.
 - **Redeye's screen permission is not for others to use.** On macOS a program could start Redeye through
