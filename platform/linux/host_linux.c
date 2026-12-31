@@ -692,6 +692,7 @@ static void clip_serve(const char *mime, const uint8_t *png, size_t len, int rea
         wl_display_disconnect(dpy);
         RlFocus *f = rl_focus_open();
         const char *names[3] = { mime, "text/plain", "UTF8_STRING" };
+        if (f && !rl_focus_has(f)) rl_focus_later(f, ready_fd);
         if (!f || rl_focus_serve(f, names, !strncmp(mime, "text/plain", 10) ? 3 : 1, png, len, ready_fd) != 0) { (void)!write(ready_fd, "n", 1); _exit(1); }
         _exit(0);
     }
@@ -711,10 +712,13 @@ static void clip_serve(const char *mime, const uint8_t *png, size_t len, int rea
     _exit(0);
 }
 
+// With a time limit: where only the window with the keyboard may set the clipboard, wl-copy waits for
+// the keyboard for ever.
 static int clip_wl_copy(const char *mime, const uint8_t *png, size_t len) {
+    signal(SIGPIPE, SIG_IGN);
     if (access("/usr/bin/wl-copy", X_OK) != 0 && access("/usr/local/bin/wl-copy", X_OK) != 0) return 1;
     char cmd[128];
-    snprintf(cmd, sizeof cmd, "wl-copy --type '%s'", mime);
+    snprintf(cmd, sizeof cmd, "timeout 3 wl-copy --type '%s'", mime);
     FILE *p = popen(cmd, "w");
     if (!p) return 1;
     size_t n = fwrite(png, 1, len, p);
@@ -1508,7 +1512,7 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 static void plain_configure(void *d, struct xdg_surface *xs, uint32_t serial) {
     RlPlain *p = d;
     xdg_surface_ack_configure(xs, serial);
-    p->sized(p->w, p->h);
+    p->sized(p, p->w, p->h);
 }
 static const struct xdg_surface_listener plain_xs_listener = { plain_configure };
 static void plain_size(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *states) {
@@ -1516,13 +1520,13 @@ static void plain_size(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, st
     RlPlain *p = d;
     if (w > 0 && h > 0) { p->w = w; p->h = h; }
 }
-static void plain_closed(void *d, struct xdg_toplevel *t) { (void)t; ((RlPlain *)d)->closed(); }
+static void plain_closed(void *d, struct xdg_toplevel *t) { (void)t; ((RlPlain *)d)->closed(d); }
 static void plain_bounds(void *d, struct xdg_toplevel *t, int32_t w, int32_t h) { (void)d; (void)t; (void)w; (void)h; }
 static void plain_caps(void *d, struct xdg_toplevel *t, struct wl_array *caps) { (void)d; (void)t; (void)caps; }
 static const struct xdg_toplevel_listener plain_top_listener = { plain_size, plain_closed, plain_bounds, plain_caps };
 
 void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
-                   void (*sized)(int w, int h), void (*closed)(void)) {
+                   void (*sized)(RlPlain *p, int w, int h), void (*closed)(RlPlain *p)) {
     *p = (RlPlain){ .w = w, .h = h, .sized = sized, .closed = closed };
     p->xs = xdg_wm_base_get_xdg_surface(rl_wm_base, surf);
     xdg_surface_add_listener(p->xs, &plain_xs_listener, p);
@@ -2015,7 +2019,8 @@ static void layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t s
     ov.configured = 1;
 }
 static void layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; ov.closed = 1; }
-static void ov_sized(int w, int h) {
+static void ov_sized(RlPlain *p, int w, int h) {
+    (void)p;
     if (ov.configured && w == ov.lw && h == ov.lh) return;
     ov.lw = w; ov.lh = h;
     if (ov.viewport) wp_viewport_set_destination(ov.viewport, w, h);
@@ -2023,7 +2028,7 @@ static void ov_sized(int w, int h) {
     ov.configured = 1;
     if (ov.surf && ov.frame_cb) ov.dirty = 1;
 }
-static void ov_closed(void) { ov.closed = 1; }
+static void ov_closed(RlPlain *p) { (void)p; ov.closed = 1; }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { layer_configure, layer_closed };
 
 // ---------------------------------------------------------------------------------------------

@@ -24,11 +24,13 @@ typedef struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; s
 
 static struct {
     int open, out, bar_out;
+    int full, px, py;             // the panel with the picture, not the small bar; where it is
     int64_t x, y, w, h;           // the area, in points of its display
     // No room for the bar around the area, on any display: it sits on the area's bottom edge, and
     // the frames leave that strip out. The last frame, after the bar is gone, takes the area's
     // bottom instead of its top, so what the strip hid is still joined on.
     int inside, last;
+    int growing;                  // a new size was asked for: nothing is drawn until the core has painted it
     Panel frame, bar;
     uint8_t *pic;                 // what the core painted last, for a surface that is configured late
     int pic_w, pic_h;
@@ -43,7 +45,7 @@ void rl_scroll_adjust(int64_t *y, int64_t *h) {
 static RedeyeInput g_queue[64];
 static int g_head, g_count;
 static double g_scale = 2;
-static int g_fixed_w, g_fixed_h;
+static int g_fixed_w, g_fixed_h, g_fixed_full;
 static void push(uint32_t kind, double x, double y) {
     if (g_count && kind == IN_MOVE && g_queue[(g_head + g_count - 1) % 64].kind == IN_MOVE) g_count--;
     if (g_count < 64) g_queue[(g_head + g_count++) % 64] = (RedeyeInput){ .kind = kind, .x = x * g_scale, .y = y * g_scale };
@@ -74,7 +76,7 @@ static void frame_paint(cairo_t *cr) {
     cairo_stroke(cr);
 }
 static void panel_draw(Panel *p) {
-    if (!p->surf || !p->configured) return;
+    if (!p->surf || !p->configured || (p == &sc.bar && sc.growing)) return;
     double s = rl_output_scale(p == &sc.bar ? sc.bar_out : sc.out);
     if (!p->view) s = ceil(s - 0.01);
     int w = (int)lround(p->w * s), h = (int)lround(p->h * s);
@@ -154,6 +156,7 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     if (redeye_script_active()) {
         const char *small = getenv("REDEYE_SCROLL_SMALL");
         g_scale = 2; g_fixed_w = (int)(small ? bw : fw); g_fixed_h = (int)(small ? bh : fh);
+        g_fixed_full = !small;
         return small ? 2 : 1;
     }
     if (rl_ensure() || !rl_layer_shell || index >= (uint32_t)rl_nout) return 0;
@@ -189,6 +192,7 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     if (py + ph + 8 > po->lh && !sc.inside) py = po->lh - ph - 8;
     if (py < 4) py = 4;
     sc.bar.w = (int)pw; sc.bar.h = (int)ph;
+    sc.full = full; sc.px = (int)px; sc.py = (int)py;
 
     panel_open(&sc.frame, (int)index, "redeye-scroll-frame");
     zwlr_layer_surface_v1_set_anchor(sc.frame.layer, 15);
@@ -219,6 +223,33 @@ void redeye_scroll_size(uint32_t *w, uint32_t *h, double *scale) {
     *w = (uint32_t)lround((sc.open ? sc.bar.w : g_fixed_w) * g_scale);
     *h = (uint32_t)lround((sc.open ? sc.bar.h : g_fixed_h) * g_scale);
     *scale = g_scale;
+}
+
+// The picture got longer: the panel becomes `h` points tall, at most what its display holds, and moves
+// up when it would pass the bottom. It is beside the area or on another display, so growing cannot
+// cover the area. redeye_scroll_size gives the new size right after.
+#define SCRIPT_ROOM 1000   // the display of a scripted run
+void redeye_scroll_grow(uint32_t h) {
+    if (!sc.open) {
+        int to = h < SCRIPT_ROOM - 16 ? (int)h : SCRIPT_ROOM - 16;
+        if (redeye_script_active() && g_fixed_full && to > g_fixed_h) g_fixed_h = to;
+        return;
+    }
+    if (!sc.full || !sc.bar.surf || !sc.bar.configured) return;
+    int64_t room = rl_out[sc.bar_out].lh, ph = (int64_t)h < room - 16 ? (int64_t)h : room - 16;
+    if (ph <= sc.bar.h) return;
+    int64_t py = sc.py;
+    if (py + ph + 8 > room) py = room - ph - 8;
+    if (py < 4) py = 4;
+    sc.py = (int)py;
+    // The old picture stays up until the core has painted the new size.
+    free(sc.pic); sc.pic = NULL; sc.pic_w = sc.pic_h = 0;
+    sc.growing = 1;
+    zwlr_layer_surface_v1_set_size(sc.bar.layer, (uint32_t)sc.bar.w, (uint32_t)ph);
+    zwlr_layer_surface_v1_set_margin(sc.bar.layer, (int32_t)py, 0, 0, sc.px);
+    wl_surface_commit(sc.bar.surf);
+    for (uint64_t end = rl_now() + 200, now; sc.bar.h < ph && (now = rl_now()) < end;) if (rl_pump((int)(end - now)) < 0) break;
+    sc.growing = 0;
 }
 
 void redeye_scroll_present(const uint8_t *px, size_t len, uint32_t w, uint32_t h) {
