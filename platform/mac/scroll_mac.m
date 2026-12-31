@@ -129,8 +129,10 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
 }
 
 void redeye_scroll_size(uint32_t *w, uint32_t *h, double *scale) {
-    NSSize s = g_side ? g_view.bounds.size : g_fixed;
-    *w = (uint32_t)(s.width * g_scale); *h = (uint32_t)(s.height * g_scale); *scale = g_scale;
+    @autoreleasepool {
+        NSSize s = g_side ? g_view.bounds.size : g_fixed;
+        *w = (uint32_t)(s.width * g_scale); *h = (uint32_t)(s.height * g_scale); *scale = g_scale;
+    }
 }
 
 void redeye_scroll_present(const uint8_t *px, size_t len, uint32_t w, uint32_t h) {
@@ -173,12 +175,14 @@ void redeye_scroll_event(RedeyeInput *ev, uint32_t wait_ms) {
 void redeye_scroll_hide(void) {}   // nothing of ours is in the frames
 
 void redeye_scroll_close(void) {
-    redeye_grab_without_self(0);
-    if (g_esc) UnregisterEventHotKey(g_esc);
-    if (g_handler) RemoveEventHandler(g_handler);
-    g_esc = NULL; g_handler = NULL;
-    [g_frame orderOut:nil]; [g_side orderOut:nil];
-    g_frame = nil; g_side = nil; g_view = nil;
+    @autoreleasepool {
+        redeye_grab_without_self(0);
+        if (g_esc) UnregisterEventHotKey(g_esc);
+        if (g_handler) RemoveEventHandler(g_handler);
+        g_esc = NULL; g_handler = NULL;
+        [g_frame orderOut:nil]; [g_side orderOut:nil];
+        g_frame = nil; g_side = nil; g_view = nil;
+    }
 }
 
 // Always possible here, but one at a time: two would each wait for the same Esc.

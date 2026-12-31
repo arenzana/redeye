@@ -202,11 +202,13 @@ int32_t redeye_canvas_open(uint32_t kind, const uint8_t *title, size_t n, uint32
 
 // The picture the window needs, in pixels, and the pixels per point.
 void redeye_canvas_size(uint32_t *w, uint32_t *h, double *scale) {
-    NSSize s = g_win ? g_view.bounds.size : g_fixed;
-    g_scale = g_win ? g_win.backingScaleFactor : 2;
-    *w = (uint32_t)(s.width * g_scale);
-    *h = (uint32_t)(s.height * g_scale);
-    *scale = g_scale;
+    @autoreleasepool {
+        NSSize s = g_win ? g_view.bounds.size : g_fixed;
+        g_scale = g_win ? g_win.backingScaleFactor : 2;
+        *w = (uint32_t)(s.width * g_scale);
+        *h = (uint32_t)(s.height * g_scale);
+        *scale = g_scale;
+    }
 }
 
 void redeye_canvas_event(RedeyeInput *ev, uint32_t wait_ms) {
@@ -282,10 +284,12 @@ int32_t redeye_canvas_text(const uint8_t *text, size_t n, double size, uint32_t 
 }
 
 void redeye_canvas_cursor(uint32_t shape) {
-    if (!g_win) return;
-    NSCursor *c = shape == 1 ? NSCursor.crosshairCursor : shape == 2 ? NSCursor.IBeamCursor
-                : shape == 3 ? NSCursor.pointingHandCursor : NSCursor.arrowCursor;
-    [c set];
+    @autoreleasepool {
+        if (!g_win) return;
+        NSCursor *c = shape == 1 ? NSCursor.crosshairCursor : shape == 2 ? NSCursor.IBeamCursor
+                    : shape == 3 ? NSCursor.pointingHandCursor : NSCursor.arrowCursor;
+        [c set];
+    }
 }
 
 int32_t redeye_canvas_main_key(void) { return 1; }
@@ -317,14 +321,16 @@ int32_t redeye_canvas_drag(const uint8_t *path, size_t n) {
 }
 
 void redeye_canvas_close(void) {
-    if (!g_win) return;
-    g_win.delegate = nil;
-    [g_win orderOut:nil];
-    g_win = nil; g_view = nil; g_press = nil;
-    [NSCursor.arrowCursor set];
-    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.05];
-    NSEvent *e;
-    while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) [NSApp sendEvent:e];
+    @autoreleasepool {
+        if (!g_win) return;
+        g_win.delegate = nil;
+        [g_win orderOut:nil];
+        g_win = nil; g_view = nil; g_press = nil;
+        [NSCursor.arrowCursor set];
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.05];
+        NSEvent *e;
+        while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) [NSApp sendEvent:e];
+    }
 }
 
 // Copies `d` when it fits; always returns its length.
@@ -334,14 +340,16 @@ static int64_t give(NSData *d, uint8_t *out, size_t cap) {
 }
 
 int64_t redeye_translate(const uint8_t *text, size_t n, uint8_t *out, size_t cap) {
-    char buf[1024];
-    if (n >= sizeof buf) return 0;
-    memcpy(buf, text, n); buf[n] = 0;
-    const char *t = redeye_tr(buf);
-    size_t len = strlen(t);
-    if (len > cap) return 0;
-    memcpy(out, t, len);
-    return (int64_t)len;
+    @autoreleasepool {
+        char buf[1024];
+        if (n >= sizeof buf) return 0;
+        memcpy(buf, text, n); buf[n] = 0;
+        const char *t = redeye_tr(buf);
+        size_t len = strlen(t);
+        if (len > cap) return 0;
+        memcpy(out, t, len);
+        return (int64_t)len;
+    }
 }
 
 // The picture on the clipboard as PNG: image data, or a copied image file.

@@ -11,6 +11,7 @@ NSString *redeye_T(const char *english);
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 typedef struct { uint32_t kind, key; double x, y; } RedeyeEvent;
@@ -22,7 +23,9 @@ int32_t redeye_ensure_dir(const uint8_t *path, size_t len);
 static NSString *g_note;
 // Shown at the top of the next overlay. Empty for an ordinary shot.
 void redeye_overlay_note(const uint8_t *text, size_t n) {
-    g_note = n ? [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] : nil;
+    @autoreleasepool {
+        g_note = n ? [[NSString alloc] initWithBytes:text length:n encoding:NSUTF8StringEncoding] : nil;
+    }
 }
 
 static const CGFloat kLoupe = 132.0, kZoom = 8.0;
@@ -183,49 +186,53 @@ static NSScreen *screen_for(uint32_t index) {
 
 // Index (in the active display list) of the display under the mouse pointer.
 uint32_t redeye_cursor_display(void) {
-    CGEventRef e = CGEventCreate(NULL);
-    CGPoint p = CGEventGetLocation(e);
-    CFRelease(e);
-    CGDirectDisplayID ids[16];
-    uint32_t n = 0;
-    if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess) return 0;
-    for (uint32_t i = 0; i < n; i++) {
-        if (CGRectContainsPoint(CGDisplayBounds(ids[i]), p)) return i;
+    @autoreleasepool {
+        CGEventRef e = CGEventCreate(NULL);
+        CGPoint p = CGEventGetLocation(e);
+        CFRelease(e);
+        CGDirectDisplayID ids[16];
+        uint32_t n = 0;
+        if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess) return 0;
+        for (uint32_t i = 0; i < n; i++) {
+            if (CGRectContainsPoint(CGDisplayBounds(ids[i]), p)) return i;
+        }
+        return 0;
     }
-    return 0;
 }
 
 // On-screen application windows, front to back, as x,y,w,h in points relative to display `index`.
 // Returns how many windows were written (at most cap / 4).
 int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
-    CGDirectDisplayID ids[16];
-    uint32_t n = 0;
-    if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess || index >= n) return 0;
-    CGRect db = CGDisplayBounds(ids[index]);
-    CFArrayRef list = CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-    if (!list) return 0;
-    pid_t self_pid = getpid();
-    int32_t count = 0;
-    for (CFIndex i = 0; i < CFArrayGetCount(list) && (size_t)(count + 1) * 4 <= cap; i++) {
-        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
-        NSNumber *layer = info[(__bridge NSString *)kCGWindowLayer];
-        NSNumber *pid = info[(__bridge NSString *)kCGWindowOwnerPID];
-        NSNumber *alpha = info[(__bridge NSString *)kCGWindowAlpha];
-        if (!layer || layer.intValue != 0 || !pid || pid.intValue == self_pid) continue;
-        if (alpha && alpha.doubleValue <= 0.01) continue;
-        CGRect r = CGRectZero;
-        CFDictionaryRef bd = (__bridge CFDictionaryRef)info[(__bridge NSString *)kCGWindowBounds];
-        if (!bd || !CGRectMakeWithDictionaryRepresentation(bd, &r)) continue;
-        if (r.size.width < 40 || r.size.height < 40 || !CGRectIntersectsRect(r, db)) continue;
-        out[count * 4 + 0] = (int64_t)(r.origin.x - db.origin.x);
-        out[count * 4 + 1] = (int64_t)(r.origin.y - db.origin.y);
-        out[count * 4 + 2] = (int64_t)r.size.width;
-        out[count * 4 + 3] = (int64_t)r.size.height;
-        count++;
+    @autoreleasepool {
+        CGDirectDisplayID ids[16];
+        uint32_t n = 0;
+        if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess || index >= n) return 0;
+        CGRect db = CGDisplayBounds(ids[index]);
+        CFArrayRef list = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        if (!list) return 0;
+        pid_t self_pid = getpid();
+        int32_t count = 0;
+        for (CFIndex i = 0; i < CFArrayGetCount(list) && (size_t)(count + 1) * 4 <= cap; i++) {
+            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+            NSNumber *layer = info[(__bridge NSString *)kCGWindowLayer];
+            NSNumber *pid = info[(__bridge NSString *)kCGWindowOwnerPID];
+            NSNumber *alpha = info[(__bridge NSString *)kCGWindowAlpha];
+            if (!layer || layer.intValue != 0 || !pid || pid.intValue == self_pid) continue;
+            if (alpha && alpha.doubleValue <= 0.01) continue;
+            CGRect r = CGRectZero;
+            CFDictionaryRef bd = (__bridge CFDictionaryRef)info[(__bridge NSString *)kCGWindowBounds];
+            if (!bd || !CGRectMakeWithDictionaryRepresentation(bd, &r)) continue;
+            if (r.size.width < 40 || r.size.height < 40 || !CGRectIntersectsRect(r, db)) continue;
+            out[count * 4 + 0] = (int64_t)(r.origin.x - db.origin.x);
+            out[count * 4 + 1] = (int64_t)(r.origin.y - db.origin.y);
+            out[count * 4 + 2] = (int64_t)r.size.width;
+            out[count * 4 + 3] = (int64_t)r.size.height;
+            count++;
+        }
+        CFRelease(list);
+        return count;
     }
-    CFRelease(list);
-    return count;
 }
 
 // One pick, and one scrolling capture, at a time in this home folder, whichever copy of Redeye it is
@@ -244,6 +251,7 @@ int redeye_only_one(const char *what) {
     return taken ? -1 : -2;
 }
 static int g_only = -2;
+static void unmap(void *info, const void *data, size_t size) { (void)info; munmap((void *)data, size); }
 int redeye_overlay_is_open(void) { return g_window != nil; }
 
 // Opens the overlay on display `index`, showing the given RGBA frame. 0 ok, 1 no such display,
@@ -261,13 +269,18 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
 
-        CFDataRef data = CFDataCreate(NULL, rgba, (CFIndex)pw * ph * 4);
-        CGDataProviderRef prov = CGDataProviderCreateWithCFData(data);
+        // Mapped rather than allocated: a whole screen is tens of megabytes, and macOS keeps freed
+        // blocks of that size in the process. Unmapped, they are gone at once.
+        size_t size = (size_t)pw * ph * 4;
+        void *copy = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+        if (copy == MAP_FAILED) { if (only >= 0) close(only); return 3; }
+        memcpy(copy, rgba, size);
+        CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, copy, size, unmap);
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         g_image = CGImageCreate(pw, ph, 8, 32, (size_t)pw * 4, cs,
                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
                                 prov, NULL, false, kCGRenderingIntentDefault);
-        CGColorSpaceRelease(cs); CGDataProviderRelease(prov); CFRelease(data);
+        CGColorSpaceRelease(cs); CGDataProviderRelease(prov);
         if (!g_image) { if (only >= 0) close(only); return 3; }
         g_only = only;
 
@@ -296,12 +309,14 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
 }
 
 static void pump(NSTimeInterval seconds) {
-    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
-    for (;;) {
-        NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
-                                           inMode:NSDefaultRunLoopMode dequeue:YES];
-        if (!e) break;
-        [NSApp sendEvent:e];
+    @autoreleasepool {
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+        for (;;) {
+            NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
+                                               inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (!e) break;
+            [NSApp sendEvent:e];
+        }
     }
 }
 
@@ -367,13 +382,15 @@ void redeye_overlay_event(RedeyeEvent *ev) {
 // size in pixels to print beside the selection.
 void redeye_overlay_show(int64_t x, int64_t y, int64_t w, int64_t h, double cx, double cy,
                          int64_t label_w, int64_t label_h) {
-    if (!g_view) return;
-    g_view.hole = NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h);
-    g_view.cursor = NSMakePoint(cx, cy);
-    g_view.labelW = (NSInteger)label_w;
-    g_view.labelH = (NSInteger)label_h;
-    [g_view setNeedsDisplay:YES];
-    [g_view displayIfNeeded];
+    @autoreleasepool {
+        if (!g_view) return;
+        g_view.hole = NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h);
+        g_view.cursor = NSMakePoint(cx, cy);
+        g_view.labelW = (NSInteger)label_w;
+        g_view.labelH = (NSInteger)label_h;
+        [g_view setNeedsDisplay:YES];
+        [g_view displayIfNeeded];
+    }
 }
 
 void redeye_overlay_close(void) {
