@@ -27,11 +27,34 @@ enum { KEY_ESCAPE = 1, KEY_SPACE = 2 };
 // print: output that was redirected is left alone, and otherwise the parent's console is
 // attached. In redeye.exe (a console program) the handles are already there and this does
 // nothing. It runs before the program's own code.
+//
+// A program without a console hands down nothing, or the number of a handle that is not ours.
+// Printing would then fail, and a capture that worked would end as a failure: print to nowhere.
+static int rd_can_print(DWORD which) {
+    HANDLE h = GetStdHandle(which);
+    if (!h || h == INVALID_HANDLE_VALUE) return 0;
+    SetLastError(NO_ERROR);
+    return GetFileType(h) != FILE_TYPE_UNKNOWN || GetLastError() == NO_ERROR;
+}
+
+static void rd_print_nowhere(DWORD which, FILE *f, int fd) {
+    if (rd_can_print(which)) return;
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (nul == INVALID_HANDLE_VALUE) return;
+    SetStdHandle(which, nul);
+    if (freopen("NUL", "w", f)) _dup2(_fileno(f), fd);
+}
+
+static void rd_attach(int have_out, int have_err);
 __attribute__((constructor)) static void rd_console(void) {
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
-    int have_out = out && out != INVALID_HANDLE_VALUE, have_err = err && err != INVALID_HANDLE_VALUE;
+    int have_out = rd_can_print(STD_OUTPUT_HANDLE), have_err = rd_can_print(STD_ERROR_HANDLE);
     if (have_out && have_err) return;
-    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;     // no console either: nothing to print to
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) rd_attach(have_out, have_err);
+    rd_print_nowhere(STD_OUTPUT_HANDLE, stdout, 1);
+    rd_print_nowhere(STD_ERROR_HANDLE, stderr, 2);
+}
+
+static void rd_attach(int have_out, int have_err) {
     if (!have_out) {
         HANDLE con = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (con != INVALID_HANDLE_VALUE) {
