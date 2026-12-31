@@ -136,6 +136,10 @@ with `redeye area` (the person picks) and will grow with the agent interface.
   of the running app and press its keys by message, read the history folder, or change `config.toml` so that agents are not asked about. Only a
   separate user account stops that. What an agent puts in the environment of its own request (another
   home folder, the variables for tests) changes nothing: the person's own settings hold.
+- **Redeye's screen permission is not for others to use.** On macOS a program could start Redeye through
+  the system (`open`) and record by Redeye's permission instead of its own. Since 0.3.2 a command started
+  that way counts as not allowed; the app can still be asked for a pick, which the person makes. A command
+  run directly by a launchd job is refused too, for the same reason.
 - **Leaving windows out of the image** is a system feature on macOS (ScreenCaptureKit content
   filters). On Windows and Linux it has to be done by blacking out their rectangles in the frame.
 

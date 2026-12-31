@@ -578,6 +578,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         let r = update_step(false)
         return if r == UPDATE_DONE { "Updated. The next command runs the new version.\n" }
             else if r == UPDATE_FAILED { "The update did not work. Try again later.\n" }
+            else if r == UPDATE_STOPPED { "Another copy of Redeye is updating right now.\n" }
             else { "Redeye ${VERSION} is up to date, or this copy is updated by a package manager.\n" }
     }
     if cmd == "history" && args.len() == 1 { let line = history()?; return "${line}\n" }

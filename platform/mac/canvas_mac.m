@@ -1,6 +1,8 @@
 // The canvas on macOS: a window that shows whatever picture the core paints and reports input to it.
 // The mark-up editor uses it as a normal window, the history bar as a panel at the top of the screen.
 // What the input means is decided in src/markup.blood and src/history.blood.
+#include <pwd.h>
+#include <unistd.h>
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
@@ -405,6 +407,7 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
 // ---- Handing a command to the app that is already running.
 
 // One name per home folder, so a test with its own home never reaches the real app.
+int redeye_may_record(void);
 static CFStringRef port_name(void) {
     const char *home = getenv("HOME");
     return (CFStringRef)CFBridgingRetain([NSString stringWithFormat:@"org.arenzana.redeye.app.%lx", (unsigned long)@(home ?: "").hash]);
@@ -446,18 +449,17 @@ static CFMessagePortRef app_port(void) {
 static CFMessagePortRef start_app(void) {
     NSBundle *b = NSBundle.mainBundle;
     if (![b.bundlePath hasSuffix:@".app"]) return NULL;
+    // The app uses the account's own home folder; with another one here the two would not meet.
+    struct passwd *me = getpwuid(getuid());
+    const char *home = getenv("HOME");
+    if (!me || !me->pw_dir || !home || strcmp(home, me->pw_dir)) return NULL;
     NSWorkspaceOpenConfiguration *c = [NSWorkspaceOpenConfiguration configuration];
     c.activates = NO;
     c.addsToRecentItems = NO;
     c.createsNewApplicationInstance = YES;   // this command is itself a running copy of the app
     c.arguments = @[@"app"];
-    const char *home = getenv("HOME");
-    NSMutableDictionary *env = [NSMutableDictionary dictionaryWithObject:@"1" forKey:@"REDEYE_QUIET_START"];
-    if (home) env[@"HOME"] = @(home);
-    // Settings for tests go along.
-    NSDictionary<NSString *, NSString *> *mine = NSProcessInfo.processInfo.environment;
-    for (NSString *k in mine) if ([k hasPrefix:@"REDEYE_"] && ![k isEqualToString:@"REDEYE_FROM_APP"]) env[k] = mine[k];
-    c.environment = env;
+    // Nothing else goes along: the app records by its own permission, so its settings are the person's.
+    c.environment = @{ @"REDEYE_QUIET_START": @"1" };
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block BOOL ok = NO;
     [NSWorkspace.sharedWorkspace openApplicationAtURL:b.bundleURL configuration:c
@@ -483,7 +485,7 @@ int32_t redeye_handoff(uint32_t action) {
     if (action != ACT_AREA && action != ACT_SCROLL && action != ACT_ASK_SCREEN && action != ACT_SHOW) return 0;
     @autoreleasepool {
         CFMessagePortRef p = app_port();
-        if (!p && action != ACT_SHOW && !CGPreflightScreenCaptureAccess()) p = start_app();
+        if (!p && action != ACT_SHOW && !redeye_may_record()) p = start_app();
         if (!p) return 0;
         SInt32 rc = CFMessagePortSendRequest(p, (SInt32)action, NULL, 2, 0, NULL, NULL);
         CFRelease(p);

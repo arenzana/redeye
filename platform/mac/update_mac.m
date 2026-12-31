@@ -4,7 +4,10 @@
 #import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
+#include <fcntl.h>
 #include <stdint.h>
+#include <sys/file.h>
+#include <unistd.h>
 #include <string.h>
 
 static NSString *text_of(const uint8_t *p, size_t n) {
@@ -163,7 +166,15 @@ static int32_t install(const uint8_t *url, size_t url_n, const uint8_t *sha, siz
 int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
                               const uint8_t *version, size_t version_n) {
     g_stopped = 0;
-    int32_t rc = install(url, url_n, sha, sha_n, version, version_n);
+    // One at a time: two commands that end together may both look for an update.
+    NSString *dir = [@(getenv("HOME") ?: "/tmp") stringByAppendingPathComponent:@".local/state/redeye"];
+    int turn = open([dir stringByAppendingPathComponent:@"update.lock"].fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (turn >= 0 && flock(turn, LOCK_EX | LOCK_NB) != 0) { close(turn); redeye_clear_later(); return 8; }
+    // The other one may have been here first.
+    NSDictionary *there = [NSDictionary dictionaryWithContentsOfURL:[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"] error:nil];
+    int32_t rc = [there[@"CFBundleShortVersionString"] isEqual:text_of(version, version_n)] ? 0
+               : install(url, url_n, sha, sha_n, version, version_n);
+    if (turn >= 0) close(turn);
     if (rc && g_stopped) { redeye_clear_later(); return 8; }
     return rc;
 }
