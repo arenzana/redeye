@@ -24,10 +24,11 @@ static NSString *command_note(void) { return home_file(@".local/state/redeye/com
 NSBundle *redeye_app(void) {
     NSBundle *b = NSBundle.mainBundle;
     if ([b.bundlePath.pathExtension isEqualToString:@"app"]) return b;
-    char at[4096], real[PATH_MAX];
+    char at[4096];
     uint32_t n = sizeof at;
-    if (_NSGetExecutablePath(at, &n) != 0 || !realpath(at, real)) return nil;
-    if (![@(real) isEqualToString:command_path().stringByResolvingSymlinksInPath]) return nil;
+    struct stat me, command;   // the same file, whatever links lead to it
+    if (_NSGetExecutablePath(at, &n) != 0 || stat(at, &me) != 0 || stat(command_path().fileSystemRepresentation, &command) != 0) return nil;
+    if (me.st_dev != command.st_dev || me.st_ino != command.st_ino) return nil;
     NSString *app = [NSString stringWithContentsOfFile:app_note() encoding:NSUTF8StringEncoding error:nil];
     return app.length ? [NSBundle bundleWithPath:app] : nil;
 }
