@@ -1625,13 +1625,16 @@ static int keep_ask(void) {
     sd_bus_message_unref(m);
     return ok;
 }
-// Asks the app to take its previews off the screen. Calls nest. 1 when none can be in a picture taken now.
+// Asks the app to take its previews off the screen. Calls nest. 1 when none can be in a picture taken now,
+// 2 when that is so, but they were back in the meantime (a picture made earlier may have them).
 int rl_previews_hide(void) {
     if (g_bus) return 1;   // this is the app: it has done so itself
     uint64_t now = now_ms();
     if (g_keeps++ && now - g_keep_at < 2000) return g_kept;
+    int lapsed = g_keeps > 1 && now - g_keep_at >= HOLD_MS;
     g_keep_at = now;       // before asking: the app counts from later
-    return g_kept = keep_ask();
+    g_kept = keep_ask();
+    return g_kept && lapsed ? 2 : g_kept;
 }
 // They may come back. 1 when they were away all the time.
 int rl_previews_back(void) {

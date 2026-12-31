@@ -636,6 +636,8 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     for (int i = 0; i < 2; i++) {
         int away = rl_previews_hide();
         if (!away && g_agent_run) { rl_previews_back(); return 8; }
+        // A stream still has the frames from before: let new ones come.
+        if (away == 2 && rl_cast_on()) for (uint64_t end = rl_now() + 400, now; (now = rl_now()) < end;) if (rl_pump((int)(end - now)) < 0) break;
         rc = grab_now(buf, len, x, y, w, h, out_w, out_h);
         if (rl_previews_back() || !away || rc != 0) return rc;
     }

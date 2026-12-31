@@ -167,6 +167,8 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     if (!rl_screen_copy()) {
         const char *why = rl_cast_open((int)index);
         if (why) { unhold(); rl_tell(why); return -1; }
+        // The person may have taken a while to allow it.
+        rl_previews_hide(); rl_previews_back();
     }
 
     // The panel cannot be left out of a screen copy, so it never covers the area: beside it, else on
