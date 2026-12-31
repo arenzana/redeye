@@ -16,6 +16,11 @@ typedef struct {
     int32_t lx, ly, lw, lh;      // logical geometry (xdg-output)
     int32_t mode_w, mode_h, px, py, int_scale, transform;
     char name[64];
+    // What the compositor says now. The fields above follow at the start of the next capture, so that
+    // nothing moves under one that is going on.
+    int32_t now_x, now_y, now_w, now_h;
+    uint32_t id;
+    int known, gone;
 } RlOutput;
 
 extern struct wl_display *rl_dpy;
@@ -34,9 +39,16 @@ extern int rl_last_output;       // the display the last capture came from
 
 int rl_ensure(void);             // 0 when a Wayland session is there
 int rl_pump(int ms);             // read and dispatch Wayland events for up to ms (-1: block)
+int rl_prepare(struct wl_display *dpy);   // before waiting for events; -1 when the connection is dead
+void rl_whole_utf8(char *s);              // drops a last character that was cut in half
 int rl_shm_file(size_t size);
+int rl_send_all(int fd, const void *data, size_t len);   // to another app; 0 when it took all of it
+void rl_vanish(struct wl_surface *surf, struct wp_viewport *view);   // clear, and shown so
+int rl_picking(void);            // the capture overlay is open
+int rl_pick_wait(void);          // waits for the next event during a pick; -1 to give it up
 int rl_debug(void);
 
+struct wp_viewport;
 struct _PangoLayout;
 struct _cairo;
 

@@ -528,25 +528,15 @@ static uint8_t *read_path(const char *path, size_t *len) {
 
 static struct { char path[4096]; uint8_t *png; size_t len; } dg;
 
-static void send_all(int fd, const void *data, size_t len) {
-    const uint8_t *p = data;
-    for (size_t at = 0; at < len;) {
-        ssize_t n = write(fd, p + at, len - at);
-        if (n < 0) { if (errno == EINTR) continue; break; }
-        at += (size_t)n;
-    }
-}
 static void src_target(void *d, struct wl_data_source *s, const char *mime) { (void)d; (void)s; (void)mime; }
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
     (void)d; (void)s;
-    int flags = fcntl(fd, F_GETFL);
-    if (flags >= 0) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
-    if (!strcmp(mime, "image/png")) send_all(fd, dg.png, dg.len);
+    if (!strcmp(mime, "image/png")) rl_send_all(fd, dg.png, dg.len);
     else {
         char uri[3 * sizeof dg.path];
         rl_uri(dg.path, uri, sizeof uri - 3);
         if (!strcmp(mime, "text/uri-list")) strcat(uri, "\r\n");
-        send_all(fd, uri, strlen(uri));
+        rl_send_all(fd, uri, strlen(uri));
     }
     close(fd);
 }

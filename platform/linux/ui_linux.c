@@ -166,6 +166,9 @@ static void bind_line(char *line, size_t n, char *where, size_t wn) {
     } else if (hypr && access(lua, F_OK) != 0) {
         snprintf(line, n, "bind = SUPER SHIFT, S, exec, %s area", exe_path());
         snprintf(where, wn, "~/.config/hypr/hyprland.conf");
+    } else if (hypr) {
+        snprintf(line, n, "hl.bind(\"SUPER + SHIFT + S\", hl.dsp.exec_cmd(\"%s area\"))", exe_path());
+        snprintf(where, wn, "~/.config/hypr/hyprland.lua");
     } else if (sway) {
         snprintf(line, n, "bindsym $mod+Shift+s exec %s area", exe_path());
         snprintf(where, wn, "~/.config/sway/config");
@@ -199,7 +202,7 @@ static int ui_wait(int ms) {
         bus_drain(&g_bus); bus_drain(&g_tray); bus_drain(rl_keys_bus());
         return 0;
     }
-    while (wl_display_prepare_read(rl_dpy) != 0) wl_display_dispatch_pending(rl_dpy);
+    if (rl_prepare(rl_dpy) < 0) return -1;
     if (wl_display_flush(rl_dpy) < 0 && errno != EAGAIN) { wl_display_cancel_read(rl_dpy); return -1; }
     struct pollfd f[4];
     int n = 0;
@@ -1092,14 +1095,17 @@ static void thumb_closed(void) { thumb_layer_closed(NULL, NULL); }
 static const struct zwlr_layer_surface_v1_listener thumb_layer_listener = { thumb_layer_configure, thumb_layer_closed };
 
 // Dragging the preview out hands the shot to another app, as a file and as PNG data.
-static void write_all(int fd, const void *data, size_t len) {
+// 0 when all of it is written.
+static int write_all(int fd, const void *data, size_t len) {
     const uint8_t *p = data;
     size_t off = 0;
     while (off < len) {
         ssize_t n = write(fd, p + off, len - off);
-        if (n < 0) { if (errno == EINTR) continue; break; }
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 1;
         off += (size_t)n;
     }
+    return 0;
 }
 static void uri_for(const char *path, char *out, size_t cap) {
     size_t n = (size_t)snprintf(out, cap, "file://");
@@ -1113,15 +1119,12 @@ static void src_target(void *d, struct wl_data_source *s, const char *mime) { (v
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
     (void)d; (void)s;
     signal(SIGPIPE, SIG_IGN);
-    // Blocking writes: the receiving app reads at its own pace, and a shot is small.
-    int flags = fcntl(fd, F_GETFL);
-    if (flags >= 0) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
-    if (!strcmp(mime, "image/png")) write_all(fd, th.png, th.png_len);
+    if (!strcmp(mime, "image/png")) rl_send_all(fd, th.png, th.png_len);
     else {
         char uri[3400];
         uri_for(th.file, uri, sizeof uri - 3);
         if (!strcmp(mime, "text/uri-list")) strcat(uri, "\r\n");
-        write_all(fd, uri, strlen(uri));
+        rl_send_all(fd, uri, strlen(uri));
     }
     close(fd);
 }
@@ -1293,7 +1296,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
 
     const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
     if (shot) thumb_write_snapshot(shot);
-    if (g_hidden() || rl_ensure() || !(rl_layer_shell || rl_wm_base)) return;
+    if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) return;
 
     // A private temporary copy, for dragging out as a file.
     const char *rt = getenv("XDG_RUNTIME_DIR");
@@ -1309,7 +1312,12 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
     snprintf(th.file, sizeof th.file, "%s/Shot %04d-%02d-%02d at %02d.%02d.%02d.png", dir, tm.tm_year + 1900, tm.tm_mon + 1,
              tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     int fd = open(th.file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd >= 0) { write_all(fd, th.png, th.png_len); close(fd); } else th.file[0] = 0;
+    if (fd < 0) th.file[0] = 0;
+    else {
+        int short_of = write_all(fd, th.png, th.png_len);
+        close(fd);
+        if (short_of) { unlink(th.file); th.file[0] = 0; }   // no room: nothing to drag out
+    }
     thumb_map();
 }
 
@@ -1342,6 +1350,7 @@ static void card_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t se
     wl_surface_commit(card.surf);
 }
 static void card_close(void) {
+    if (card.layer) rl_vanish(card.surf, NULL);
     if (card.layer) { zwlr_layer_surface_v1_destroy(card.layer); card.layer = NULL; }
     if (card.surf) { wl_surface_destroy(card.surf); card.surf = NULL; }
 }
@@ -1390,7 +1399,7 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         }
     }
     // Nobody can answer what is not shown: that is a no.
-    if (g_hidden() || rl_ensure() || !(rl_layer_shell || rl_wm_base)) { th.confirm = 0; return 0; }
+    if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) { th.confirm = 0; return 0; }
     // Without layer-shell the card could end up anywhere, behind the preview too. It is not needed there
     // today: GNOME lists no windows to ask for by name, so the picker always comes first.
     if (with_card && !rl_layer_shell) { th.confirm = 0; return 0; }
@@ -1430,14 +1439,17 @@ int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
     memcpy(p, path, len); p[len] = 0;
     int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return 1;
-    write_all(fd, th.png, th.png_len);
-    return close(fd) == 0 ? 0 : 1;
+    int bad = write_all(fd, th.png, th.png_len);
+    if (close(fd) != 0) bad = 1;
+    if (bad) unlink(p);   // a full disk: no half picture
+    return bad;
 }
 
 void redeye_thumb_close(void) {
     if (!th.open) return;
     th.open = 0;
     if (th.surf) rl_input_remove(th.surf);
+    if (th.layer && th.configured) { th.configured = 0; rl_vanish(th.surf, NULL); }
     if (th.frame_cb) { wl_callback_destroy(th.frame_cb); th.frame_cb = NULL; }
     // A drag in flight keeps its data source; only the window goes.
     if (th.layer) { zwlr_layer_surface_v1_destroy(th.layer); th.layer = NULL; }
@@ -1799,8 +1811,16 @@ static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
     (void)ud; (void)err;
     uint32_t action = 0;
     if (sd_bus_message_read(m, "u", &action) < 0) return -EINVAL;
-    int ok = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SETTINGS || action == ACT_REOPEN || action == ACT_SHOW;
-    if (ok) redeye_post_action(action, 0);
+    int shot = action == ACT_AREA || action == ACT_SCREEN;
+    int ok = shot || action == ACT_SETTINGS || action == ACT_REOPEN || action == ACT_SHOW || action == ACT_QUIT;
+    // Whoever asked may have waited in vain (Redeye was busy with an update) and done it alone.
+    sd_bus_message *reply = NULL;
+    int there = 1;
+    if (sd_bus_call_method(g_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", NULL, &reply,
+                           "s", sd_bus_message_get_sender(m)) >= 0) sd_bus_message_read(reply, "b", &there);
+    sd_bus_message_unref(reply);
+    // The shortcut again while a pick is open is no second pick.
+    if (ok && there && !(shot && rl_picking())) redeye_post_action(action, 0);
     return sd_bus_reply_method_return(m, "b", ok);
 }
 static const sd_bus_vtable app_vtable[] = {
@@ -1892,6 +1912,14 @@ uint32_t redeye_menu_event(void) {
     }
 }
 
+// During a pick the app still answers: the shortcut, the tray, a request to end.
+int rl_pick_wait(void) {
+    if (g_signal) return -1;
+    if (ui_wait(-1) < 0) return -1;
+    rl_keys_quiet(1); bus_drain(rl_keys_bus()); rl_keys_quiet(0);
+    return g_signal ? -1 : 0;
+}
+
 // Lets a menu finish closing and our windows settle before a capture, so they are not in it.
 void redeye_menu_settle(void) { ui_wait_for(250); }
 
@@ -1909,6 +1937,7 @@ void redeye_menu_flash(const uint8_t *text_, size_t len) {
     // by ", copied" and ", saved", which are translated piece by piece.
     char english[256], body[400];
     snprintf(english, sizeof english, "%.*s", (int)len, (const char *)text_);
+    rl_whole_utf8(english);
     const char *whole = T(english);
     if (whole != english) snprintf(body, sizeof body, "%s", whole);
     else {
@@ -1937,6 +1966,7 @@ void redeye_menu_flash(const uint8_t *text_, size_t len) {
         }
         body[n] = 0;
     }
+    rl_whole_utf8(body);   // D-Bus takes no half characters
     sd_bus_message *m = NULL;
     int r = sd_bus_message_new_method_call(g_bus, &m, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
                                            "org.freedesktop.Notifications", "Notify");

@@ -54,7 +54,7 @@ static int desk_wait(const int *done, int ms) {
         if (r > 0) continue;
         uint64_t now = rl_now();
         if (now >= end) return -1;
-        while (rl_dpy && wl_display_prepare_read(rl_dpy) != 0) wl_display_dispatch_pending(rl_dpy);
+        if (rl_dpy && rl_prepare(rl_dpy) < 0) return -1;
         if (rl_dpy) wl_display_flush(rl_dpy);
         int ev = sd_bus_get_events(g_desk);
         struct pollfd f[2] = { { sd_bus_get_fd(g_desk), ev < 0 ? POLLIN : (short)ev, 0 }, { rl_dpy ? wl_display_get_fd(rl_dpy) : -1, POLLIN, 0 } };
@@ -344,4 +344,16 @@ void rl_tell(const char *english) {
         sd_bus_message_append(m, "susssasa{sv}i", "Redeye", 0u, "", "Redeye", said, 0, 1, "transient", "b", 1, 6000) >= 0)
         sd_bus_call(g_desk, m, 2000000, NULL, NULL);
     sd_bus_message_unref(m);
+}
+
+// The core's way to say why a command ended. 0 when there is a terminal: the core prints it there.
+int32_t redeye_tell(const uint8_t *text, size_t n) {
+    char said[1024];
+    if (isatty(2)) return 0;
+    if (n >= sizeof said) n = sizeof said - 1;
+    memcpy(said, text, n);
+    said[n] = 0;
+    rl_whole_utf8(said);
+    rl_tell(said);
+    return 1;
 }

@@ -138,7 +138,7 @@ static const struct xdg_toplevel_listener top_l = { .configure = t_configure, .c
 // Handles what arrives until `*flag`, or for `ms`.
 static void until(struct RlFocus *f, const int *flag, int ms) {
     for (uint64_t end = rl_now() + (uint64_t)ms, now; !*flag && (now = rl_now()) < end;) {
-        while (wl_display_prepare_read(f->dpy) != 0) wl_display_dispatch_pending(f->dpy);
+        if (rl_prepare(f->dpy) < 0) return;
         wl_display_flush(f->dpy);
         struct pollfd p = { wl_display_get_fd(f->dpy), POLLIN, 0 };
         if (poll(&p, 1, (int)(end - now)) > 0) wl_display_read_events(f->dpy); else wl_display_cancel_read(f->dpy);
@@ -215,12 +215,7 @@ static void c_target(void *d, struct wl_data_source *s, const char *m) { (void)d
 static void c_send(void *d, struct wl_data_source *s, const char *m, int32_t fd) {
     (void)s; (void)m;
     struct RlFocus *f = d;
-    for (size_t at = 0; at < f->len;) {
-        ssize_t n = write(fd, f->data + at, f->len - at);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        at += (size_t)n;
-    }
+    rl_send_all(fd, f->data, f->len);
     close(fd);
 }
 static void c_cancelled(void *d, struct wl_data_source *s) { (void)s; ((struct RlFocus *)d)->cancelled = 1; }

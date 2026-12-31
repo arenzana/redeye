@@ -122,6 +122,7 @@ static void panel_open(Panel *p, int out, const char *name) {
 static void panel_close(Panel *p) {
     if (!p->surf) return;
     rl_input_remove(p->surf);
+    if (p->configured) { p->configured = 0; rl_vanish(p->surf, p->view); }
     if (p->view) wp_viewport_destroy(p->view);
     zwlr_layer_surface_v1_destroy(p->layer);
     wl_surface_destroy(p->surf);
