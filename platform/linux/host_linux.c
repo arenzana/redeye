@@ -1005,7 +1005,8 @@ static int win_cmp(const void *a, const void *b) {
 }
 
 // Windows on display `index`, front to back, as x,y,w,h in points relative to that display.
-// Returns how many were written (at most cap / 4). Hyprland and KDE only; elsewhere none.
+// Returns how many were written (at most cap / 4). Hyprland, KDE, and GNOME with
+// Redeye's extension; elsewhere none.
 int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
     if (ensure() || index >= (uint32_t)rl_nout) return 0;
     RlOutput *u = &rl_out[index];
@@ -1307,6 +1308,23 @@ static int awin_shell(AWin *out, int max, int titles) {
     free(j);
     if (n >= 0) g_shell.here = 1;
     return n;
+}
+int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]) {
+    char *j = rl_shell_state(0);
+    if (!j) return 0;
+    for (int u = 0; u < rl_nout; u++) {
+        out[u] = (RlRoom){ 0, 0, (int)rl_out[u].lw, (int)rl_out[u].lh };
+        const char *list = js_get(j, "monitors"), *c;
+        for (int i = 0; list && (c = js_at(list, i)); i++) {
+            double x = js_num(js_get(c, "x"), -1e9), y = js_num(js_get(c, "y"), -1e9), s = rl_shell_unit(u);
+            if (fabs(x - rl_out[u].lx) > 1 || fabs(y - rl_out[u].ly) > 1) continue;
+            const char *k = js_get(c, "work");
+            double w = js_num(js_get(k, "w"), 0), h = js_num(js_get(k, "h"), 0);
+            if (w > 0 && h > 0) out[u] = (RlRoom){ (int)((js_num(js_get(k, "x"), x) - x) / s), (int)((js_num(js_get(k, "y"), y) - y) / s), (int)(w / s), (int)(h / s) };
+        }
+    }
+    free(j);
+    return 1;
 }
 // Before a picture that has to leave apps out: waits until nothing has moved for a moment (GNOME slides
 // and fades windows for a quarter of a second). The number to compare afterwards; 0 without the extension.
@@ -1643,7 +1661,7 @@ static void plain_bounds(void *d, struct xdg_toplevel *t, int32_t w, int32_t h) 
 static void plain_caps(void *d, struct xdg_toplevel *t, struct wl_array *caps) { (void)d; (void)t; (void)caps; }
 static const struct xdg_toplevel_listener plain_top_listener = { plain_size, plain_closed, plain_bounds, plain_caps };
 
-void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
+void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full, int quiet,
                    void (*sized)(RlPlain *p, int w, int h), void (*closed)(RlPlain *p)) {
     *p = (RlPlain){ .w = w, .h = h, .sized = sized, .closed = closed };
     p->xs = xdg_wm_base_get_xdg_surface(rl_wm_base, surf);
@@ -1654,9 +1672,14 @@ void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w
     xdg_toplevel_set_app_id(p->top, "org.arenzana.redeye");
     if (full) xdg_toplevel_set_fullscreen(p->top, full);
     else { xdg_toplevel_set_min_size(p->top, w, h); xdg_toplevel_set_max_size(p->top, w, h); }
-    const char *token = rl_activation && rl_layer_shell == NULL ? rl_activation_token() : NULL;
+    const char *token = rl_activation && rl_layer_shell == NULL && !quiet ? rl_activation_token() : NULL;
     if (token) xdg_activation_v1_activate(rl_activation, token, surf);
     wl_surface_commit(surf);   // without a buffer: asks for the first configure
+}
+void rl_plain_size(RlPlain *p, int w, int h) {
+    p->w = w; p->h = h;
+    xdg_toplevel_set_max_size(p->top, w, h);
+    xdg_toplevel_set_min_size(p->top, w, h);
 }
 void rl_plain_close(RlPlain *p) {
     if (p->top) xdg_toplevel_destroy(p->top);
@@ -2520,7 +2543,7 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     rl_last_output = (int)index;
 
     if (ov.layer) wl_surface_commit(ov.surf);   // the first commit, without a buffer, asks for a configure
-    else rl_plain_open(&ov.plain, ov.surf, "Redeye", ov.lw, ov.lh, ov.out->out, ov_sized, ov_closed);
+    else rl_plain_open(&ov.plain, ov.surf, "Redeye", ov.lw, ov.lh, ov.out->out, 0, ov_sized, ov_closed);
     ov.open = 1;
     for (int i = 0; i < 100 && !ov.configured && !ov.closed; i++) {
         if (pump(50) < 0) break;

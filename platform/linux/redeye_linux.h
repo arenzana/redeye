@@ -115,10 +115,15 @@ int rl_shell_here(void);
 const char *rl_shell_version(void);
 int rl_shell_place(const char *title, int output, int x, int y);
 double rl_shell_unit(int output);
+// What GNOME's panels leave free of each display, in points from its top left. 1 when the extension is there.
+typedef struct { int x, y, w, h; } RlRoom;
+int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]);
 void rl_uri_path(const char *uri, char *out, size_t cap);
 
 // An ordinary window of a fixed size without a title bar, for desktops without layer-shell (GNOME):
-// the desktop decides where it goes. With `full`, a full-screen window on that display. `sized` comes
+// the desktop decides where it goes, unless rl_shell_place was asked before with the same title, which
+// has to be the only one in the process then, and `quiet` given: such a window does not come to the front
+// for the keyboard. With `full`, a full-screen window on that display. `sized` comes
 // with the size whenever it has to be drawn, `closed` when the desktop takes it away.
 struct xdg_surface;
 struct xdg_toplevel;
@@ -130,8 +135,9 @@ struct RlPlain {
     void (*sized)(RlPlain *p, int w, int h);
     void (*closed)(RlPlain *p);
 };
-void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
+void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full, int quiet,
                    void (*sized)(RlPlain *p, int w, int h), void (*closed)(RlPlain *p));
+void rl_plain_size(RlPlain *p, int w, int h);   // from now on; the next picture has to have it
 void rl_plain_close(RlPlain *p);
 // The global shortcut where the desktop hands them out (keys_linux.c).
 void rl_keys_start(const char *spec, const char *label, void (*pressed)(void), void (*changed)(void));

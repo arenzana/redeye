@@ -995,8 +995,8 @@ int32_t redeye_display_count(void);   // reads the displays again
 // ---------------------------------------------------------------------------------------------
 // The corner previews: small layer-shell surfaces at the bottom left of the display their shot came
 // from, a new one above the ones already there. They never take the keyboard, and each stays until it
-// is closed, used or dragged out. Without layer-shell (GNOME) they are ordinary small windows,
-// wherever the desktop puts them.
+// is closed, used or dragged out. Without layer-shell (GNOME) they are ordinary small windows: at the
+// same places with Redeye's extension, else wherever the desktop puts them.
 
 #define TH_H 216
 #define TH_LEAST 272
@@ -1386,6 +1386,23 @@ static void thumb_write_snapshot(const Thumb *t, const char *path) {
 }
 // KDE puts a full-screen window over the top layer; the preview and the request have to be seen.
 static uint32_t corner_layer(void) { return rl_wlroots() ? ZWLR_LAYER_SHELL_V1_LAYER_TOP : ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY; }
+// What the panels leave free of each display. On GNOME, where the extension tells, also where that starts.
+static struct { uint32_t id; int x, y, w, h; } g_room[RL_MAX_OUTPUTS];
+static int g_placed;             // GNOME, with the extension: it puts the previews in their places
+// Has GNOME put a preview at its place, now or as soon as it is there. The title is how it is known.
+static int thumb_put(const Thumb *t, char *title, size_t cap) {
+    char name[48];
+    snprintf(name, sizeof name, "Redeye preview %u", t->number);
+    int o = thumb_place(t);
+    if (o < 0) o = 0;
+    for (int i = 0; i < RL_MAX_OUTPUTS; i++) {
+        if (g_room[i].id != rl_out[o].id || g_room[i].w <= 0) continue;
+        if (!rl_shell_place(name, o, g_room[i].x + t->mx, g_room[i].y + g_room[i].h - t->my - TH_H)) return 0;
+        if (title) snprintf(title, cap, "%s", name);
+        return 1;
+    }
+    return 0;
+}
 // Puts a preview on screen, at the place thumbs_lay_out gave it.
 static void thumb_map(Thumb *t) {
     int on = thumb_place(t);
@@ -1395,7 +1412,9 @@ static void thumb_map(Thumb *t) {
     t->configured = 0; t->dirty = 0; t->lost = 0;
     t->open = 1;
     if (!rl_layer_shell) {
-        rl_plain_open(&t->plain, t->surf, "Redeye", t->w, TH_H, NULL, thumb_sized, thumb_closed);
+        char title[48] = "Redeye";
+        int placed = g_placed && thumb_put(t, title, sizeof title);
+        rl_plain_open(&t->plain, t->surf, title, t->w, TH_H, NULL, placed, thumb_sized, thumb_closed);
         wl_display_flush(rl_dpy);
         return;
     }
@@ -1409,9 +1428,7 @@ static void thumb_map(Thumb *t) {
     wl_display_flush(rl_dpy);
 }
 
-// What the panels leave free of each display: a surface over all of it is told its size, and goes
-// before anything is shown.
-static struct { uint32_t id; int w, h; } g_room[RL_MAX_OUTPUTS];
+// A surface over all of what the panels leave free is told its size, and goes before anything is shown.
 static void room_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
     (void)l; (void)serial;
     int i = *(int *)d;
@@ -1420,7 +1437,15 @@ static void room_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t se
 static void room_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; }
 static const struct zwlr_layer_surface_v1_listener room_listener = { room_configure, room_closed };
 static void thumbs_measure(void) {
-    if (!rl_layer_shell) return;
+    if (!rl_layer_shell) {
+        RlRoom r[RL_MAX_OUTPUTS];
+        g_placed = rl_shell_rooms(r);
+        memset(g_room, 0, sizeof g_room);
+        for (int i = 0; g_placed && i < rl_nout; i++) {
+            g_room[i].id = rl_out[i].id; g_room[i].x = r[i].x; g_room[i].y = r[i].y; g_room[i].w = r[i].w; g_room[i].h = r[i].h;
+        }
+        return;
+    }
     struct wl_surface *surf[RL_MAX_OUTPUTS];
     struct zwlr_layer_surface_v1 *layer[RL_MAX_OUTPUTS];
     static int at[RL_MAX_OUTPUTS];
@@ -1445,7 +1470,7 @@ static void thumbs_measure(void) {
 #define TH_EDGE 20
 #define TH_GAP 10
 static void thumbs_lay_out(void) {
-    if (!rl_layer_shell) return;
+    if (!rl_layer_shell && !g_placed) return;
     for (int o = 0; o < rl_nout; o++) {
         int rw = (int)rl_out[o].lw, rh = (int)rl_out[o].lh - 40;
         for (int i = 0; i < RL_MAX_OUTPUTS; i++) if (g_room[i].id == rl_out[o].id && g_room[i].w > 0) { rw = g_room[i].w; rh = g_room[i].h; }
@@ -1460,6 +1485,11 @@ static void thumbs_lay_out(void) {
                 if (t->w > widest) widest = t->w;
             }
             first = 0;
+            if (!rl_layer_shell) {   // always: GNOME moves windows itself when its displays change
+                t->mx = px; t->my = py;
+                if (t->surf && !thumb_put(t, NULL, 0)) { g_placed = 0; return; }
+                continue;
+            }
             if (t->mx == px && t->my == py) continue;
             t->mx = px; t->my = py;
             if (!t->layer) continue;
@@ -1709,7 +1739,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
 }
 
 // The request card as its own surface above the preview, for a request that had no picker.
-static struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; int w, h; } card;
+static struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; RlPlain plain; int w, h; } card;
 #define CARD_FOOTER T("Nothing is shared until you choose below.")
 static void card_paint(cairo_t *cr) {
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
@@ -1718,9 +1748,7 @@ static void card_paint(cairo_t *cr) {
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     rl_request_card(cr, 0, 0, 1, CARD_FOOTER);
 }
-static void card_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
-    (void)d; (void)w; (void)h;
-    zwlr_layer_surface_v1_ack_configure(l, serial);
+static void card_draw(void) {
     int scale = draw_scale(g_ask ? thumb_place(g_ask) : -1);
     cairo_surface_t *cs = NULL;
     Buf *b = buf_new(card.w * scale, card.h * scale, &cs);
@@ -1736,12 +1764,21 @@ static void card_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t se
     wl_surface_damage_buffer(card.surf, 0, 0, card.w * scale, card.h * scale);
     wl_surface_commit(card.surf);
 }
+static void card_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
+    (void)d; (void)w; (void)h;
+    zwlr_layer_surface_v1_ack_configure(l, serial);
+    card_draw();
+}
+static void card_sized(RlPlain *p, int w, int h) { (void)p; (void)w; (void)h; card_draw(); }
 static void card_close(void) {
     if (card.layer) rl_vanish(card.surf, NULL);
     if (card.layer) { zwlr_layer_surface_v1_destroy(card.layer); card.layer = NULL; }
+    rl_plain_close(&card.plain);
     if (card.surf) { wl_surface_destroy(card.surf); card.surf = NULL; }
 }
 static void card_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; card_close(); }
+// Without the card nobody knows what they agree to.
+static void card_gone(RlPlain *p) { (void)p; card_close(); if (g_answer < 0) g_answer = 0; }
 static const struct zwlr_layer_surface_v1_listener card_listener = { card_configure, card_closed };
 static void card_size(void) {
     cairo_surface_t *probe = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
@@ -1794,25 +1831,31 @@ static int32_t ask(Thumb *t) {
     }
     // Nobody can answer what is not shown: that is a no.
     if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) return 0;
-    // Without layer-shell the card could end up anywhere, behind the preview too. It is not needed there
-    // today: GNOME lists no windows to ask for by name, so the picker always comes first.
-    if (with_card && !rl_layer_shell) return 0;
+    thumbs_measure();
+    // Without layer-shell the card could end up anywhere, behind the preview too, unless the extension
+    // places it. GNOME without the extension lists no windows to ask for by name: there the picker always
+    // comes first.
+    int on = thumb_place(t) < 0 ? 0 : thumb_place(t);
+    if (with_card && !rl_layer_shell &&
+        !(g_placed && rl_shell_place("Redeye request", on, g_room[on].x + TH_EDGE, g_room[on].y + g_room[on].h - TH_EDGE - TH_H - TH_GAP - card.h))) return 0;
 
     thumb_map(t);
     if (with_card) {
         card.surf = wl_compositor_create_surface(rl_comp);
-        card.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, card.surf, rl_out[thumb_place(t) < 0 ? 0 : thumb_place(t)].out,
-                                                           corner_layer(), "redeye-request");
-        zwlr_layer_surface_v1_add_listener(card.layer, &card_listener, NULL);
-        zwlr_layer_surface_v1_set_size(card.layer, (uint32_t)card.w, (uint32_t)card.h);
-        zwlr_layer_surface_v1_set_anchor(card.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-        zwlr_layer_surface_v1_set_margin(card.layer, 0, 0, TH_EDGE + TH_H + TH_GAP, TH_EDGE);
-        zwlr_layer_surface_v1_set_keyboard_interactivity(card.layer, 0);
+        if (rl_layer_shell) {
+            card.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, card.surf, rl_out[on].out, corner_layer(), "redeye-request");
+            zwlr_layer_surface_v1_add_listener(card.layer, &card_listener, NULL);
+            zwlr_layer_surface_v1_set_size(card.layer, (uint32_t)card.w, (uint32_t)card.h);
+            zwlr_layer_surface_v1_set_anchor(card.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+            zwlr_layer_surface_v1_set_margin(card.layer, 0, 0, TH_EDGE + TH_H + TH_GAP, TH_EDGE);
+            zwlr_layer_surface_v1_set_keyboard_interactivity(card.layer, 0);
+        }
         // The card is only to be read: clicks go through it.
         struct wl_region *none = wl_compositor_create_region(rl_comp);
         wl_surface_set_input_region(card.surf, none);
         wl_region_destroy(none);
-        wl_surface_commit(card.surf);
+        if (rl_layer_shell) wl_surface_commit(card.surf);
+        else rl_plain_open(&card.plain, card.surf, "Redeye request", card.w, card.h, NULL, 1, card_sized, card_gone);
     }
     wl_display_flush(rl_dpy);
     while (g_answer < 0) {
@@ -1907,8 +1950,8 @@ static const struct { int id; const char *label; uint32_t action; int enabled; }
     { 8, "Quit Redeye", ACT_QUIT, 1 },
 };
 #define MENU_N ((int)(sizeof MENU / sizeof MENU[0]))
-// Scrolling capture has to place its panel beside the area, which GNOME lets no app do.
-static int menu_enabled(int i) { return MENU[i].enabled && (MENU[i].action != ACT_SCROLL || rl_layer_shell); }
+// Scrolling capture has to place its panel beside the area, which GNOME lets no app do without the extension.
+static int menu_enabled(int i) { return MENU[i].enabled && (MENU[i].action != ACT_SCROLL || rl_layer_shell || rl_shell_here() == 1); }
 static const char *menu_label(int i) {
     static char about[48];
     if (MENU[i].id == 7) { snprintf(about, sizeof about, "Redeye %s", g_version); return about; }
