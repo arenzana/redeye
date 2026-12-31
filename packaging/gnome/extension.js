@@ -268,11 +268,35 @@ export default class RedeyeExtension extends Extension {
         return found;
     }
 
-    /** Whether a window is drawn where its rectangle says: not while it slides, grows or fades. */
-    _still(actor, w) {
-        const r = w.get_buffer_rect(), [x, y] = actor.get_transformed_position(), [width, height] = actor.get_transformed_size();
+    /**
+     * Where a window is drawn: [rectangle, whether it stays there]. It does not while it slides or grows.
+     * GNOME's own rectangle leaves out the shadow and is the one to go by, unless the app draws somewhere
+     * else: beyond its window, or in twice the size, which GNOME 46 does not notice on a second display.
+     */
+    _drawn(actor, w) {
         const near = (a, b) => Math.abs(a - b) <= 2;
-        return near(x, r.x) && near(y, r.y) && near(width, r.width) && near(height, r.height);
+        const r = w.get_buffer_rect(), [x, y] = actor.get_transformed_position(), [width, height] = actor.get_transformed_size();
+        const stays = near(x, r.x) && near(y, r.y) && near(width, actor.width) && near(height, actor.height);
+        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+        const look = a => {
+            if (!a.visible)
+                return;
+            const first = a.get_first_child();
+            if (!first && a !== actor && a.width > 0 && a.height > 0) {
+                const e = a.get_transformed_extents();
+                left = Math.min(left, e.origin.x);
+                top = Math.min(top, e.origin.y);
+                right = Math.max(right, e.origin.x + e.size.width);
+                bottom = Math.max(bottom, e.origin.y + e.size.height);
+            }
+            for (let c = first; c; c = c.get_next_sibling())
+                look(c);
+        };
+        look(actor);
+        const f = w.get_frame_rect();
+        const as = left > right || (left >= r.x - 2 && top >= r.y - 2 && right <= r.x + r.width + 2 && bottom <= r.y + r.height + 2)
+            ? f : {x: Math.floor(left), y: Math.floor(top), width: Math.ceil(right - left), height: Math.ceil(bottom - top)};
+        return [as, stays];
     }
 
     _state(titles) {
@@ -285,7 +309,7 @@ export default class RedeyeExtension extends Extension {
             // Redeye's own previews and panels are not windows a person would name.
             if ((!a.mapped && !cloned.has(a)) || this._placed.has(w))
                 continue;
-            const r = w.get_frame_rect(), names = this._names(w);
+            const [r, stays] = this._drawn(a, w), names = this._names(w);
             // An app that does not say who it is may be known by another window of the same process.
             if (names.length === 0) {
                 const pid = w.get_pid();
@@ -296,7 +320,7 @@ export default class RedeyeExtension extends Extension {
             }
             const one = {
                 id: w.get_id(), apps: names, popup: !ORDINARY.includes(w.get_window_type()),
-                astray: cloned.has(a) || !this._still(a, w), x: r.x, y: r.y, w: r.width, h: r.height,
+                astray: cloned.has(a) || !stays, x: r.x, y: r.y, w: r.width, h: r.height,
             };
             if (titles)
                 one.title = w.get_title() ?? '';

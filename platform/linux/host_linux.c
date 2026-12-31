@@ -408,6 +408,7 @@ static int g_nexcl;
 static double shell_settle(void);
 static void pump_for(int ms);
 static double g_still;           // GNOME's windows as they were just before the picture (shell_settle)
+static uint64_t g_look;
 
 // How a display is captured. wlr-screencopy where the compositor has it, else ext-image-copy-capture,
 // else the desktop's Screenshot portal, which asks the user the first time. (KWin has an interface of
@@ -1258,7 +1259,7 @@ static int awin_kwin(AWin *out, int max) {
 
 // GNOME, with Redeye's extension. What the last list came with: a number that changes with everything that
 // moves on the screen, for how long nothing has, and whether GNOME shows pictures of windows itself.
-static struct { int here; double serial, quiet; int pictures; } g_shell;
+static struct { int here; double serial, quiet; int pictures; uint64_t look; } g_shell;
 double rl_shell_unit(int i) { return g_pixel_layout && i >= 0 && i < rl_nout && rl_out[i].int_scale > 1 ? rl_out[i].int_scale : 1; }
 static void app_name(char *app, size_t cap);
 static int excluded_app(const char *app);
@@ -1270,6 +1271,9 @@ static int awin_shell(AWin *out, int max, int titles) {
     g_shell.serial = js_num(js_get(j, "serial"), 0);
     g_shell.quiet = js_num(js_get(j, "quiet"), 0);
     g_shell.pictures = !js_get(j, "pictures") || js_true(js_get(j, "pictures"));
+    // And what it said of them: GNOME 46 can draw a window in another size without telling anybody.
+    g_shell.look = 1469598103934665603ull;
+    for (const char *p = list; p && *p; p++) g_shell.look = (g_shell.look ^ (uint8_t)*p) * 1099511628211ull;
     int n = list && g_shell.serial > 0 ? 0 : -1;
     for (int i = 0; n >= 0 && (c = js_at(list, i)); i++) {
         AWin w = { .sure = 1, .order = i };
@@ -1332,7 +1336,7 @@ int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]) {
 static double shell_settle(void) {
     static AWin w[MAX_AWIN];
     for (uint64_t end = rl_now() + 4000; awin_shell(w, MAX_AWIN, 0) >= 0;) {
-        if (g_shell.quiet >= STILL_MS) return g_shell.serial;
+        if (g_shell.quiet >= STILL_MS) { g_look = g_shell.look; return g_shell.serial; }
         if (rl_now() >= end) return -1;
         pump_for((int)(STILL_MS - g_shell.quiet) + 10);
     }
@@ -1525,7 +1529,7 @@ static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, i
     if (n < 0) return 1;
     // On GNOME the list has to be the one of the moment the picture was taken.
     int shell = !g_screencopy && g_shell.here;
-    if (shell && (g_still <= 0 || g_shell.serial != g_still || g_shell.pictures)) {
+    if (shell && (g_still <= 0 || g_shell.serial != g_still || g_shell.look != g_look || g_shell.pictures)) {
         if (dbg()) fprintf(stderr, "redeye: the windows moved while the picture was taken\n");
         return 1;
     }
