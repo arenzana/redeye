@@ -7,6 +7,7 @@
 #include "redeye_win.h"
 #include "../common/canvas_script.h"
 #include <wtsapi32.h>
+#include <userenv.h>
 #pragma comment(lib, "wtsapi32.lib")
 
 #include <stdio.h>
@@ -43,6 +44,54 @@ static void rd_print_nowhere(DWORD which, FILE *f, int fd) {
     if (nul == INVALID_HANDLE_VALUE) return;
     SetStdHandle(which, nul);
     if (freopen("NUL", "w", f)) _dup2(_fileno(f), fd);
+}
+
+// Takes a variable away, or gives it another value, for Windows and for the C runtime, which keeps its own
+// copy. An environment can hold the same name twice, so it goes on until none is left.
+static void set_variable(const wchar_t *name, const wchar_t *value) {
+    char narrow[64];
+    WideCharToMultiByte(CP_UTF8, 0, name, -1, narrow, sizeof(narrow), NULL, NULL);
+    while (getenv(narrow) && _wputenv_s(name, L"") == 0) {}
+    while (GetEnvironmentVariableW(name, NULL, 0) && SetEnvironmentVariableW(name, NULL)) {}
+    if (value && *value) { _wputenv_s(name, value); SetEnvironmentVariableW(name, value); }
+}
+
+static int says_agent(const wchar_t *a, int first) {
+    return (first && !wcscmp(a, L"agent")) || !wcscmp(a, L"--agent") || !wcscmp(a, L"--want") || !wcscmp(a, L"--reason") || !wcscmp(a, L"--session");
+}
+
+// An agent's request goes by the person's settings and by what the person does, not by what the agent put
+// in the environment of the command: another home folder would bring other settings (no asking, no never
+// list), and the variables for tests pick, answer or write out pictures. Runs before anything reads them.
+__attribute__((constructor)) static void agent_environment(void) {
+    // The two ways of splitting a command line differ in odd cases: either one counts.
+    int n = 0, agent = 0;
+    wchar_t **a = CommandLineToArgvW(GetCommandLineW(), &n), one[16];
+    for (int i = 1; a && i < n; i++) agent |= says_agent(a[i], i == 1);
+    LocalFree(a);
+    for (int i = 1; i < __argc; i++)
+        if (MultiByteToWideChar(CP_UTF8, 0, __argv[i], -1, one, 16)) agent |= says_agent(one, i == 1);
+    if (!agent) return;
+
+    // The home folder as the app gets it at sign-in: HOME when the person has set one, and the profile.
+    wchar_t home[1024] = L"", profile[1024] = L"";
+    HANDLE me = NULL;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &me)) {
+        DWORD cap = 1024;
+        if (!GetUserProfileDirectoryW(me, profile, &cap)) profile[0] = 0;
+        wchar_t *env = NULL;
+        if (CreateEnvironmentBlock((void **)&env, me, FALSE)) {
+            for (wchar_t *e = env; *e; e += wcslen(e) + 1)
+                if (!_wcsnicmp(e, L"HOME=", 5)) lstrcpynW(home, e + 5, 1024);
+            DestroyEnvironmentBlock(env);
+        }
+        CloseHandle(me);
+    }
+    set_variable(L"HOME", home);
+    set_variable(L"USERPROFILE", profile);
+    static const wchar_t *const tests[] = { L"REDEYE_SELFTEST", L"REDEYE_THUMB_SNAPSHOT", L"REDEYE_SETTINGS_SNAPSHOT",
+                                            L"REDEYE_CANVAS_SCRIPT", L"REDEYE_CANVAS_SNAPSHOT", L"REDEYE_LOG" };
+    for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) set_variable(tests[i], NULL);
 }
 
 static void rd_attach(int have_out, int have_err);
