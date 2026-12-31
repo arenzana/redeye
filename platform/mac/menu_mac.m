@@ -6,6 +6,7 @@ NSString *redeye_T(const char *english);
 
 #import <Carbon/Carbon.h>
 #import <ServiceManagement/ServiceManagement.h>
+#include <malloc/malloc.h>
 #include <stdint.h>
 
 enum {
@@ -34,12 +35,14 @@ static void wake(void) {
 
 // Queues an action for redeye_menu_event. With `only_if_idle`, drops it when one is waiting.
 void redeye_post_action(uint32_t action, int32_t only_if_idle) {
-    if (only_if_idle && g_waiting_n) return;
-    // The shortcut pressed again while a pick is open must not open another one after it.
-    if (redeye_overlay_is_open() && (action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL || action == ACT_ASK_SCREEN)) return;
-    for (int i = 0; i < g_waiting_n; i++) if (g_waiting[i] == action) return;
-    if (g_waiting_n < 16) g_waiting[g_waiting_n++] = action;
-    wake();
+    @autoreleasepool {
+        if (only_if_idle && g_waiting_n) return;
+        // The shortcut pressed again while a pick is open must not open another one after it.
+        if (redeye_overlay_is_open() && (action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL || action == ACT_ASK_SCREEN)) return;
+        for (int i = 0; i < g_waiting_n; i++) if (g_waiting[i] == action) return;
+        if (g_waiting_n < 16) g_waiting[g_waiting_n++] = action;
+        wake();
+    }
 }
 
 void redeye_settings_icon(int32_t on);
@@ -201,17 +204,21 @@ int32_t redeye_shortcut_set(const uint8_t *spec, size_t len) {
 
 // The shortcut Settings just recorded, in stored form. Returns its length, 0 if none.
 int64_t redeye_shortcut_take(uint8_t *out, size_t cap) {
-    size_t n = strlen(g_redeye_shortcut_pending);
-    if (n == 0 || n > cap) return 0;
-    memcpy(out, g_redeye_shortcut_pending, n);
-    g_redeye_shortcut_pending[0] = 0;
-    return (int64_t)n;
+    @autoreleasepool {
+        size_t n = strlen(g_redeye_shortcut_pending);
+        if (n == 0 || n > cap) return 0;
+        memcpy(out, g_redeye_shortcut_pending, n);
+        g_redeye_shortcut_pending[0] = 0;
+        return (int64_t)n;
+    }
 }
 
 // 1 when running from inside an .app bundle (as opposed to a bare binary in a terminal).
 int32_t redeye_in_bundle(void) {
-    NSString *p = NSBundle.mainBundle.bundlePath;
-    return [p.pathExtension isEqualToString:@"app"] ? 1 : 0;
+    @autoreleasepool {
+        NSString *p = NSBundle.mainBundle.bundlePath;
+        return [p.pathExtension isEqualToString:@"app"] ? 1 : 0;
+    }
 }
 
 // Creates the menu bar item and registers the global shortcut (Cmd+Shift+2).
@@ -285,6 +292,7 @@ void redeye_menu_icon(int32_t show) {
 
 // Blocks until a menu item or the shortcut is used; returns its action.
 uint32_t redeye_menu_event(void) {
+    malloc_zone_pressure_relief(NULL, 0);   // a capture's memory goes back to the system
     for (;;) {
         if (g_waiting_n) {
             uint32_t a = g_waiting[0];
@@ -357,12 +365,14 @@ void redeye_menu_flash(const uint8_t *text, size_t len) {
 
 // Lets the menu finish closing before a capture, so it is not in the shot.
 void redeye_menu_settle(void) {
-    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.25];
-    for (;;) {
-        NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
-                                           inMode:NSDefaultRunLoopMode dequeue:YES];
-        if (!e) break;
-        [NSApp sendEvent:e];
+    @autoreleasepool {
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.25];
+        for (;;) {
+            NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
+                                               inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (!e) break;
+            [NSApp sendEvent:e];
+        }
     }
 }
 
@@ -400,8 +410,10 @@ int32_t redeye_login_enabled(void) {
 
 // Turns start-at-login on or off. Only works from an .app bundle. 0 on success.
 int32_t redeye_login_set(int32_t on) {
-    NSError *err = nil;
-    BOOL ok = on ? [SMAppService.mainAppService registerAndReturnError:&err]
-                 : [SMAppService.mainAppService unregisterAndReturnError:&err];
-    return ok ? 0 : 1;
+    @autoreleasepool {
+        NSError *err = nil;
+        BOOL ok = on ? [SMAppService.mainAppService registerAndReturnError:&err]
+                     : [SMAppService.mainAppService unregisterAndReturnError:&err];
+        return ok ? 0 : 1;
+    }
 }
