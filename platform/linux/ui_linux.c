@@ -1029,22 +1029,31 @@ int32_t redeye_display_count(void);   // reads the displays again
 
 #define TH_H 216
 #define TH_LEAST 272
+#define TH_ICON 40
+#define TIP_MS 600               // how long the pointer rests on a button before its words appear
+enum { ICON_SAVE = 1, ICON_FOLDER, ICON_PENCIL, ICON_CROSS };
 typedef struct {
     uint32_t number;             // never 0; what an action in the queue goes by
     uint32_t out_id;             // the display, by the compositor's number: places in rl_out move
     int open, configured, dirty;
-    int w;                       // TH_LEAST, or wider when the buttons need it in this language
+    int w;                       // TH_LEAST; the request step is wider when its words need it
     int mx, my;                  // from the left and the bottom of what panels leave free
     int lost, moves;             // the compositor took the surface away: it gets a new one
     uint64_t moved_at;
     struct wl_surface *surf;
     struct zwlr_layer_surface_v1 *layer;
+    struct wp_viewport *view;
     RlPlain plain;
     struct wl_callback *frame_cb;
     uint8_t *png; size_t png_len;
     cairo_surface_t *image;      // small, for drawing
     char file[1100];
+    char *saved;                 // where the shot was written already, or NULL
     Ctl ctl[3];
+    int icon[3];                 // drawn in place of a label, with the words as a tooltip
+    const char *words[3];
+    uint64_t rest_at;            // since when the pointer is on a button whose words have not been shown, or 0
+    int tip;                     // the button whose words are shown, or -1
     int hover, down;
     double down_x, down_y;
     int pressed_image;
@@ -1080,7 +1089,66 @@ static cairo_status_t png_read(void *closure, unsigned char *data, unsigned int 
     return CAIRO_STATUS_SUCCESS;
 }
 static void thumb_image_rect(const Thumb *t, double *x, double *y, double *w, double *h) { *x = 12; *y = 12; *w = t->w - 24; *h = TH_H - 24 - 44; }
-static void thumb_render(const Thumb *t, cairo_t *cr) {
+// The icons are paths in a box of 16 points around the middle of a button. `s` is the pixels in a point:
+// straight strokes are whole pixels wide and start on one, at any scale.
+static void draw_icon(cairo_t *cr, int icon, const Ctl *c, double s) {
+    double line = fmax(1, s < 1.25 ? 1.5 : round(1.5 * s)) / s, half = line / 2;
+    double cx = (round((c->x + c->w / 2 - half) * s)) / s + half, cy = (round((c->y + c->h / 2 - half) * s)) / s + half;
+#define PX(v) (round((v) * s) / s)
+    cairo_save(cr);
+    cairo_translate(cr, cx, cy);
+    cairo_new_path(cr);
+    rgb(cr, C_TEXT);
+    cairo_set_line_width(cr, line);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    if (icon == ICON_SAVE) {          // an arrow down into a tray
+        double x = PX(6), top = PX(-2), low = PX(6), r = 2.2;
+        cairo_move_to(cr, -PX(3), top);
+        cairo_arc_negative(cr, -x + r, top + r, r, 1.5 * M_PI, M_PI);
+        cairo_arc_negative(cr, -x + r, low - r, r, M_PI, M_PI / 2);
+        cairo_arc_negative(cr, x - r, low - r, r, M_PI / 2, 0);
+        cairo_arc_negative(cr, x - r, top + r, r, 0, -M_PI / 2);
+        cairo_line_to(cr, PX(3), top);
+        cairo_move_to(cr, 0, PX(-7)); cairo_line_to(cr, 0, PX(2.5));
+        cairo_move_to(cr, -2.8, PX(2.5) - 2.8); cairo_line_to(cr, 0, PX(2.5)); cairo_line_to(cr, 2.8, PX(2.5) - 2.8);
+    } else if (icon == ICON_FOLDER) {
+        double x = PX(6.5), top = PX(-5), lid = PX(-3), low = PX(5), r = 1.6;
+        cairo_arc(cr, -x + r, top + r, r, M_PI, 1.5 * M_PI);
+        cairo_line_to(cr, -2, top);
+        cairo_line_to(cr, -2 + (lid - top), lid);
+        cairo_arc(cr, x - r, lid + r, r, -M_PI / 2, 0);
+        cairo_arc(cr, x - r, low - r, r, 0, M_PI / 2);
+        cairo_arc(cr, -x + r, low - r, r, M_PI / 2, M_PI);
+        cairo_close_path(cr);
+    } else if (icon == ICON_PENCIL) {   // its point at the bottom left
+        cairo_rotate(cr, M_PI / 4);
+        cairo_move_to(cr, 0, 8.4);
+        cairo_line_to(cr, -2.1, 4.6); cairo_line_to(cr, -2.1, -5.6);
+        cairo_arc(cr, -0.9, -6.3, 1.2, M_PI, 1.5 * M_PI); cairo_arc(cr, 0.9, -6.3, 1.2, -M_PI / 2, 0);
+        cairo_line_to(cr, 2.1, 4.6);
+        cairo_close_path(cr);
+        cairo_move_to(cr, -2.1, -3.6); cairo_line_to(cr, 2.1, -3.6);
+    } else {
+        cairo_move_to(cr, -4.8, -4.8); cairo_line_to(cr, 4.8, 4.8);
+        cairo_move_to(cr, 4.8, -4.8); cairo_line_to(cr, -4.8, 4.8);
+    }
+#undef PX
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+// The words of a button, above it. Within the window: gone from the screen whenever the preview is.
+static void draw_tip(cairo_t *cr, const Thumb *t) {
+    const Ctl *c = &t->ctl[t->tip];
+    double tw = 0, th = text_size(t->words[t->tip], SANS, 12.5, PANGO_WEIGHT_NORMAL, t->w - 16 - 20, 0, 0, &tw);
+    double w = ceil(tw) + 20, h = ceil(th) + 12, y = c->y - 6 - h;
+    double x = round(fmax(8, fmin(c->x + c->w / 2 - w / 2, t->w - 8 - w)));
+    rounded(cr, x + 0.5, y + 0.5, w - 1, h - 1, 6);
+    rgb(cr, C_LINE); cairo_fill_preserve(cr);
+    rgb(cr, C_EDGE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
+    text(cr, t->words[t->tip], x + 10, y + 6, SANS, 12.5, PANGO_WEIGHT_NORMAL, C_TEXT, t->w - 16 - 20, 0, 0, NULL);
+}
+static void thumb_render(const Thumb *t, cairo_t *cr, double scale) {
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_rgba(cr, 0, 0, 0, 0);
     cairo_paint(cr);
@@ -1107,7 +1175,17 @@ static void thumb_render(const Thumb *t, cairo_t *cr) {
         cairo_paint(cr);
         cairo_restore(cr);
     }
-    for (int i = 0; i < 3; i++) draw_ctl(cr, &t->ctl[i], t->hover == i, t->down == i, 0);
+    for (int i = 0; i < 3; i++) {
+        draw_ctl(cr, &t->ctl[i], t->hover == i, t->down == i, 0);
+        if (t->icon[i]) draw_icon(cr, t->icon[i], &t->ctl[i], scale);
+    }
+    if (t->tip >= 0) draw_tip(cr, t);
+}
+// In pixels per point, fractions included where the compositor takes such a picture.
+static double thumb_scale(const Thumb *t) {
+    int on = thumb_place(t);
+    double s = t->view && on >= 0 ? rl_output_scale(on) : draw_scale(on);
+    return s < 1 ? 1 : s > 4 ? 4 : s;
 }
 static void thumb_frame_done(void *d, struct wl_callback *cb, uint32_t t);
 static const struct wl_callback_listener thumb_frame_listener = { thumb_frame_done };
@@ -1117,16 +1195,15 @@ static void thumb_draw(Thumb *t) {
     // Out of sight is a clear picture on the same surface: its place, its order among the others and,
     // on GNOME, where the person moved it all stay.
     int away = thumbs_away() && t != g_ask;
-    int scale = draw_scale(thumb_place(t));
-    if (away) scale = 1;
-    int bw = t->w * scale, bh = TH_H * scale;   // clear too: Hyprland loses what grows out of a smaller buffer
+    double scale = away ? 1 : thumb_scale(t);
+    int bw = (int)lround(t->w * scale), bh = (int)lround(TH_H * scale);   // clear too: Hyprland loses what grows out of a smaller buffer
     cairo_surface_t *cs = NULL;
     Buf *b = buf_new(bw, bh, &cs);
     if (!b) return;
     if (!away) {
         cairo_t *cr = cairo_create(cs);
         cairo_scale(cr, scale, scale);
-        thumb_render(t, cr);
+        thumb_render(t, cr, scale);
         cairo_destroy(cr);
     }
     cairo_surface_flush(cs);
@@ -1135,7 +1212,7 @@ static void thumb_draw(Thumb *t) {
     struct wl_region *none = away ? wl_compositor_create_region(rl_comp) : NULL;
     wl_surface_set_input_region(t->surf, none);   // no region: all of it
     if (none) wl_region_destroy(none);
-    wl_surface_set_buffer_scale(t->surf, scale);
+    if (t->view) wp_viewport_set_destination(t->view, t->w, TH_H); else wl_surface_set_buffer_scale(t->surf, (int32_t)scale);
     wl_surface_attach(t->surf, b->b, 0, 0);
     wl_surface_damage_buffer(t->surf, 0, 0, bw, bh);
     t->frame_cb = wl_surface_frame(t->surf);
@@ -1179,14 +1256,15 @@ static const struct zwlr_layer_surface_v1_listener thumb_layer_listener = { thum
 // The surface goes; the preview itself can get another.
 static void thumb_unmap(Thumb *t) {
     if (t->surf) rl_input_remove(t->surf);
-    if (t->layer && t->configured) { t->configured = 0; rl_vanish(t->surf, NULL); }
+    if (t->layer && t->configured) { t->configured = 0; rl_vanish(t->surf, t->view); }
     t->configured = 0;
     if (t->frame_cb) { wl_callback_destroy(t->frame_cb); t->frame_cb = NULL; }
+    if (t->view) { wp_viewport_destroy(t->view); t->view = NULL; }
     if (t->layer) { zwlr_layer_surface_v1_destroy(t->layer); t->layer = NULL; }
     rl_plain_close(&t->plain);
     if (t->surf) { wl_surface_destroy(t->surf); t->surf = NULL; }
     if (rl_dpy) wl_display_flush(rl_dpy);
-    t->hover = t->down = -1; t->pressed_image = 0;
+    t->hover = t->down = t->tip = -1; t->pressed_image = 0; t->rest_at = 0;
 }
 
 // Temporary copies whose preview is gone. A drop target may still be reading one: they stay a minute.
@@ -1218,6 +1296,7 @@ static void thumb_forget(void) {
 }
 static void thumb_free(Thumb *t) {
     old_add(t->file);
+    free(t->saved);
     free(t->png);
     if (t->image) cairo_surface_destroy(t->image);
     free(t);
@@ -1355,7 +1434,7 @@ static void thumb_act(Thumb *t, uint32_t action);
 static void thumb_pointer(void *ud, int kind, double x, double y, uint32_t button, uint32_t serial) {
     Thumb *t = ud;
     int at = ctl_at(t->ctl, 3, x, y);
-    int before_hover = t->hover, before_down = t->down;
+    int before_hover = t->hover, before_down = t->down, before_tip = t->tip;
     if (kind == RL_LEAVE) { t->hover = -1; t->down = -1; t->pressed_image = 0; }
     else if (kind == RL_ENTER) t->hover = at;
     else if (kind == RL_MOTION) {
@@ -1373,7 +1452,23 @@ static void thumb_pointer(void *ud, int kind, double x, double y, uint32_t butto
         t->down = -1; t->pressed_image = 0;
         if (was >= 0 && was == at) { thumb_act(t, t->ctl[at].action); return; }
     }
-    if (t->open && (t->hover != before_hover || t->down != before_down)) thumb_draw(t);
+    // The words come once per visit to a button, and not after a press.
+    if (t->hover != before_hover) { t->tip = -1; t->rest_at = t->hover >= 0 && t->icon[t->hover] ? now_ms() : 0; }
+    if (kind == RL_DOWN) { t->tip = -1; t->rest_at = 0; }
+    if (t->open && (t->hover != before_hover || t->down != before_down || t->tip != before_tip)) thumb_draw(t);
+}
+// Shows the words of a button the pointer has rested on. Milliseconds until the next, -1 when there is none.
+static int tips_sweep(void) {
+    int next = -1;
+    uint64_t now = now_ms();
+    for (int i = 0; i < g_nth; i++) {
+        Thumb *t = g_th[i];
+        if (!t->rest_at || t->hover < 0) continue;
+        if (now - t->rest_at >= TIP_MS) { t->rest_at = 0; t->tip = t->hover; thumb_draw(t); continue; }
+        int left = (int)(TIP_MS - (now - t->rest_at)) + 5;
+        if (next < 0 || left < next) next = left;
+    }
+    return next;
 }
 
 // A new preview with a copy of the PNG and a small picture of it for drawing. NULL when it cannot be read.
@@ -1387,7 +1482,7 @@ static Thumb *thumb_new(const uint8_t *png, size_t len) {
     t->png_len = len;
     int on = rl_last_output >= 0 && rl_last_output < rl_nout ? rl_last_output : 0;
     if (rl_nout > 0) t->out_id = rl_out[on].id;
-    t->hover = t->down = -1;
+    t->hover = t->down = t->tip = -1;
     // Never larger than it is shown, at the density of the densest display (two for the picture of a test).
     double iw = cairo_image_surface_get_width(full), ih = cairo_image_surface_get_height(full);
     double dense = fmax(2, draw_scale(-1)), k = fmin(1, fmin(400 / iw, (TH_H - 68) / ih));
@@ -1408,11 +1503,16 @@ static void thumb_button(Thumb *t, int i, double x, double w, const char *label,
     t->ctl[i] = (Ctl){ CTL_BUTTON, x, TH_H - 12 - 28, w, 28, "", action, 0, main, 0 };
     snprintf(t->ctl[i].label, sizeof t->ctl[i].label, "%s", label);
 }
+static void thumb_icon(Thumb *t, int i, double x, int icon, const char *words, uint32_t action, int main) {
+    thumb_button(t, i, x, TH_ICON, "", action, main);
+    t->icon[i] = icon;
+    t->words[i] = words;
+}
 static void thumb_write_snapshot(const Thumb *t, const char *path) {
     cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, t->w * 2, TH_H * 2);
     cairo_t *cr = cairo_create(cs);
     cairo_scale(cr, 2, 2);
-    thumb_render(t, cr);
+    thumb_render(t, cr, 2);
     cairo_destroy(cr);
     cairo_surface_write_to_png(cs, path);
     cairo_surface_destroy(cs);
@@ -1441,6 +1541,7 @@ static void thumb_map(Thumb *t) {
     int on = thumb_place(t);
     if (on < 0) on = 0;
     t->surf = wl_compositor_create_surface(rl_comp);
+    if (rl_viewporter) t->view = wp_viewporter_get_viewport(rl_viewporter, t->surf);
     rl_input_add(t->surf, thumb_pointer, NULL, t, "default");
     t->configured = 0; t->dirty = 0; t->lost = 0;
     t->open = 1;
@@ -1578,6 +1679,7 @@ static void thumbs_apply(int was_away) {
     for (int i = 0; i < g_nth; i++) {
         // Not after the frame before: a compositor sends none for what is covered or clear.
         if (g_th[i]->frame_cb) { wl_callback_destroy(g_th[i]->frame_cb); g_th[i]->frame_cb = NULL; }
+        g_th[i]->tip = -1; g_th[i]->rest_at = 0;
         thumb_draw(g_th[i]);
     }
     for (uint64_t end = now_ms() + 100, now; away && (now = now_ms()) < end;) {
@@ -1788,18 +1890,18 @@ static void thumb_keep_file(Thumb *t) {
     if (short_of) { unlink(t->file); t->file[0] = 0; }   // no room: nothing to drag out
 }
 
-// Shows a preview for a new shot, above the earlier ones. `saved` says a file was already written, so
-// the first button offers the folder instead of saving again.
-void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
+// Shows a preview for a new shot, above the earlier ones. `file` is where it was already written, if it
+// was: the first button then shows it in its folder instead of saving again.
+void redeye_thumb_show(const uint8_t *png, size_t len, const uint8_t *file, size_t file_len) {
     int hidden = g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base);
     Thumb *t = thumb_new(png, len);
     if (!t) return;
-    const char *first = saved ? T("Show in Folder") : T("Save");
-    double fw = button_width(first) - 8, mw = button_width(T("Mark Up")) - 8, cw = button_width(T("Close")) - 8;
-    t->w = (int)fmax(TH_LEAST, ceil(12 + fw + 8 + mw + 16 + cw + 12));
-    thumb_button(t, 0, 12, fw, first, saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 1);
-    thumb_button(t, 1, 12 + fw + 8, mw, T("Mark Up"), ACT_MARKUP, 0);
-    thumb_button(t, 2, t->w - 12 - cw, cw, T("Close"), LOCAL_THUMB_CLOSE, 0);
+    t->saved = file_len ? strndup((const char *)file, file_len) : NULL;
+    t->w = TH_LEAST;
+    if (t->saved) thumb_icon(t, 0, 12, ICON_FOLDER, T("Show in Folder"), LOCAL_THUMB_REVEAL, 1);
+    else thumb_icon(t, 0, 12, ICON_SAVE, T("Save"), ACT_THUMB_SAVE, 1);
+    thumb_icon(t, 1, 12 + TH_ICON + 8, ICON_PENCIL, T("Mark Up"), ACT_MARKUP, 0);
+    thumb_icon(t, 2, t->w - 12 - TH_ICON, ICON_CROSS, T("Close the preview. The shot stays on the clipboard."), LOCAL_THUMB_CLOSE, 0);
 
     // For the docs (onboarding-shots) only: in the app this would write out every shot the person takes.
     const char *shot = g_bus ? NULL : getenv("REDEYE_THUMB_SNAPSHOT");
@@ -1971,13 +2073,46 @@ const uint8_t *rl_thumb_png(size_t *len) {
     return t ? t->png : NULL;
 }
 
+// The folder of a file, on its own.
+static void open_folder_of(const char *path) {
+    const char *end = strrchr(path, '/');
+    if (end) redeye_open_folder((const uint8_t *)path, end == path ? 1 : (size_t)(end - path));
+}
+static int on_shown(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)err;
+    char *path = ud;
+    if (sd_bus_message_is_method_error(m, NULL)) open_folder_of(path);
+    free(path);
+    return 0;
+}
+// The folder of a saved shot with the shot selected, where a file manager does that. Else, and when the
+// file has been moved or deleted since, just the folder. Nothing here waits for the file manager.
+#define SHOW_US 10000000   // it may have to start first
+static void show_in_folder(const char *path) {
+    size_t cap = strlen(path) * 3 + 16;
+    char *uri = malloc(cap), *keep = strdup(path);
+    sd_bus_message *m = NULL;
+    int sent = 0;
+    if (uri && keep && g_bus && access(path, F_OK) == 0) {
+        uri_for(path, uri, cap);
+        sent = sd_bus_message_new_method_call(g_bus, &m, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                                              "org.freedesktop.FileManager1", "ShowItems") >= 0 &&
+               sd_bus_message_append(m, "ass", 1, uri, "") >= 0 &&
+               sd_bus_call_async(g_bus, NULL, m, on_shown, keep, SHOW_US) >= 0;
+        sd_bus_message_unref(m);
+        if (sent) sd_bus_flush(g_bus);
+    }
+    free(uri);
+    if (!sent) { open_folder_of(path); free(keep); }
+}
+
 // A button of a preview. What the core does goes in the queue with the preview's number, so that
 // clicks on two previews are each about their own.
 static void thumb_act(Thumb *t, uint32_t action) {
     if (action == LOCAL_CONFIRM_SHARE) g_answer = 1;
     else if (action == LOCAL_CONFIRM_CANCEL) g_answer = 0;
     else if (action == LOCAL_THUMB_CLOSE) thumb_drop(t);
-    else if (action == LOCAL_THUMB_REVEAL) { post(ACT_OPEN, 0); thumb_drop(t); }
+    else if (action == LOCAL_THUMB_REVEAL) { if (t->saved) show_in_folder(t->saved); thumb_drop(t); }
     else { post(action, t->number); thumb_draw(t); }
 }
 
@@ -2495,7 +2630,8 @@ uint32_t redeye_menu_event(void) {
         // What a capture used goes back to the system before a long wait.
         if (g_worked) { g_worked = 0; malloc_trim(0); }
         // "Copied" on the bind line's button goes back to "Copy" after a moment.
-        int wait = old_sweep();
+        int wait = old_sweep(), tip = tips_sweep();
+        if (tip >= 0 && (wait < 0 || tip < wait)) wait = tip;
         // The update check: only from here, where nothing else is going on, and not while a
         // preview is waiting to be used (a relaunch would take it away).
         uint64_t now = now_ms();
