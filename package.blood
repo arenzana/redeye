@@ -1,6 +1,6 @@
 Package {
     name: "redeye"
-    version: "0.3.0"
+    version: "0.3.1"
     entry: "redeye.main"
     deps: [Dep { name: "image", source: .Blood }]
     // The icon and version details Windows shows for redeye.exe.
