@@ -5,12 +5,15 @@
 // all. The app carries it zipped, because a program inside the bundle would have the app's permission.
 #include <CommonCrypto/CommonDigest.h>
 #include <limits.h>
+#include <pwd.h>
 #include <mach-o/dyld.h>
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #import <AppKit/AppKit.h>
+
+int redeye_test_build(void);   // request_mac.m
 
 static NSString *home_file(NSString *name) { return [@(getenv("HOME") ?: "/nonexistent") stringByAppendingPathComponent:name]; }
 static NSString *command_path(void) { return home_file(@".local/bin/redeye"); }
@@ -70,6 +73,9 @@ static int put_command(NSBundle *app) {
 void redeye_command_install(void) {
     NSBundle *b = NSBundle.mainBundle;
     if (![b.bundlePath.pathExtension isEqualToString:@"app"]) return;
+    // A build for tests leaves the account's own command alone.
+    struct passwd *me = getpwuid(getuid());
+    if (redeye_test_build() && me && !strcmp(me->pw_dir, getenv("HOME") ?: "")) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool { put_command(b); } });
 }
 

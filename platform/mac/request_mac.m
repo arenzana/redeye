@@ -82,7 +82,7 @@ int redeye_may_record(void) { return !g_borrowed && CGPreflightScreenCaptureAcce
 
 // A build for tests (REDEYE_TEST_BUILD in scripts/bundle-macos.sh) listens to the test variables. It has
 // another identifier, so it never has Redeye's permission; the signature covers this mark.
-static int test_build(void) {
+int redeye_test_build(void) {
     @autoreleasepool {
         NSDictionary *i = NSBundle.mainBundle.infoDictionary;
         return [i[@"RedeyeTestBuild"] isEqual:@YES] && [i[@"CFBundleIdentifier"] hasSuffix:@".test"];
@@ -94,7 +94,7 @@ static int in_app(void) {
 }
 
 __attribute__((constructor)) static void agent_environment(int argc, char **argv) {
-    int app = in_app(), system = (app && !test_build()) || getppid() == 1;
+    int app = in_app(), system = (app && !redeye_test_build()) || getppid() == 1;
     int own = argc < 2 || (argc == 2 && !strcmp(argv[1], "app")) || !strncmp(argv[1], "-psn", 4) ||
               (app && argc == 3 && !strcmp(argv[1], "scroll") && !strcmp(argv[2], "--from-app"));
     g_borrowed = (app || system) && !own;
