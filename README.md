@@ -128,8 +128,8 @@ The picker says it is a scrolling capture. Drag an area and scroll it yourself a
 joins what passes through, and a panel beside the area shows the picture as it grows and how tall it
 is. The panel is never in the shot. On Linux, with no room beside the area and no second display, it
 is a small bar without the preview, and GNOME cannot do it at all. Headers and footers that stay put appear once. If you go too fast it says so:
-scroll back a little and it picks up again. Done keeps the shot, Cancel or Esc drops it. The limit is
-30,000 pixels.
+scroll back a little and it picks up again. Done keeps the shot, Cancel drops it, and so does Esc,
+except on Linux, where Esc still goes to the app you scroll. The limit is 30,000 pixels.
 
 ### Updates
 
