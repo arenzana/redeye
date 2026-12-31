@@ -114,7 +114,7 @@ fn agent_run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env, std.sys.
     }
 
     // Asking for the screen takes saying what for and why: the person decides from those words.
-    if o.want.is_empty() || o.reason.is_empty() { fail Refused { reason: "bad_usage", message: "Say what you want to see and why: --want and --reason are required (and --agent with your name).", code: 64 } }
+    if !request_complete(o) { fail Refused { reason: "bad_usage", message: "Say who you are, what you want to see and why: --agent, --want and --reason are required.", code: 64 } }
     let path = o.out ?? ""
     if path.is_empty() { path = temp_file() }
     o.out = .Some(path.clone())

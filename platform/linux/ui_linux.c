@@ -1767,7 +1767,7 @@ static void card_size(void) {
 // (no dragging out, no other buttons). Blocks until the person chooses. 1 = share with the
 // agent, 0 = cancel. Runs in the command's own process, not in the tray app.
 static int32_t ask(Thumb *t);
-int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
+int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
     rl_ensure();
     Thumb *t = thumb_new(png, len);
     if (!t) return 0;
@@ -1789,7 +1789,7 @@ static int32_t ask(Thumb *t) {
     int with_card = rl_request_active() && !rl_request_seen();
     if (with_card) card_size();
 
-    const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
+    const char *shot = demo ? getenv("REDEYE_THUMB_SNAPSHOT") : NULL;
     if (shot) {
         thumb_write_snapshot(t, shot);
         if (with_card) {

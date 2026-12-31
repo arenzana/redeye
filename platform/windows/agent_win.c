@@ -981,7 +981,7 @@ static void snap_cardwin(HDC dc, int w, int h, void *user) {
 
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
 // else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel.
-int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
+int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
     Thumb *t = thumb_make(png, len, 1, 0);
     if (!t) return 0;
     // No picker came first (a window was asked for by name): the request card goes above, so
@@ -999,9 +999,9 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         if (card) round_corners(card);
     }
     // The card goes to the same name plus ".card.png".
-    thumb_snapshot(t);
+    if (demo) thumb_snapshot(t);
     wchar_t path[MAX_PATH * 2];
-    if (card && ag_env("REDEYE_THUMB_SNAPSHOT", path, MAX_PATH * 2 - 16)) {
+    if (demo && card && ag_env("REDEYE_THUMB_SNAPSHOT", path, MAX_PATH * 2 - 16)) {
         RECT c; GetClientRect(card, &c);
         wcscat(path, L".card.png");
         ag_render_png(c.right, c.bottom, path, snap_cardwin, NULL);

@@ -121,6 +121,20 @@ fn by_settings(mut o: Options, args: [str], set: Settings) needs { std.sys.Env }
 
 fn is_request(o: Options) -> bool { !o.agent.is_empty() || !o.want.is_empty() || !o.reason.is_empty() || !o.session.is_empty() }
 
+/// The person must be able to see who asks, what they want, and why before any agent capture.
+fn request_complete(o: Options) -> bool { !o.agent.is_empty() && !o.want.is_empty() && !o.reason.is_empty() }
+
+test "an agent capture names who asks, what it wants, and why" {
+    let no_name = parse_from(["capture", "--want", "the editor", "--reason", "check a change"], 1)?
+    assert is_request(no_name) && !request_complete(no_name)
+    let no_what = parse_from(["capture", "--agent", "Example Agent", "--reason", "check a change"], 1)?
+    assert !request_complete(no_what)
+    let blank_name = parse_from(["capture", "--agent", "\n", "--want", "the editor", "--reason", "check a change"], 1)?
+    assert !request_complete(blank_name)
+    let complete = parse_from(["capture", "--agent", "Example Agent", "--want", "the editor", "--reason", "check a change"], 1)?
+    assert request_complete(complete)
+}
+
 /// One line per agent request in ~/.local/state/redeye/agent.log: when, the outcome, what the
 /// agent said, and what Redeye saw of the caller.
 fn log_request(o: Options, outcome: str) needs { Host, std.sys.Fs, std.sys.Env } {
@@ -200,7 +214,7 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
     if png.is_empty() { fail CaptureFailed { why: "the image could not be encoded" } }
     // An agent asked: show the person exactly what was picked, and let them share it or not.
     if o.confirm {
-        if Host.thumb_confirm(png) != 1 { log_request(o, "refused after picking"); fail Cancelled {} }
+        if Host.thumb_confirm(png, 0) != 1 { log_request(o, "refused after picking"); fail Cancelled {} }
         log_request(o, "shared ${w}x${h}")
     }
 
@@ -488,6 +502,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         let o = parse_capture(args)?
         // An agent that says who it is gets the same rules here as anywhere else.
         if is_request(o) {
+            if !request_complete(o) { fail BadUsage {} }
             let set = load_settings()
             guard_agent(o, set.never)?
             o.confirm = !set.agents_free
@@ -509,6 +524,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         let set = load_settings()
         o.loupe = set.magnifier
         if is_request(o) {
+            if !request_complete(o) { fail BadUsage {} }
             guard_agent(o, set.never)?
             o.copy = false
             o.save = true
@@ -588,7 +604,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         if args.len() == 2 && args[0] == "request-shot" {
             Host.overlay_request(std.bytes.of_str("Claude Code"), std.bytes.of_str("the Settings window of the app I just rebuilt"), std.bytes.of_str("Checking that the new magnifier checkbox lines up with the rows below it"), std.bytes.of_str("redeye, main branch"))
             let demo = std.sys.Fs.read("${args[1]}.demo.png") ?? Vec.new()
-            if !demo.is_empty() { let _ = Host.thumb_confirm(demo) }
+            if !demo.is_empty() { let _ = Host.thumb_confirm(demo, 1) }
             return if Host.request_snapshot(std.bytes.of_str(args[1])) == 0 { 0 } else { 1 }
         }
         try {
