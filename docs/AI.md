@@ -133,8 +133,9 @@ with `redeye area` (the person picks) and will grow with the agent interface.
   nothing. Remote control tools that make clicks that way cannot press it either; Cancel always works.
   Programs of the same user can still get around Redeye altogether: they can take their own picture of
   the screen, run `redeye capture` without saying that they are an agent, ask the running app for a
-  shot, read the history folder, or change `config.toml` (or point Redeye at another home folder) so
-  that agents are not asked about. Only a separate user account stops that.
+  shot, read the history folder, or change `config.toml` so that agents are not asked about. Only a
+  separate user account stops that. What an agent puts in the environment of its own request (another
+  home folder, the variables for tests) changes nothing: the person's own settings hold.
 - **Leaving windows out of the image** is a system feature on macOS (ScreenCaptureKit content
   filters). On Windows and Linux it has to be done by blacking out their rectangles in the frame.
 

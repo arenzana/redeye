@@ -28,7 +28,7 @@ Package {
             c_sources: ["platform/windows/host_win.c", "platform/windows/ui_win.c", "platform/windows/canvas_win.c", "platform/windows/scroll_win.c", "platform/common/strings.c", "platform/common/canvas_script.c"]
             include_dirs: ["platform/windows"]
             c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
-            libs: ["user32", "gdi32", "shell32", "ole32", "uuid", "dwmapi", "advapi32", "shlwapi", "uxtheme", "gdiplus"]
+            libs: ["user32", "gdi32", "shell32", "ole32", "uuid", "dwmapi", "advapi32", "shlwapi", "uxtheme", "gdiplus", "userenv"]
         }
     }
     test_deps: [Dep { name: "verify", source: .Blood }]
