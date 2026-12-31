@@ -620,13 +620,38 @@ static void thumb_add(int id, const wchar_t *label, int main, int *left, int *ri
     b->r.top = y; b->r.bottom = y + tpx(28);
 }
 
+// Keeps the picture only at the size it is shown: the preview can stay for hours, and a whole
+// screen takes tens of megabytes.
+static void thumb_shrink(void) {
+    RECT well = thumb_well();
+    double k = (double)(well.right - well.left) / g_th.iw, kh = (double)(well.bottom - well.top) / g_th.ih;
+    if (kh < k) k = kh;
+    if (k >= 1.0) return;
+    int w = (int)(g_th.iw * k + 0.5), h = (int)(g_th.ih * k + 0.5);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    HDC dc = GetDC(NULL), from = CreateCompatibleDC(dc), to = CreateCompatibleDC(dc);
+    BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0 }, { { 0 } } };
+    void *bits = NULL;
+    HBITMAP tiny = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (tiny) {
+        HGDIOBJ of = SelectObject(from, g_th.img), ot = SelectObject(to, tiny);
+        SetStretchBltMode(to, HALFTONE);
+        SetBrushOrgEx(to, 0, 0, NULL);
+        StretchBlt(to, 0, 0, w, h, from, 0, 0, g_th.iw, g_th.ih, SRCCOPY);
+        SelectObject(from, of); SelectObject(to, ot);
+        DeleteObject(g_th.img);
+        g_th.img = tiny; g_th.iw = w; g_th.ih = h;
+    }
+    DeleteDC(from); DeleteDC(to);
+    ReleaseDC(NULL, dc);
+}
+
 // Builds the corner window for `png`. `confirm`: the two-button form. Returns 0 when it is ready
 // (not yet shown).
 static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
     rd_init();
     redeye_thumb_close();
-    free(g_thumb_png);
-    g_thumb_png = NULL; g_thumb_len = 0;
     if (!len) return 1;
     g_thumb_png = (uint8_t *)malloc(len);
     if (!g_thumb_png) return 1;
@@ -660,6 +685,7 @@ static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
         ReleaseDC(NULL, dc);
         if (need > g_th.w) g_th.w = need;
     }
+    thumb_shrink();
     int left = tpx(12), right = g_th.w - tpx(12);
     if (confirm) {
         thumb_add(TB_SHARE, T("Share with Agent"), 1, &left, &right, 0);
@@ -757,6 +783,8 @@ void redeye_thumb_close(void) {
     if (g_th.card) { DestroyWindow(g_th.card); g_th.card = NULL; }
     if (g_th.wnd) { DestroyWindow(g_th.wnd); g_th.wnd = NULL; }
     if (g_th.img) { DeleteObject(g_th.img); g_th.img = NULL; }
+    free(g_thumb_png);
+    g_thumb_png = NULL; g_thumb_len = 0;
     g_th.nb = 0;
     // The temporary file stays until the next shot or quitting: a drop target may still be reading it.
 }

@@ -90,7 +90,8 @@ static uint8_t *upd_fetch(const wchar_t *url, size_t max, size_t *len, int *too_
     wchar_t agent[64];
     wsprintfW(agent, L"Redeye/%s (Windows; self-update)", g_version[0] ? g_version : L"0");
     uint8_t *body = NULL;
-    HINTERNET s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    static HINTERNET s;                       // kept: each new one would leave a handle behind
+    if (!s) s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET c = NULL, r = NULL;
     if (!s) goto done;
@@ -124,7 +125,6 @@ static uint8_t *upd_fetch(const wchar_t *url, size_t max, size_t *len, int *too_
 done:
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
-    if (s) WinHttpCloseHandle(s);
     return body;
 }
 
