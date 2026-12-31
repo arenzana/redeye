@@ -10,6 +10,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood | head -1)
+echo "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "update-zip-windows.sh: no version in package.blood" >&2; exit 1; }
 ZIP="dist/Redeye-$VERSION-windows-x64.zip"
 [ -f dist/windows/redeye.exe ] && [ -f dist/windows/RedeyeApp.exe ] || { echo "update-zip-windows.sh: run scripts/build-windows.sh first" >&2; exit 1; }
 rm -f "$ZIP"
@@ -18,7 +19,9 @@ files="dist/windows/redeye.exe dist/windows/RedeyeApp.exe"
 files="$files packaging/windows/install.ps1 packaging/windows/install.cmd"
 # shellcheck disable=SC2086
 zip -j -q -X "$ZIP" $files
-SUM=$(shasum -a 256 "$ZIP" | cut -d' ' -f1)
+SUM=$(shasum -a 256 "$ZIP")   # not through a pipe: a failure would go unnoticed
+SUM=${SUM%% *}
+echo "$SUM" | grep -Eqx '[0-9a-f]{64}' || { echo "update-zip-windows.sh: no checksum for $ZIP" >&2; exit 1; }
 echo "built $ZIP"
 echo "version = \"$VERSION\""
 echo "windows_x86_64_url = \"$1\""

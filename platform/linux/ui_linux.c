@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -1659,7 +1660,7 @@ static int app_hide(sd_bus_message *m, void *ud, sd_bus_error *err) {
 static sd_bus *g_keep;
 static int g_keeps, g_kept;
 static uint64_t g_keep_at;
-static int old_app_preview(void) {   // an app from before this can have one, and has its file here then
+static int old_app_preview(void) {   // every preview has its file here
     const char *rt = getenv("XDG_RUNTIME_DIR");
     char dir[1024];
     snprintf(dir, sizeof dir, "%s/redeye", (rt && *rt) ? rt : "/tmp");
@@ -1687,8 +1688,12 @@ static int keep_ask(void) {
     if (sd_bus_message_new_method_call(g_keep, &m, BUS_NAME, BUS_PATH, BUS_NAME, "Hide") >= 0) {
         sd_bus_message_set_auto_start(m, 0);
         if (sd_bus_call(g_keep, m, 1000000, &err, &reply) >= 0) sd_bus_message_read(reply, "b", &ok);
+        // An agent may have named a bus of its own, where no app runs.
+        else if (rl_agent_run() && old_app_preview()) ok = 0;
         else if (sd_bus_error_has_name(&err, SD_BUS_ERROR_SERVICE_UNKNOWN) || sd_bus_error_has_name(&err, SD_BUS_ERROR_NAME_HAS_NO_OWNER)) ok = 1;   // no app runs
         else if (sd_bus_error_has_name(&err, SD_BUS_ERROR_UNKNOWN_METHOD)) ok = !old_app_preview();
+        // An app that does not answer is no trouble when it shows none.
+        if (!ok) ok = !old_app_preview();
         if (!ok && rl_debug()) fprintf(stderr, "redeye: the previews could not be hidden: %s\n", err.name ? err.name : "refused");
     }
     sd_bus_error_free(&err);
@@ -2170,15 +2175,38 @@ static int menu_get_property(sd_bus_message *m, void *ud, sd_bus_error *err) {
     if (i >= 0 && !strcmp(name, "enabled")) return sd_bus_reply_method_return(m, "v", "b", menu_enabled(i));
     return sd_bus_reply_method_return(m, "v", "s", "");
 }
-static void menu_clicked(int id, const char *event) {
+static pid_t bus_pid(const char *name) {
+    sd_bus_creds *c = NULL;
+    pid_t pid = 0;
+    if (name && sd_bus_get_name_creds(g_bus, name, SD_BUS_CREDS_PID, &c) >= 0) sd_bus_creds_get_pid(c, &pid);
+    sd_bus_creds_unref(c);
+    return pid;
+}
+// Whether a click comes from what shows the tray: the program that is the tray's watcher or a host of it.
+static int from_tray(sd_bus_message *m) {
+    pid_t who = bus_pid(sd_bus_message_get_sender(m));
+    char **names = NULL;
+    int ok = 0;
+    if (who > 0 && sd_bus_list_names(g_bus, &names, NULL) >= 0)
+        for (char **n = names; n && *n; n++) {
+            if (!ok && (strstr(*n, "StatusNotifierWatcher") || strstr(*n, "StatusNotifierHost"))) ok = bus_pid(*n) == who;
+            free(*n);
+        }
+    free(names);
+    return ok;
+}
+static void menu_clicked(sd_bus_message *m, int id, const char *event) {
     int i = menu_index(id);
-    if (i >= 0 && MENU[i].action && !strcmp(event, "clicked")) redeye_post_action(MENU[i].action, 0);
+    if (i < 0 || !MENU[i].action || strcmp(event, "clicked") != 0) return;
+    // The whole screen is taken without another word. Anybody can send this, so for others than the tray
+    // the person is asked what to take.
+    redeye_post_action(MENU[i].action == ACT_SCREEN && !from_tray(m) ? (uint32_t)ACT_AREA : MENU[i].action, 0);
 }
 static int menu_event(sd_bus_message *m, void *ud, sd_bus_error *err) {
     (void)ud; (void)err;
     int id; const char *event;
     if (sd_bus_message_read(m, "is", &id, &event) < 0) return -EINVAL;
-    menu_clicked(id, event);
+    menu_clicked(m, id, event);
     return sd_bus_reply_method_return(m, "");
 }
 static int menu_event_group(sd_bus_message *m, void *ud, sd_bus_error *err) {
@@ -2186,7 +2214,7 @@ static int menu_event_group(sd_bus_message *m, void *ud, sd_bus_error *err) {
     if (sd_bus_message_enter_container(m, 'a', "(isvu)") < 0) return -EINVAL;
     while (sd_bus_message_enter_container(m, 'r', "isvu") > 0) {
         int id; const char *event;
-        if (sd_bus_message_read(m, "is", &id, &event) > 0) menu_clicked(id, event);
+        if (sd_bus_message_read(m, "is", &id, &event) > 0) menu_clicked(m, id, event);
         sd_bus_message_skip(m, "vu");
         sd_bus_message_exit_container(m);
     }
@@ -2293,12 +2321,22 @@ void redeye_menu_icon(int32_t show) {
 // ---------------------------------------------------------------------------------------------
 // One running instance, reachable from the command line
 
+// Whether a message comes from this very program, as `redeye capture` does.
+static int from_redeye(sd_bus_message *m) {
+    pid_t who = bus_pid(sd_bus_message_get_sender(m));
+    char path[64];
+    struct stat a, b;
+    snprintf(path, sizeof path, "/proc/%d/exe", (int)who);
+    return who > 0 && stat(path, &a) == 0 && stat("/proc/self/exe", &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
 static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
     (void)ud; (void)err;
     uint32_t action = 0;
     if (sd_bus_message_read(m, "u", &action) < 0) return -EINVAL;
     int shot = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL;
     int ok = shot || action == ACT_SETTINGS || action == ACT_REOPEN || action == ACT_SHOW || action == ACT_QUIT;
+    // The whole screen is taken without asking: not for just anybody.
+    if (action == ACT_SCREEN && !from_redeye(m)) ok = 0;
     // Whoever asked may have waited in vain (Redeye was busy with an update) and done it alone.
     sd_bus_message *reply = NULL;
     int there = 1;
@@ -2946,17 +2984,9 @@ static void remove_tree(const char *path) { nftw(path, remove_one, 16, FTW_DEPTH
 
 // Downloads the release tarball, checks it and puts its `redeye` in place of the running file.
 // The caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace, 8 given
-// up for something more urgent.
+// up for something more urgent, or because another Redeye is at it.
 // Until the final rename nothing of the installed copy is touched.
-int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
-                              const uint8_t *version, size_t version_n) {
-    char address[2048], want_sha[80], want_version[48];
-    if (url_n == 0 || url_n >= sizeof address || sha_n >= sizeof want_sha || version_n == 0 || version_n >= sizeof want_version) return 1;
-    memcpy(address, url, url_n); address[url_n] = 0;
-    for (size_t i = 0; i < sha_n; i++) want_sha[i] = (char)tolower(sha[i]);
-    want_sha[sha_n] = 0;
-    memcpy(want_version, version, version_n); want_version[version_n] = 0;
-
+static int install_now(const char *address, const char *want_sha, const char *want_version) {
     Blob b;
     int rc = fetch(address, 256u * 1024 * 1024, 300, &b);
     if (rc != 0) return rc == 3 ? 8 : 1;
@@ -3009,6 +3039,33 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
     if (rename(fresh, exe) != 0) { remove_tree(work); return 7; }
     remove_tree(work);
     return 0;
+}
+int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
+                              const uint8_t *version, size_t version_n) {
+    char address[2048], want_sha[80], want_version[48];
+    if (url_n == 0 || url_n >= sizeof address || sha_n >= sizeof want_sha || version_n == 0 || version_n >= sizeof want_version) return 1;
+    memcpy(address, url, url_n); address[url_n] = 0;
+    for (size_t i = 0; i < sha_n; i++) want_sha[i] = (char)tolower(sha[i]);
+    want_sha[sha_n] = 0;
+    memcpy(want_version, version, version_n); want_version[version_n] = 0;
+
+    // One at a time: the folder of the program is the lock, until this returns.
+    char folder[PATH_MAX];
+    snprintf(folder, sizeof folder, "%s", exe_real());
+    char *end = strrchr(folder, '/');
+    if (!end) return 3;
+    end[end == folder] = 0;
+    int lock = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (lock < 0) return 3;
+    int rc = 8;
+    if (flock(lock, LOCK_EX | LOCK_NB) == 0) {
+        // Replaced since this process started: there is nothing left to do but to start that one.
+        struct stat run, now;
+        int done = stat("/proc/self/exe", &run) == 0 && stat(exe_real(), &now) == 0 && (run.st_ino != now.st_ino || run.st_dev != now.st_dev);
+        rc = done ? 0 : install_now(address, want_sha, want_version);
+    }
+    close(lock);
+    return rc;
 }
 
 // Starts this program again in place of the running one: after an update that is the new file.

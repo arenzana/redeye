@@ -158,7 +158,12 @@ pub fn update_step(manual: bool) -> u32 needs { Host, std.sys.Env, std.sys.Fs } 
         return UPDATE_FAILED
     }
     let u = parse_update(text, platform)
-    if u.url.is_empty() || u.sha256.is_empty() || !is_newer(u.version, VERSION) {
+    if !u.url.is_empty() && u.sha256.len() != 64 && is_newer(u.version, VERSION) {
+        note("update check: ${u.version} comes without a proper checksum")
+        if manual { Host.menu_flash(std.bytes.of_str("Could not check for updates")) }
+        return UPDATE_FAILED
+    }
+    if u.url.is_empty() || !is_newer(u.version, VERSION) {
         if manual { Host.menu_flash(std.bytes.of_str("Redeye is up to date")) }
         return UPDATE_NONE
     }

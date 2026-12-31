@@ -43,6 +43,7 @@
 #include "protocols/xdg-decoration-unstable-v1.h"
 #include "protocols/ext-image-copy-capture-v1.h"
 #include "protocols/ext-image-capture-source-v1.h"
+#include "protocols/ext-foreign-toplevel-list-v1.h"
 #include "protocols/ext-data-control-v1.h"
 #include "protocols/xdg-activation-v1.h"
 #include "../common/canvas_script.h"
@@ -74,6 +75,8 @@ static uint32_t g_screencopy_ver;
 static struct ext_image_copy_capture_manager_v1 *g_ext_copy;
 static struct ext_output_image_capture_source_manager_v1 *g_ext_output;
 static struct hyprland_toplevel_export_manager_v1 *g_toplevel_export;
+static struct ext_foreign_toplevel_image_capture_source_manager_v1 *g_ext_window;
+static uint32_t g_ext_list;       // the list of windows for it, bound only when it is needed
 struct wp_viewporter *rl_viewporter;
 struct xdg_wm_base *rl_wm_base;
 struct wl_data_device_manager *rl_data_mgr;
@@ -165,6 +168,10 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
         g_ext_copy = wl_registry_bind(r, name, &ext_image_copy_capture_manager_v1_interface, 1);
     } else if (!strcmp(iface, ext_output_image_capture_source_manager_v1_interface.name)) {
         g_ext_output = wl_registry_bind(r, name, &ext_output_image_capture_source_manager_v1_interface, 1);
+    } else if (!strcmp(iface, ext_foreign_toplevel_image_capture_source_manager_v1_interface.name)) {
+        g_ext_window = wl_registry_bind(r, name, &ext_foreign_toplevel_image_capture_source_manager_v1_interface, 1);
+    } else if (!strcmp(iface, ext_foreign_toplevel_list_v1_interface.name)) {
+        g_ext_list = name;
     } else if (!strcmp(iface, xdg_activation_v1_interface.name)) {
         rl_activation = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1);
     } else if (!strcmp(iface, hyprland_toplevel_export_manager_v1_interface.name)) {
@@ -273,6 +280,10 @@ __attribute__((constructor)) static void agent_environment(int argc, char **argv
     if (!agent) return;
     struct passwd *me = getpwuid(getuid());
     if (me && me->pw_dir && me->pw_dir[0] == '/') setenv("HOME", me->pw_dir, 1);
+    // The previews' files are where the session has them.
+    char run[64];
+    snprintf(run, sizeof run, "/run/user/%u", (unsigned)getuid());
+    if (access(run, W_OK) == 0) setenv("XDG_RUNTIME_DIR", run, 1);
     static const char *const tests[] = { "REDEYE_SELFTEST", "REDEYE_CAPTURE", "REDEYE_NO_PORTAL", "REDEYE_NO_TOPLEVEL_EXPORT",
                                          "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG" };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) unsetenv(tests[i]);
@@ -283,6 +294,7 @@ __attribute__((constructor)) static void agent_environment(int argc, char **argv
 static int g_agent_run;
 static int session_locked(void);
 int32_t redeye_permission(void) { return (g_agent_run && session_locked()) ? 2 : 1; }
+int rl_agent_run(void) { return g_agent_run; }
 int32_t redeye_request_permission(void) { return 1; }
 int32_t redeye_in_bundle(void) { return 0; }
 
@@ -425,6 +437,8 @@ static double shell_settle(void);
 static void pump_for(int ms);
 static double g_still;           // GNOME's windows as they were just before the picture (shell_settle)
 static uint64_t g_look;
+static int g_calm;               // elsewhere: the never list's windows stood still before the picture
+static int never_settled(void);
 
 // How a display is captured. wlr-screencopy where the compositor has it, else ext-image-copy-capture,
 // else the desktop's Screenshot portal, which asks the user the first time. (KWin has an interface of
@@ -490,9 +504,8 @@ static int upright(const Shot *s, uint32_t transform, Upright *out) {
     return 0;
 }
 
-static int grab_ext(RlOutput *u, Upright *out) {
+static int grab_source(struct ext_image_capture_source_v1 *src, Upright *out) {
     ExtShot e = {0};
-    struct ext_image_capture_source_v1 *src = ext_output_image_capture_source_manager_v1_create_source(g_ext_output, u->out);
     struct ext_image_copy_capture_session_v1 *ses = ext_image_copy_capture_manager_v1_create_session(g_ext_copy, src, 0);
     ext_image_copy_capture_session_v1_add_listener(ses, &es_listener, &e);
     struct ext_image_copy_capture_frame_v1 *f = NULL;
@@ -515,6 +528,37 @@ static int grab_ext(RlOutput *u, Upright *out) {
     if (f) ext_image_copy_capture_frame_v1_destroy(f);
     ext_image_copy_capture_session_v1_destroy(ses);
     ext_image_capture_source_v1_destroy(src);
+    wl_display_flush(rl_dpy);
+    return rc;
+}
+static int grab_ext(RlOutput *u, Upright *out) {
+    return grab_source(ext_output_image_capture_source_manager_v1_create_source(g_ext_output, u->out), out);
+}
+
+// One window on its own, by the name the compositor gives it in ext-foreign-toplevel-list (sway 1.12).
+typedef struct { const char *want; struct ext_foreign_toplevel_handle_v1 *all[512], *found; int n; } TopList;
+static void tl_closed(void *d, struct ext_foreign_toplevel_handle_v1 *h) { TopList *l = d; if (l->found == h) l->found = NULL; }
+static void tl_done(void *d, struct ext_foreign_toplevel_handle_v1 *h) { (void)d; (void)h; }
+static void tl_text(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *s) { (void)d; (void)h; (void)s; }
+static void tl_name(void *d, struct ext_foreign_toplevel_handle_v1 *h, const char *s) { TopList *l = d; if (!strcmp(s, l->want)) l->found = h; }
+static const struct ext_foreign_toplevel_handle_v1_listener tl_handle = { tl_closed, tl_done, tl_text, tl_text, tl_name };
+static void tl_new(void *d, struct ext_foreign_toplevel_list_v1 *x, struct ext_foreign_toplevel_handle_v1 *h) {
+    (void)x;
+    TopList *l = d;
+    if (l->n == (int)(sizeof l->all / sizeof l->all[0])) { ext_foreign_toplevel_handle_v1_destroy(h); return; }
+    l->all[l->n++] = h;
+    ext_foreign_toplevel_handle_v1_add_listener(h, &tl_handle, l);
+}
+static void tl_finished(void *d, struct ext_foreign_toplevel_list_v1 *x) { (void)d; (void)x; }
+static const struct ext_foreign_toplevel_list_v1_listener tl_listener = { tl_new, tl_finished };
+static int grab_toplevel(const char *name, Upright *out) {
+    TopList l = { .want = name };
+    struct ext_foreign_toplevel_list_v1 *list = wl_registry_bind(g_reg, g_ext_list, &ext_foreign_toplevel_list_v1_interface, 1);
+    ext_foreign_toplevel_list_v1_add_listener(list, &tl_listener, &l);
+    int rc = wl_display_roundtrip(rl_dpy) < 0 || wl_display_roundtrip(rl_dpy) < 0 ? 3 : l.found ? 0 : 5;
+    if (rc == 0) rc = grab_source(ext_foreign_toplevel_image_capture_source_manager_v1_create_source(g_ext_window, l.found), out);
+    for (int i = 0; i < l.n; i++) ext_foreign_toplevel_handle_v1_destroy(l.all[i]);
+    ext_foreign_toplevel_list_v1_destroy(list);
     wl_display_flush(rl_dpy);
     return rc;
 }
@@ -601,7 +645,11 @@ static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t 
     if (!u) return 3;
     rl_last_output = (int)(u - rl_out);
 
-    if (g_nexcl) g_still = g_screencopy ? 0 : shell_settle();
+    if (g_nexcl) {
+        g_still = g_screencopy ? 0 : shell_settle();
+        g_calm = g_still != 0 || never_settled();
+        if (!g_calm) return 9;
+    }
     Shot s = {0};
     Upright up = {0};
     struct zwlr_screencopy_frame_v1 *f = NULL;
@@ -637,10 +685,11 @@ static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t 
             else shot_rgba(&s, px, py, pw, ph, buf);
             // Apps on the never list are taken out of the picture; when that cannot be done the
             // capture is refused instead of handed over.
-            if (black_out_excluded(buf, pw, ph, u->lx + (int64_t)((double)px / sx), u->ly + (int64_t)((double)py / sy),
-                                   (int64_t)((double)pw / sx + 0.5), (int64_t)((double)ph / sy + 0.5)) != 0) {
+            int kept = black_out_excluded(buf, pw, ph, u->lx + (int64_t)((double)px / sx), u->ly + (int64_t)((double)py / sy),
+                                          (int64_t)((double)pw / sx + 0.5), (int64_t)((double)ph / sy + 0.5));
+            if (kept != 0) {
                 memset(buf, 0, (size_t)pw * (size_t)ph * 4);
-                rc = 7;
+                rc = kept == 2 ? 9 : 7;
             } else { *out_w = (uint32_t)pw; *out_h = (uint32_t)ph; }
         }
     }
@@ -657,15 +706,17 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     // Again when they came back meanwhile, as when the desktop asked the person for a permission first.
     for (int i = 0; i < 2; i++) {
         int away = rl_previews_hide();
-        if (!away && g_agent_run) { rl_previews_back(); return 8; }
+        if (!away) { rl_previews_back(); return 8; }
         // A stream still has the frames from before: let new ones come.
         if (away == 2 && rl_cast_on()) for (uint64_t end = rl_now() + 400, now; (now = rl_now()) < end;) if (rl_pump((int)(end - now)) < 0) break;
-        // On GNOME again when a window moved meanwhile.
-        for (int k = 0; k < 4; k++) if ((rc = grab_now(buf, len, x, y, w, h, out_w, out_h)) != 7 || g_still <= 0) break;
+        // Again when a window moved meanwhile.
+        for (int k = 0; k < 4; k++) {
+            rc = grab_now(buf, len, x, y, w, h, out_w, out_h);
+            if (!(rc == 7 && g_still > 0) && !(rc == 9 && g_calm)) break;
+        }
         if (rc == 7 && g_still) rc = 9;
-        if (rl_previews_back() || !away || rc != 0) return rc;
+        if (rl_previews_back() || rc != 0) return rc;
     }
-    if (!g_agent_run) return rc;
     memset(buf, 0, len);
     return 8;
 }
@@ -1280,6 +1331,7 @@ static void awin_sway_walk(const char *node, AWin *out, int max, int *n, int dep
         js_text(js_get(node, "app_id"), w.app, sizeof w.app);
         if (!w.app[0]) js_text(js_get(js_get(node, "window_properties"), "class"), w.app, sizeof w.app);
         js_text(js_get(node, "name"), w.title, sizeof w.title);
+        js_text(js_get(node, "foreign_toplevel_identifier"), w.ext, sizeof w.ext);
         const char *r = js_get(node, "rect");
         w.x = (int64_t)js_num(js_get(r, "x"), 0); w.y = (int64_t)js_num(js_get(r, "y"), 0);
         w.w = (int64_t)js_num(js_get(r, "width"), 0); w.h = (int64_t)js_num(js_get(r, "height"), 0);
@@ -1395,13 +1447,16 @@ int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]) {
     for (int u = 0; u < rl_nout; u++) {
         out[u] = (RlRoom){ 0, 0, (int)rl_out[u].lw, (int)rl_out[u].lh };
         const char *list = js_get(j, "monitors"), *c;
+        int said = 0;
         for (int i = 0; list && (c = js_at(list, i)); i++) {
             double x = js_num(js_get(c, "x"), -1e9), y = js_num(js_get(c, "y"), -1e9), s = rl_shell_unit(u);
             if (fabs(x - rl_out[u].lx) > 1 || fabs(y - rl_out[u].ly) > 1) continue;
             const char *k = js_get(c, "work");
             double w = js_num(js_get(k, "w"), 0), h = js_num(js_get(k, "h"), 0);
-            if (w > 0 && h > 0) out[u] = (RlRoom){ (int)((js_num(js_get(k, "x"), x) - x) / s), (int)((js_num(js_get(k, "y"), y) - y) / s), (int)(w / s), (int)(h / s) };
+            if (w > 0 && h > 0) said = 1;
+            if (said) out[u] = (RlRoom){ (int)((js_num(js_get(k, "x"), x) - x) / s), (int)((js_num(js_get(k, "y"), y) - y) / s), (int)(w / s), (int)(h / s) };
         }
+        if (!said) { free(j); return 0; }   // not what GNOME has: nothing is placed by it
     }
     free(j);
     return 1;
@@ -1551,6 +1606,7 @@ static int all_windows(AWin *out, int max) {
     } else n = awin_hyprland(out, max);
     if (n < 0 && !g_screencopy) n = awin_kwin(out, max);
     if (n < 0 && !g_screencopy) n = awin_shell(out, max, g_titles);
+    if (n >= max) n = -1;   // more than can be handled: then none are known
     // Only what is on a display: a scrolling layout keeps windows beside the screen.
     int kept = 0;
     for (int i = 0; i < n; i++) {
@@ -1573,18 +1629,25 @@ static int all_windows(AWin *out, int max) {
 }
 
 // Apps never to capture, as given by the core (one name per line).
-static char g_excl[64][128];
+static char (*g_excl)[128];
+static int g_excl_lost;          // no memory for all of them: then nothing is handed over
 void redeye_grab_exclude(const uint8_t *names, size_t n) {
     g_agent_run = 1;   // only `redeye agent ...` sets a never list
     g_nexcl = 0;
     size_t at = 0;
-    while (at < n && g_nexcl < 64) {
+    while (at < n) {
         size_t end = at;
         while (end < n && names[end] != '\n') end++;
         size_t a = at, b = end;
         while (a < b && isspace(names[a])) a++;
         while (b > a && isspace(names[b - 1])) b--;
-        if (b > a && b - a < sizeof g_excl[0]) { memcpy(g_excl[g_nexcl], names + a, b - a); g_excl[g_nexcl][b - a] = 0; g_nexcl++; }
+        if (b > a) {
+            char (*more)[128] = realloc(g_excl, sizeof *g_excl * (size_t)(g_nexcl + 1));
+            if (!more) { g_excl_lost = 1; return; }
+            g_excl = more;
+            // Cut as the windows' own names are.
+            snprintf(g_excl[g_nexcl++], sizeof *g_excl, "%.*s", (int)(b - a), (const char *)names + a);
+        }
         at = end + 1;
     }
 }
@@ -1597,10 +1660,54 @@ static int excluded_app(const char *app) { return never_entry(&app, 1) != NULL; 
 // Of an app on the never list, or of one that does not say which it is.
 static int kept_back(const AWin *w) { return g_nexcl > 0 && (!w->app[0] || excluded_app(w->app)); }
 
+// Where the windows of these apps are, as one number.
+static uint64_t g_never, g_never_since, g_never_at;
+static uint64_t never_look(const AWin *w, int n) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < n; i++) {
+        if (!kept_back(&w[i])) continue;
+        int64_t v[5] = { w[i].id, w[i].x, w[i].y, w[i].w, w[i].h };
+        for (size_t k = 0; k < sizeof v; k++) h = (h ^ ((const uint8_t *)v)[k]) * 1099511628211ull;
+    }
+    return h;
+}
+// For how long a window can still be drawn after it was closed or moved. On Hyprland that is the person's
+// choice (0.8 s when they made none), with a little more for a slow machine.
+static uint64_t still_ms(void) {
+    double most = STILL_MS / 100;
+    char *j = hypr_request("j/animations");
+    const char *list = j ? js_at(j, 0) : NULL, *c;
+    for (int i = 0; list && (c = js_at(list, i)); i++) {
+        char name[64];
+        js_text(js_get(c, "name"), name, sizeof name);
+        double speed = js_num(js_get(c, "speed"), 0);
+        if (strncmp(name, "border", 6) != 0 && js_true(js_get(c, "enabled")) && speed > most) most = speed;
+    }
+    free(j);
+    return most > STILL_MS / 100 ? (uint64_t)(fmin(most, 100) * 100) + 200 : STILL_MS;
+}
+// Waits until they have stood still for a moment: one that was closed or moved just now is still drawn
+// where it was, sliding or fading. 0 when they never do; when they are not known, the picture finds out.
+static int never_settled(void) {
+    static AWin w[MAX_AWIN];
+    uint64_t still = still_ms();
+    for (uint64_t end = rl_now() + 4000 + still;;) {
+        int n = all_windows(w, MAX_AWIN);
+        if (n < 0) return 1;
+        uint64_t look = never_look(w, n), now = rl_now();
+        if (look != g_never || !g_never_at || now - g_never_at > 400) { g_never = look; g_never_since = now; }
+        g_never_at = now;
+        if (now - g_never_since >= still) return 1;
+        if (now >= end) return 0;
+        pump_for(100);
+    }
+}
+
 // Blacks out the windows of excluded apps in a capture of the rectangle x,y,w,h (global points)
 // held in buf as pw x ph RGBA. 0 ok; 1 when exclusions are set but the windows cannot be listed,
-// in which case nothing may be handed over.
+// in which case nothing may be handed over; 2 when they are not where they were before the picture.
 static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, int64_t y, int64_t w, int64_t h) {
+    if (g_excl_lost) return 1;
     if (g_nexcl == 0) return 0;
     static AWin wins[MAX_AWIN];
     int n = all_windows(wins, MAX_AWIN);
@@ -1610,6 +1717,10 @@ static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, i
     if (shell && (g_still <= 0 || g_shell.serial != g_still || g_shell.look != g_look || g_shell.pictures)) {
         if (dbg()) fprintf(stderr, "redeye: the windows moved while the picture was taken\n");
         return 1;
+    }
+    if (!shell && never_look(wins, n) != g_never) {
+        if (dbg()) fprintf(stderr, "redeye: the windows moved while the picture was taken\n");
+        return 2;
     }
     double sx = (double)pw / (double)w, sy = (double)ph / (double)h;
     for (int i = 0; i < n; i++) {
@@ -1682,10 +1793,10 @@ static const struct hyprland_toplevel_export_frame_v1_listener te_listener = {
 // One window by its id. 0 ok, 5 no such window (or one that is never captured); otherwise the
 // codes of redeye_grab.
 //
-// On Hyprland the compositor hands over the window on its own (hyprland-toplevel-export):
-// nothing in front of it is in the picture. Not while the session is locked, though. Elsewhere Wayland has no way to capture one window
-// with wlr-screencopy, so the window's rectangle is taken from its display, and whatever is in
-// front of the window there is in the picture too (excluded apps are still blacked out).
+// Hyprland (hyprland-toplevel-export) and sway from 1.12 (ext-image-copy-capture) hand over the window on
+// its own: nothing in front of it is in the picture. Not while the session is locked, though. When that does
+// not work there is no picture (10). KDE and GNOME have no such thing: there the window's rectangle is taken
+// from its display, with whatever is in front of it (excluded apps are still blacked out).
 int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_w, uint32_t *out_h) {
     if (ensure()) return 1;
     static AWin wins[MAX_AWIN];
@@ -1718,8 +1829,17 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
         hyprland_toplevel_export_frame_v1_destroy(f);
         wl_display_flush(rl_dpy);
         if (rc == 0 || rc == 4) return rc;
-        if (dbg()) fprintf(stderr, "redeye: window export gave code %d, taking the window's rectangle instead\n", rc);
+        if (dbg()) fprintf(stderr, "redeye: window export gave code %d\n", rc);
+    } else if (g_ext_window && g_ext_list && g_ext_copy && !locked && win->ext[0]) {
+        Upright up = {0};
+        int rc = grab_toplevel(win->ext, &up);
+        if (rc == 0 && (size_t)up.w * (size_t)up.h * 4 > len) rc = 4;
+        if (rc == 0) { memcpy(buf, up.px, (size_t)up.w * (size_t)up.h * 4); *out_w = (uint32_t)up.w; *out_h = (uint32_t)up.h; }
+        free(up.px);
+        if (rc == 0 || rc == 4) return rc;
+        if (dbg()) fprintf(stderr, "redeye: the capture of one window gave code %d\n", rc);
     }
+    if (g_screencopy) return 10;
     return redeye_grab(buf, len, win->x, win->y, win->w, win->h, out_w, out_h);
 }
 

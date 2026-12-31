@@ -189,6 +189,7 @@ struct zwlr_data_control_manager_v1 *rl_ext_control(struct wl_registry *r, uint3
 #define RL_CARD_W 340
 struct _cairo;
 int rl_request_active(void);
+int rl_agent_run(void);              // this process takes a picture for an agent
 int rl_request_seen(void);
 double rl_request_card(struct _cairo *cr, double x, double y, int draw, const char *footer);
 
