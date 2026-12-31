@@ -111,12 +111,12 @@ or a click seems to be ignored.
 `scripts/package-linux.sh` builds three files into `dist/linux` for this machine's architecture
 and prints the `update.toml` lines for the tarball. The AUR recipe repackages the tarball.
 
-| Form | File | Size (0.3.1, x86_64) | Installs | Updates |
+| Form | File | Size (0.3.2, x86_64) | Installs | Updates |
 |---|---|---|---|---|
-| Tarball | `redeye-0.3.1-linux-x86_64.tar.gz` | 882 KB | per user with `./install.sh`: `~/.local/bin/redeye`, launcher entry, icon; `./uninstall.sh` removes them | by itself |
+| Tarball | `redeye-0.3.2-linux-x86_64.tar.gz` | 910 KB | per user with `./install.sh`: `~/.local/bin/redeye`, launcher entry, icon; `./uninstall.sh` removes them | by itself |
 | AUR | `aur/redeye-bin/PKGBUILD` | 436 KB built | `/usr/bin/redeye` and the same extras | the AUR helper |
-| `.deb` | `redeye_0.3.1-1_amd64.deb` | 826 KB | the same under `/usr` | install a newer `.deb` |
-| `.rpm` | `redeye-0.3.1-1.x86_64.rpm` | 930 KB | the same under `/usr` | install a newer `.rpm` |
+| `.deb` | `redeye_0.3.2-1_amd64.deb` | 852 KB | the same under `/usr` | install a newer `.deb` |
+| `.rpm` | `redeye-0.3.2-1.x86_64.rpm` | 959 KB | the same under `/usr` | install a newer `.rpm` |
 
 ```
 scripts/package-linux.sh            # tarball, .deb and .rpm
