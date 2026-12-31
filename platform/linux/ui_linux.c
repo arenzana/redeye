@@ -80,7 +80,8 @@ static int g_hidden(void) { return getenv("REDEYE_ONBOARD_HIDDEN") != NULL; }
 // ---------------------------------------------------------------------------------------------
 // Actions waiting for the core
 
-static struct { uint32_t action, thumb; } g_queue[64];   // thumb: the preview it is about, 0 for none
+// thumb: the preview it is about, 0 for none. asked: the command that waits to hear how it ended, or NULL.
+static struct { uint32_t action, thumb; sd_bus_message *asked; } g_queue[64];
 static int g_qhead, g_qtail;
 int64_t redeye_update_platform(uint8_t *out, size_t cap);
 static uint64_t g_clear_at;    // when to say that the corner has stayed clear; 0 for not at all
@@ -89,7 +90,7 @@ static uint64_t g_update_at;   // when to ask the core for the next update check
 static void post(uint32_t action, uint32_t thumb) {
     int next = (g_qtail + 1) % 64;
     if (next == g_qhead) return;
-    g_queue[g_qtail].action = action; g_queue[g_qtail].thumb = thumb;
+    g_queue[g_qtail].action = action; g_queue[g_qtail].thumb = thumb; g_queue[g_qtail].asked = NULL;
     g_qtail = next;
 }
 void redeye_post_action(uint32_t action, int32_t only_if_idle) {
@@ -204,7 +205,9 @@ static void bus_drain(sd_bus **b) {
 
 // Waits up to `ms` (-1: until something happens) for Wayland or D-Bus traffic and handles it.
 // Returns -1 when the Wayland connection is gone.
-static int g_scrolls[4];
+typedef struct { int fd; pid_t pid; sd_bus_message *asked; } Scroll;
+static Scroll g_scrolls[4];
+static void scroll_over(Scroll *s);
 static int holds_sweep(void);
 static int ui_wait(int ms) {
     if (!rl_dpy) {   // no display (drawing to files only): just serve the bus
@@ -232,15 +235,13 @@ static int ui_wait(int ms) {
         }
     }
     int first = n;
-    for (int i = 0; i < 4; i++) f[n++] = (struct pollfd){ g_scrolls[i], POLLIN, 0 };   // -1 is skipped
+    for (int i = 0; i < 4; i++) f[n++] = (struct pollfd){ g_scrolls[i].fd, POLLIN, 0 };   // -1 is skipped
     int pr = poll(f, (nfds_t)n, timeout);
     if (pr > 0 && (f[0].revents & POLLIN)) wl_display_read_events(rl_dpy); else wl_display_cancel_read(rl_dpy);
     if (pr > 0 && (f[0].revents & (POLLHUP | POLLERR))) return -1;
     if (wl_display_dispatch_pending(rl_dpy) < 0) return -1;
     for (int i = 0; pr > 0 && i < 4; i++) {
-        if (g_scrolls[i] < 0 || !f[first + i].revents) continue;
-        close(g_scrolls[i]); g_scrolls[i] = -1;
-        rl_thumb_scroll(0);   // that scrolling capture is over
+        if (g_scrolls[i].fd >= 0 && f[first + i].revents) scroll_over(&g_scrolls[i]);
     }
     bus_drain(&g_bus); bus_drain(&g_tray);
     return 0;
@@ -1593,14 +1594,39 @@ void redeye_thumb_hide(int32_t on) {
 int32_t redeye_thumb_count(void) { return g_nth; }
 // The same while a scrolling capture runs in its own process: `pidfd` tells when it is over, whatever
 // ended it.
-static int g_scrolls[4] = { -1, -1, -1, -1 };
+static Scroll g_scrolls[4] = { { .fd = -1 }, { .fd = -1 }, { .fd = -1 }, { .fd = -1 } };
+static sd_bus_message *g_asked;   // the command that waits for the action being done, or NULL
+static void answer(sd_bus_message **asked, int how) {
+    if (!*asked) return;
+    sd_bus_reply_method_return(*asked, "i", how);
+    sd_bus_flush(sd_bus_message_get_bus(*asked));
+    *asked = sd_bus_message_unref(*asked);
+}
+// How the action that redeye_menu_event gave last ended: 0 done, 1 failed, 3 canceled.
+void redeye_handoff_done(int32_t code) { answer(&g_asked, code == 0 ? 1 : code == 3 && !g_signal ? 3 : 4); }
+
 void rl_thumb_scroll(int start) {
     int was = thumbs_away();
     g_away_scroll += start ? 1 : -1;
     thumbs_apply(was);
 }
-void rl_thumb_scroll_until(int pidfd) {
-    for (int i = 0; i < 4; i++) if (pidfd >= 0 && g_scrolls[i] < 0) { g_scrolls[i] = pidfd; return; }
+static int scrolling(void) {
+    for (int i = 0; i < 4; i++) if (g_scrolls[i].fd >= 0) return 1;
+    return 0;
+}
+static void scroll_over(Scroll *s) {
+    int st_ = 0, code = 1;
+    if (waitpid(s->pid, &st_, WNOHANG) == s->pid && WIFEXITED(st_)) code = WEXITSTATUS(st_);
+    close(s->fd); s->fd = -1;
+    rl_thumb_scroll(0);
+    answer(&s->asked, code == 0 ? 1 : code == 3 ? 3 : 4);
+}
+void rl_thumb_scroll_until(int pidfd, int pid) {
+    for (int i = 0; i < 4; i++) if (pidfd >= 0 && g_scrolls[i].fd < 0) {
+        g_scrolls[i] = (Scroll){ pidfd, pid, g_asked };
+        g_asked = NULL;
+        return;
+    }
     if (pidfd >= 0) close(pidfd);
     rl_thumb_scroll(0);
 }
@@ -2329,8 +2355,11 @@ static int from_redeye(sd_bus_message *m) {
     snprintf(path, sizeof path, "/proc/%d/exe", (int)who);
     return who > 0 && stat(path, &a) == 0 && stat("/proc/self/exe", &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
+// Do answers at once whether the action was taken. DoWait, for the captures, answers when it is over:
+// 0 not taken, 1 done, 3 canceled, 4 failed (the app has said why), 5 not taken as another capture is open.
 static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
     (void)ud; (void)err;
+    int waits = !strcmp(sd_bus_message_get_member(m), "DoWait");
     uint32_t action = 0;
     if (sd_bus_message_read(m, "u", &action) < 0) return -EINVAL;
     int shot = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL;
@@ -2344,12 +2373,23 @@ static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
                            "s", sd_bus_message_get_sender(m)) >= 0) sd_bus_message_read(reply, "b", &there);
     sd_bus_message_unref(reply);
     // The shortcut again while a pick is open is no second pick.
-    if (ok && there && !(shot && rl_picking())) redeye_post_action(action, 0);
+    int open = rl_picking();
+    if (waits) {
+        open = open || scrolling() || g_asked;
+        for (int i = g_qhead; i != g_qtail; i = (i + 1) % 64) if (g_queue[i].asked) open = 1;
+        int before = g_qtail;
+        if (ok && shot && there && !open) redeye_post_action(action, 0);
+        if (g_qtail == before) return sd_bus_reply_method_return(m, "i", ok && shot && open ? 5 : 0);
+        g_queue[before].asked = sd_bus_message_ref(m);
+        return 1;
+    }
+    if (ok && there && !(shot && open)) redeye_post_action(action, 0);
     return sd_bus_reply_method_return(m, "b", ok);
 }
 static const sd_bus_vtable app_vtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("Do", "u", "b", app_do, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("DoWait", "u", "i", app_do, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("Hide", "", "b", app_hide, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END,
 };
@@ -2370,26 +2410,39 @@ int32_t redeye_app_running(void) {
 
 // Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings, 24 scroll,
 // 26 show the shot another redeye left for it).
-// 1 when it took the request, 0 when no Redeye is running.
+// A capture is waited for, however long the person takes. 0 nobody took it, 1 done (or just taken: a window
+// to show, and an app from before 1.0.0), 3 canceled, 4 failed or the app is gone, 5 another capture is open.
 int32_t redeye_handoff(uint32_t action) {
     if (getenv("REDEYE_STANDALONE")) return 0;
     sd_bus *bus = NULL;
     if (sd_bus_open_user(&bus) < 0) return 0;
-    sd_bus_message *m = NULL, *reply = NULL;
-    sd_bus_error err = SD_BUS_ERROR_NULL;
-    int took = 0;
-    if (sd_bus_message_new_method_call(bus, &m, BUS_NAME, BUS_PATH, BUS_NAME, "Do") >= 0) {
+    int how = 0, wait = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL;
+    // Only an app that answers now is waited for without an end: one that hangs would keep the command.
+    sd_bus_message *m = NULL;
+    if (wait && sd_bus_message_new_method_call(bus, &m, BUS_NAME, BUS_PATH, "org.freedesktop.DBus.Peer", "Ping") >= 0) {
         sd_bus_message_set_auto_start(m, 0);
-        if (sd_bus_message_append(m, "u", action) >= 0 && sd_bus_call(bus, m, 2000000, &err, &reply) >= 0) {
-            int ok = 0;
-            if (sd_bus_message_read(reply, "b", &ok) >= 0) took = ok != 0;
-        }
+        if (sd_bus_call(bus, m, 2000000, NULL, NULL) < 0) { sd_bus_message_unref(m); sd_bus_flush_close_unref(bus); return 0; }
     }
-    sd_bus_error_free(&err);
-    sd_bus_message_unref(reply);
-    sd_bus_message_unref(m);
+    m = sd_bus_message_unref(m);
+    for (int again = 1; again;) {
+        again = 0;
+        sd_bus_message *reply = NULL;
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        if (sd_bus_message_new_method_call(bus, &m, BUS_NAME, BUS_PATH, BUS_NAME, wait ? "DoWait" : "Do") >= 0) {
+            sd_bus_message_set_auto_start(m, 0);
+            if (sd_bus_message_append(m, "u", action) < 0) how = 0;
+            else if (sd_bus_call(bus, m, wait ? UINT64_MAX : 2000000, &err, &reply) >= 0) {
+                if (sd_bus_message_read(reply, wait ? "i" : "b", &how) < 0) how = 0;
+            }
+            else if (wait && sd_bus_error_has_name(&err, SD_BUS_ERROR_UNKNOWN_METHOD)) { wait = 0; again = 1; }
+            else if (wait && !sd_bus_error_has_name(&err, SD_BUS_ERROR_SERVICE_UNKNOWN) && !sd_bus_error_has_name(&err, SD_BUS_ERROR_NAME_HAS_NO_OWNER)) how = 4;
+        }
+        sd_bus_error_free(&err);
+        sd_bus_message_unref(reply);
+        m = sd_bus_message_unref(m);
+    }
     sd_bus_flush_close_unref(bus);
-    return took;
+    return how;
 }
 
 // Starts the tray app. 0 ok, 1 when there is no Wayland session to run in. When Redeye is
@@ -2402,7 +2455,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         if (r == -EEXIST || r == -EALREADY) {
             sd_bus_flush_close_unref(g_bus);
             g_bus = NULL;
-            exit(redeye_handoff(ACT_REOPEN) ? 0 : 1);
+            exit(redeye_handoff(ACT_REOPEN) == 1 ? 0 : 1);
         }
         sd_bus_add_object_vtable(g_bus, NULL, BUS_PATH, BUS_NAME, app_vtable, NULL);
     } else g_bus = NULL;
@@ -2421,11 +2474,13 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
 
 // Blocks until a menu item, a window control or another Redeye asks for something.
 uint32_t redeye_menu_event(void) {
+    redeye_handoff_done(1);   // whoever has not been answered was not served
     rl_keys_quiet(1); bus_drain(rl_keys_bus()); rl_keys_quiet(0);
     for (;;) {
         if (g_signal) { tray_stop(); return ACT_QUIT; }
         if (g_qhead != g_qtail) {
             uint32_t a = g_queue[g_qhead].action, about = g_queue[g_qhead].thumb;
+            g_asked = g_queue[g_qhead].asked;
             g_qhead = (g_qhead + 1) % 64;
             if (about && !thumb_by(about)) continue;   // a second click on one that is done
             g_acted = about;
@@ -2444,7 +2499,7 @@ uint32_t redeye_menu_event(void) {
         // The update check: only from here, where nothing else is going on, and not while a
         // preview is waiting to be used (a relaunch would take it away).
         uint64_t now = now_ms();
-        int busy = st.win.open || ob.win.open || g_drag.source;   // a relaunch would end these too
+        int busy = st.win.open || ob.win.open || g_drag.source || scrolling();   // a relaunch would end these too
         if (g_update_at && now >= g_update_at) {
             if (g_nth || busy) g_update_at = now + 60000;
             else { g_update_at = now + 6ull * 3600 * 1000; redeye_post_action(ACT_UPDATE_TICK, 1); continue; }

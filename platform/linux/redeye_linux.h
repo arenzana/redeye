@@ -93,7 +93,7 @@ const uint8_t *rl_thumb_png(size_t *len);   // of the preview the last action ca
 int rl_previews_hide(void);              // out of the next picture, in whichever process they are; nests
 int rl_previews_back(void);              // 1 when they were away since
 void rl_thumb_scroll(int start);         // the previews go away for a scrolling capture, or come back
-void rl_thumb_scroll_until(int pidfd);   // back when that process ends; takes the descriptor
+void rl_thumb_scroll_until(int pidfd, int pid);   // back when that process ends; takes the descriptor
 
 // Desktops without the wlroots protocols (portal_linux.c). `rl_portal_shot` gives the whole desktop as
 // one picture; `rl_kwin_state` KDE's windows and pointer as JSON, to be freed.
