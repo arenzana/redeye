@@ -324,7 +324,7 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
                     update_fails += 1
                     update_wait = backoff(update_fails)
                 }
-                else { update_fails = 0 }
+                else if r == UPDATE_NONE { update_fails = 0 }
             }
         }
         else if act == ACT_ICON { s.icon = !was.icon; store_settings(s); Host.menu_icon(if s.icon { 1 } else { 0 }) }

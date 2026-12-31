@@ -8,6 +8,12 @@ const RELEASES_URL: str = "https://api.github.com/repos/arenzana/redeye/releases
 pub const UPDATE_NONE: u32 = 0
 pub const UPDATE_DONE: u32 = 1
 pub const UPDATE_FAILED: u32 = 2
+/// Given up because the person wants something (a shot); the system looks again a little later.
+pub const UPDATE_STOPPED: u32 = 3
+
+/// What the host answers when it gave up a fetch or an install for that reason.
+const GET_STOPPED: i64 = 0 - 2
+const INSTALL_STOPPED: i32 = 9
 
 /// How many automatic checks to skip after `fails` failures in a row: 1, 2, 4, then 8.
 pub fn backoff(fails: u32) -> u32 {
@@ -74,10 +80,12 @@ pub fn parse_update(text: str, platform: str) -> Update {
     u
 }
 
-/// Fetches a text file of at most 256 KB. "" when it could not be fetched.
-fn fetch_text(url: str) -> str needs { Host } {
+/// Fetches a text file of at most 256 KB. "" when it could not be fetched; `stopped` is set when it
+/// was given up for something more urgent.
+fn fetch_text(url: str, mut stopped: bool) -> str needs { Host } {
     let buf: Vec<u8> = Vec.filled(262144u64, 0u8)
     let n = Host.http_get(std.bytes.of_str(url), mut buf)
+    if n == GET_STOPPED { stopped = true }
     if n <= 0 { return "" }
     (std.text.from_utf8(buf.slice(0, n.to_u64())) ?? "").clone()
 }
@@ -124,7 +132,8 @@ test "an update is looked for once an hour at most" {
 }
 
 /// One update pass: UPDATE_DONE when a new version is in place and Redeye should relaunch,
-/// UPDATE_FAILED when the check or the install went wrong, UPDATE_NONE otherwise.
+/// UPDATE_FAILED when the check or the install went wrong, UPDATE_STOPPED when something else came
+/// first, UPDATE_NONE otherwise.
 /// `manual` says the person asked, so every outcome is shown; an automatic pass shows only
 /// that it is updating, and failures go to the log.
 pub fn update_step(manual: bool) -> u32 needs { Host, std.sys.Env, std.sys.Fs } {
@@ -137,8 +146,10 @@ pub fn update_step(manual: bool) -> u32 needs { Host, std.sys.Env, std.sys.Fs } 
     let platform = (std.text.from_utf8(pbuf.slice(0, pn.to_u64())) ?? "").clone()
     // REDEYE_UPDATE_URL names a manifest directly (for testing).
     let over = (std.os.env("REDEYE_UPDATE_URL") ?? "").clone()
-    let address = if over.is_empty() { manifest_address(fetch_text(RELEASES_URL)) } else { over }
-    let text = if address.is_empty() { "" } else { fetch_text(address) }
+    let stopped = false
+    let address = if over.is_empty() { manifest_address(fetch_text(RELEASES_URL, mut stopped)) } else { over }
+    let text = if address.is_empty() { "" } else { fetch_text(address, mut stopped) }
+    if stopped { return UPDATE_STOPPED }
     if text.is_empty() {
         note("update check: no manifest (${address})")
         if manual { Host.menu_flash(std.bytes.of_str("Could not check for updates")) }
@@ -152,6 +163,7 @@ pub fn update_step(manual: bool) -> u32 needs { Host, std.sys.Env, std.sys.Fs } 
     Host.menu_flash(std.bytes.of_str("Updating Redeye"))
     Host.menu_settle()
     let rc = Host.update_install(std.bytes.of_str(u.url), std.bytes.of_str(u.sha256), std.bytes.of_str(u.version))
+    if rc == INSTALL_STOPPED { return UPDATE_STOPPED }
     if rc != 0 {
         note("update to ${u.version} failed with code ${rc}")
         if manual { Host.menu_flash(std.bytes.of_str("The update could not be installed")) }

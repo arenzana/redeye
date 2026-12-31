@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -1170,6 +1171,7 @@ static void old_add(const char *path) {
     if (g_nold == 128) { unlink(g_old[0].path); free(g_old[0].path); memmove(g_old, g_old + 1, sizeof g_old[0] * (size_t)--g_nold); }
     char *p = strdup(path);
     if (!p) { unlink(path); return; }
+    utimensat(AT_FDCWD, path, NULL, 0);   // from when it counts, also for the next Redeye (thumb_dir)
     g_old[g_nold].path = p; g_old[g_nold++].at = now_ms();
 }
 // Removes those whose time is up. Milliseconds until the next one, -1 when there is none.
@@ -1181,7 +1183,7 @@ static int old_sweep(void) {
     }
     return g_nold ? (int)(OLD_MS - (now - g_old[0].at)) + 20 : -1;
 }
-// Removes the temporary copies when Redeye quits.
+// Removes the temporary copies when Redeye quits. After an update they are left to the new Redeye.
 static void thumb_forget(void) {
     for (int i = 0; i < g_nth; i++) if (g_th[i]->file[0]) { unlink(g_th[i]->file); g_th[i]->file[0] = 0; }
     for (int i = 0; i < g_nold; i++) unlink(g_old[i].path);
@@ -1193,6 +1195,7 @@ static void thumb_free(Thumb *t) {
     if (t->image) cairo_surface_destroy(t->image);
     free(t);
 }
+static uint64_t clear_ms(void) { return getenv("REDEYE_UPDATE_URL") ? 3000 : 20000; }   // shorter for tests
 static void thumbs_lay_out(void);
 static void thumb_drop(Thumb *t) {
     if (!t->open) return;
@@ -1203,7 +1206,7 @@ static void thumb_drop(Thumb *t) {
     if (g_drag.t != t) thumb_free(t);   // a drag in flight keeps the picture
     thumbs_lay_out();
     // The corner is clear: a good moment for an update, once it has stayed clear for a while.
-    if (!g_nth) g_clear_at = now_ms() + (getenv("REDEYE_UPDATE_URL") ? 3000 : 20000);
+    if (!g_nth) g_clear_at = now_ms() + clear_ms();
 }
 
 // Dragging a preview out hands the shot to another app, as a file and as PNG data.
@@ -1658,7 +1661,13 @@ static const char *thumb_dir(void) {
     DIR *d = g_bus ? opendir(dir) : NULL;   // only the one running app may clean up
     for (struct dirent *e; d && (e = readdir(d));) {
         size_t n = strlen(e->d_name);
-        if (!strncmp(e->d_name, "Shot ", 5) && n > 4 && !strcmp(e->d_name + n - 4, ".png")) unlinkat(dirfd(d), e->d_name, 0);
+        if (strncmp(e->d_name, "Shot ", 5) != 0 || n <= 4 || strcmp(e->d_name + n - 4, ".png") != 0) continue;
+        // Closed just before an update: a drop target may still be reading it.
+        struct stat was;
+        char path[1300];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (fstatat(dirfd(d), e->d_name, &was, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(was.st_mode) && llabs((long long)time(NULL) - was.st_mtime) * 1000 < OLD_MS) old_add(path);
+        else unlinkat(dirfd(d), e->d_name, 0);
     }
     if (d) closedir(d);
     return dir;
@@ -2225,9 +2234,7 @@ static const sd_bus_vtable app_vtable[] = {
     SD_BUS_VTABLE_END,
 };
 
-// Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings, 24 scroll,
-// 26 show the shot another redeye left for it).
-// 1 when it took the request, 0 when no Redeye is running.
+// 1 when the app runs in another process.
 int32_t redeye_app_running(void) {
     if (getenv("REDEYE_STANDALONE")) return 0;
     sd_bus *bus = NULL;
@@ -2241,6 +2248,9 @@ int32_t redeye_app_running(void) {
     return on ? 1 : 0;
 }
 
+// Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings, 24 scroll,
+// 26 show the shot another redeye left for it).
+// 1 when it took the request, 0 when no Redeye is running.
 int32_t redeye_handoff(uint32_t action) {
     if (getenv("REDEYE_STANDALONE")) return 0;
     sd_bus *bus = NULL;
@@ -2313,12 +2323,16 @@ uint32_t redeye_menu_event(void) {
         // The update check: only from here, where nothing else is going on, and not while a
         // preview is waiting to be used (a relaunch would take it away).
         uint64_t now = now_ms();
+        int busy = st.win.open || ob.win.open || g_drag.source;   // a relaunch would end these too
         if (g_update_at && now >= g_update_at) {
-            if (g_nth) g_update_at = now + 60000;
+            if (g_nth || busy) g_update_at = now + 60000;
             else { g_update_at = now + 6ull * 3600 * 1000; redeye_post_action(ACT_UPDATE_TICK, 1); continue; }
         }
         if (g_nth) g_clear_at = 0;
-        if (g_clear_at && now >= g_clear_at) { g_clear_at = 0; redeye_post_action(ACT_CLEAR, 1); continue; }
+        if (g_clear_at && now >= g_clear_at) {
+            if (busy) g_clear_at = now + clear_ms();
+            else { g_clear_at = 0; redeye_post_action(ACT_CLEAR, 1); continue; }
+        }
         if (g_clear_at && (wait < 0 || (int)(g_clear_at - now) + 20 < wait)) wait = (int)(g_clear_at - now) + 20;
         if (g_update_at && (wait < 0 || (int)(g_update_at - now) + 20 < wait)) wait = (int)(g_update_at - now) + 20;
         if (st.copied_at && st.win.open) {
@@ -2605,8 +2619,9 @@ static size_t blob_write(char *p, size_t size, size_t count, void *ud) {
     return n;
 }
 // Fetches an address of at most `max` bytes. 0 ok (the caller frees b->data), 1 failed, 2 too big.
+// Waits for the server: only for a process of its own (fetch).
 // HTTPS only, redirects included; plain http is accepted for this machine alone (tests).
-static int fetch(const char *url, size_t max, long seconds, Blob *b) {
+static int fetch_now(const char *url, size_t max, long seconds, Blob *b) {
     memset(b, 0, sizeof *b);
     b->max = max;
     int local = !strncmp(url, "http://127.0.0.1", 16) || !strncmp(url, "http://localhost", 16);
@@ -2641,8 +2656,55 @@ static int fetch(const char *url, size_t max, long seconds, Blob *b) {
     return over ? 2 : 1;
 }
 
+// The same from a child process, so that the app goes on answering however slow the server is. 3 when
+// it was given up because somebody wants something from the app: that goes first, and the look for an
+// update comes back a little later.
+static int fetch_wanted(void) { return g_signal || g_qhead != g_qtail; }
+static int fetch(const char *url, size_t max, long seconds, Blob *b) {
+    memset(b, 0, sizeof *b);
+    b->max = max;
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) != 0) return 1;
+    pid_t app = getpid(), pid = fork();
+    if (pid < 0) { close(fds[0]); close(fds[1]); return 1; }
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != app) _exit(1);
+        signal(SIGTERM, SIG_DFL); signal(SIGINT, SIG_DFL); signal(SIGPIPE, SIG_DFL);
+        Blob got;
+        int rc = fetch_now(url, max, seconds, &got);
+        if (rc == 0 && write_all(fds[1], got.data, got.len) != 0) rc = 1;
+        _exit(rc);
+    }
+    close(fds[1]);
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    uint64_t until = now_ms() + (uint64_t)seconds * 1000 + 2000;
+    int stop = 0, bad = 0;
+    static uint8_t part[65536];
+    for (;;) {
+        ssize_t r = read(fds[0], part, sizeof part);
+        if (r == 0) break;
+        if (r > 0) { if (blob_write((char *)part, 1, (size_t)r, b) != (size_t)r) { bad = 1; break; } }
+        else if (errno != EAGAIN && errno != EINTR) { bad = 1; break; }
+        if (now_ms() >= until) { bad = 1; break; }
+        if (g_bus) {   // the app
+            if (ui_wait(r > 0 ? 0 : 20) < 0) stop = 1;
+            bus_drain(rl_keys_bus());
+            if (stop || fetch_wanted()) { stop = 1; break; }
+        } else if (r <= 0) { struct pollfd f = { fds[0], POLLIN, 0 }; poll(&f, 1, 200); }
+    }
+    close(fds[0]);
+    if (stop || bad) kill(pid, SIGKILL);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    int rc = stop ? 3 : bad ? 1 : WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    if (rc != 0) { free(b->data); memset(b, 0, sizeof *b); }
+    if (rc == 3 && (!g_update_at || g_update_at > now_ms() + 60000)) g_update_at = now_ms() + 60000;
+    return rc;
+}
+
 // Fetches a small text file. Returns its length, 0 when it could not be fetched, -1 when it
-// does not fit.
+// does not fit, -2 when it was given up for something more urgent.
 int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) {
     char address[2048];
     if (url_n == 0 || url_n >= sizeof address) return 0;
@@ -2650,6 +2712,7 @@ int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t c
     Blob b;
     int rc = fetch(address, cap, 20, &b);
     if (rc == 2) return -1;
+    if (rc == 3) return -2;
     if (rc != 0) return 0;
     memcpy(out, b.data, b.len);
     int64_t n = (int64_t)b.len;
@@ -2799,7 +2862,8 @@ static int remove_one(const char *path, const struct stat *st, int flag, struct 
 static void remove_tree(const char *path) { nftw(path, remove_one, 16, FTW_DEPTH | FTW_PHYS); }
 
 // Downloads the release tarball, checks it and puts its `redeye` in place of the running file.
-// The caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace.
+// The caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace, 9 given
+// up for something more urgent.
 // Until the final rename nothing of the installed copy is touched.
 int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
                               const uint8_t *version, size_t version_n) {
@@ -2811,7 +2875,8 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
     memcpy(want_version, version, version_n); want_version[version_n] = 0;
 
     Blob b;
-    if (fetch(address, 256u * 1024 * 1024, 300, &b) != 0) return 1;
+    int rc = fetch(address, 256u * 1024 * 1024, 300, &b);
+    if (rc != 0) return rc == 3 ? 9 : 1;
     char got_sha[65];
     sha256_hex(b.data, b.len, got_sha);
     if (strcmp(got_sha, want_sha) != 0) { free(b.data); return 2; }
@@ -2852,7 +2917,7 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
     // It must run here and be exactly the version that was announced.
     char said[128], expect[80];
     char *ask[] = { fresh, "version", NULL };
-    int rc = run_tool(ask, said, sizeof said, 10);
+    rc = run_tool(ask, said, sizeof said, 10);
     size_t sn = strlen(said);
     while (sn > 0 && (said[sn - 1] == '\n' || said[sn - 1] == '\r' || said[sn - 1] == ' ')) said[--sn] = 0;
     snprintf(expect, sizeof expect, "redeye %s", want_version);
@@ -2873,7 +2938,7 @@ void redeye_relaunch(void) {
         sd_bus_flush_close_unref(g_bus);
         g_bus = NULL;
     }
-    thumb_forget();
+    for (int i = 0; i < g_nth; i++) old_add(g_th[i]->file);
     setenv("REDEYE_LOGIN", "1", 1);
     char *argv[] = { "redeye", "app", NULL };
     execv(exe, argv);
