@@ -78,12 +78,15 @@ anything that captures.
   Agent or Cancel.
 - `windows`: id, app, position and size, front to back. Titles are `null` while asking is on,
   because a title can say a lot (a document, a page, a chat).
-- `capture`: one window on its own, nothing in front of or behind it. The person sees the
+- `capture`: one window on its own, nothing in front of or behind it (KDE and GNOME hand out no window
+  alone: there it is that part of the screen, with what is in front of it). The person sees the
   request card above the window's picture and chooses Share with Agent or Cancel.
 - **Never list** (`agents_never` in config.toml; default 1Password, Bitwarden, Keychain Access,
   Passwords): those apps are not in `windows`, are refused by name with `never_list`, and are
   left out of the picture itself when the agent asks the person to pick or takes a whole screen.
   On GNOME that needs [Redeye's extension](GNOME-EXTENSION.md); without it such requests are refused.
+  On Linux the picture is taken once the windows have stood still for a moment, so it takes about a
+  second; a screen that never comes to rest gets an error instead.
 - Agent shots go to a file for the agent. They are never put on the clipboard.
 - While the screen is locked, agents get nothing: `session_locked`, exit code 1.
 - `redeye area` and `redeye capture` with the agent flags follow the same rules.
