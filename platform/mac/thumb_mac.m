@@ -61,7 +61,20 @@ static void lay_out(void) {
     }
 }
 
+int redeye_settings_shown(void);
 static int64_t clear_after(void) { return getenv("REDEYE_UPDATE_URL") ? 3 : 20; }
+
+// Says in a while that the corner is clear, if it still is then. While Settings is open it waits on: an
+// update starts Redeye again, which would close it.
+void redeye_clear_later(void) {
+    static int turn;
+    int mine = ++turn;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, clear_after() * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (mine != turn || g_thumbs.count || g_hidden) return;
+        if (redeye_settings_shown()) redeye_clear_later();
+        else redeye_post_action(ACT_CLEAR, 1);
+    });
+}
 
 static void drop(RedeyeThumb *t) {
     if (!t) return;
@@ -77,11 +90,7 @@ static void drop(RedeyeThumb *t) {
         [g_thumbs removeObject:t];
         lay_out();
         // The corner is clear: a good moment for an update, once it has stayed clear for a while.
-        static int turn;
-        int mine = ++turn;
-        if (!g_thumbs.count) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, clear_after() * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if (mine == turn && !g_thumbs.count && !g_hidden) redeye_post_action(ACT_CLEAR, 1);
-        });
+        if (!g_thumbs.count) redeye_clear_later();
     }
 }
 
