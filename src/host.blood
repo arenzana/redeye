@@ -48,7 +48,9 @@ pub extern service Host {
     fn thumb_count() -> i32 = "redeye_thumb_count"
     fn thumb_save(path: [u8]) -> i32 = "redeye_thumb_save"
     fn thumb_close() = "redeye_thumb_close"
-    fn thumb_confirm(png: [u8]) -> i32 = "redeye_thumb_confirm"
+    /// `demo` is 1 only for a picture that comes from a file (request-shot, for the docs): the step may
+    /// then be written to REDEYE_THUMB_SNAPSHOT. A real shot never is, or an agent could read it unasked.
+    fn thumb_confirm(png: [u8], demo: i32) -> i32 = "redeye_thumb_confirm"
     fn grab_exclude(names: [u8]) = "redeye_grab_exclude"
     fn window_list(mut out: [u8]) -> i64 = "redeye_window_list"
     fn grab_window(mut buf: [u8], id: u32, mut out_w: u32, mut out_h: u32) -> i32 = "redeye_grab_window"

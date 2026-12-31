@@ -24,9 +24,25 @@ pub fn free_path(dir: str, t: Stamp) -> str needs { std.sys.Fs } {
     let name = file_name(t)
     let path = "${dir}/${name}"
     let n: u32 = 2
-    while n < 100 && (std.sys.Fs.exists(path) ?? false) {
+    while std.sys.Fs.exists(path) ?? false {
         path = "${dir}/${name[0..name.len() - 4]} (${n}).png"
         n += 1
     }
     path
+}
+
+test "a dated save path is always unused" {
+    provide { std.sys.Host } {
+        let d = std.test.TempDir.new_in(std.os.env("TMPDIR") ?? "/tmp", "save-names")?
+        errdefer d.close_quiet()
+        let t = Stamp { year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59 }
+        let name = file_name(t)
+        std.sys.Fs.write("${d.path()}/${name}", [0u8])?
+        for n in 2..100u32 {
+            std.sys.Fs.write("${d.path()}/${name[0..name.len() - 4]} (${n}).png", [n.to_u8()])?
+        }
+        let path = free_path(d.path(), t)
+        assert !(std.sys.Fs.exists(path) ?? true)
+        d.close_quiet()
+    }
 }
