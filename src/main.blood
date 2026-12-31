@@ -13,7 +13,7 @@ const USAGE: str = "redeye ${VERSION}
   redeye capture [--rect X,Y,W,H] [--display N] [--save] [--out FILE] [--no-copy]
         Capture a display (default: the main one) or a rectangle in points.
   With no options they do what your settings say. With options, shots are copied to the
-  clipboard, and --save also writes them to ~/Pictures/Redeye.
+  clipboard, and --save also writes them to your save folder.
   redeye agent pick | windows | capture --window ID | capture --app NAME
         For AI agents: JSON answers, the person sees who asks and why.
         See docs/AI.md.
@@ -110,10 +110,12 @@ test "what an agent says cannot hide or reorder text" {
 
 /// A command with no options goes by the person's settings, just as the shortcut and the menu do.
 fn by_settings(mut o: Options, args: [str], set: Settings) needs { std.sys.Env } {
+    if is_request(o) { return }
+    // --save on its own means the folder from Settings.
+    o.folder = save_folder(set)
     if args.len() != 1 { return }
     o.save = set.save
     o.copy = set.copy || !set.save
-    o.folder = save_folder(set)
 }
 
 fn is_request(o: Options) -> bool { !o.agent.is_empty() || !o.want.is_empty() || !o.reason.is_empty() || !o.session.is_empty() }
