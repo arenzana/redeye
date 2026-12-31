@@ -2073,13 +2073,46 @@ const uint8_t *rl_thumb_png(size_t *len) {
     return t ? t->png : NULL;
 }
 
+// The folder of a file, on its own.
+static void open_folder_of(const char *path) {
+    const char *end = strrchr(path, '/');
+    if (end) redeye_open_folder((const uint8_t *)path, end == path ? 1 : (size_t)(end - path));
+}
+static int on_shown(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)err;
+    char *path = ud;
+    if (sd_bus_message_is_method_error(m, NULL)) open_folder_of(path);
+    free(path);
+    return 0;
+}
+// The folder of a saved shot with the shot selected, where a file manager does that. Else, and when the
+// file has been moved or deleted since, just the folder. Nothing here waits for the file manager.
+#define SHOW_US 10000000   // it may have to start first
+static void show_in_folder(const char *path) {
+    size_t cap = strlen(path) * 3 + 16;
+    char *uri = malloc(cap), *keep = strdup(path);
+    sd_bus_message *m = NULL;
+    int sent = 0;
+    if (uri && keep && g_bus && access(path, F_OK) == 0) {
+        uri_for(path, uri, cap);
+        sent = sd_bus_message_new_method_call(g_bus, &m, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                                              "org.freedesktop.FileManager1", "ShowItems") >= 0 &&
+               sd_bus_message_append(m, "ass", 1, uri, "") >= 0 &&
+               sd_bus_call_async(g_bus, NULL, m, on_shown, keep, SHOW_US) >= 0;
+        sd_bus_message_unref(m);
+        if (sent) sd_bus_flush(g_bus);
+    }
+    free(uri);
+    if (!sent) { open_folder_of(path); free(keep); }
+}
+
 // A button of a preview. What the core does goes in the queue with the preview's number, so that
 // clicks on two previews are each about their own.
 static void thumb_act(Thumb *t, uint32_t action) {
     if (action == LOCAL_CONFIRM_SHARE) g_answer = 1;
     else if (action == LOCAL_CONFIRM_CANCEL) g_answer = 0;
     else if (action == LOCAL_THUMB_CLOSE) thumb_drop(t);
-    else if (action == LOCAL_THUMB_REVEAL) { post(ACT_OPEN, 0); thumb_drop(t); }
+    else if (action == LOCAL_THUMB_REVEAL) { if (t->saved) show_in_folder(t->saved); thumb_drop(t); }
     else { post(action, t->number); thumb_draw(t); }
 }
 
