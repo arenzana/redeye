@@ -7,299 +7,210 @@
 <meta name="description" content="Screenshots, without accounts. For you and your agents. An open-source screenshot tool for macOS, Windows and Linux: no sign-in, no cloud, and AI agents see only what you pick.">
 <meta property="og:title" content="Redeye">
 <meta property="og:description" content="Screenshots, without accounts. For you and your agents. Open source, for macOS, Windows and Linux.">
-<meta property="og:image" content="https://arenzana.github.io/redeye/img/icon.png">
-<link rel="icon" href="favicon.png">
+<meta property="og:image" content="https://arenzana.github.io/redeye/img/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="favicon.png">
+<link rel="preload" href="fonts/BowlbyOne-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="block-print.css">
 <style>
-:root{--bg:#0E0F11;--panel:#17191C;--line:#2A2D33;--line2:#3A3E46;--text:#FFFFFF;--soft:#D5D7DC;--dim:#A9ADB6;--red:#FF5A5F;--redfill:#C7353A;
-  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-*{box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--soft);font-family:var(--sans);font-size:17px;line-height:1.6;-webkit-font-smoothing:antialiased}
-a{color:var(--text);text-decoration-color:var(--line2);text-underline-offset:3px}
-a:hover{text-decoration-color:var(--red)}
-a:focus-visible,button:focus-visible{outline:2px solid var(--red);outline-offset:3px;border-radius:6px}
-.wrap{max-width:1120px;margin:0 auto;padding:0 28px}
-header{display:flex;align-items:center;justify-content:space-between;padding:26px 0}
-.brand{display:flex;align-items:center;gap:12px;color:var(--text);font-weight:600;font-size:19px;text-decoration:none}
-.brand img{width:30px;height:30px}
-nav{display:flex;gap:26px;font-size:15px}
-nav a{text-decoration:none;color:var(--soft)}
-nav a:hover{color:var(--text)}
-h1,h2,h3{color:var(--text);margin:0;font-weight:600;letter-spacing:-0.02em}
-h1{font-size:clamp(40px,6.2vw,76px);line-height:1.03;max-width:14ch}
-h1 span{display:block;color:var(--red)}
-h2{font-size:clamp(28px,3.4vw,40px);line-height:1.15}
-h3{font-size:19px;letter-spacing:-0.01em}
-.lede{font-size:clamp(18px,2vw,21px);max-width:54ch;margin:24px 0 0}
-.hero{padding:56px 0 34px;display:grid;grid-template-columns:minmax(0,1fr);gap:54px}
-.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:34px;align-items:center}
-.btn{display:inline-flex;align-items:center;gap:10px;height:48px;padding:0 20px;border-radius:10px;font-weight:600;font-size:16px;text-decoration:none;color:var(--text);border:1px solid var(--line2);background:#1E2024}
-.btn:hover{border-color:#5a5f69}
-.btn.main{background:var(--redfill);border-color:var(--redfill)}
-.btn.main:hover{background:#B52F34;border-color:#B52F34}
-.btn small{font-weight:400;color:rgba(255,255,255,.82);font-size:13px}
-.note{font-size:14px;color:var(--dim);margin-top:16px}
-kbd{font-family:var(--mono);font-size:.86em;color:var(--text);background:#1E2024;border:1px solid var(--line2);border-bottom-width:2px;border-radius:6px;padding:2px 7px;white-space:nowrap}
-
-/* The hero picture: a made-up desktop, frozen, with an area being picked. */
-.stage{position:relative;aspect-ratio:16/8.2;border-radius:16px;overflow:hidden;border:1px solid var(--line);background:#14161A}
-.desk{position:absolute;inset:0;background:
-  radial-gradient(120% 90% at 85% 10%,#2b3350 0,#1a1d28 45%,#121318 100%)}
-.win{position:absolute;border-radius:10px;background:#F3F1EC;box-shadow:0 18px 50px rgba(0,0,0,.45);overflow:hidden}
-.win i{display:block;height:9px;border-radius:5px;background:#D9D5CC;margin:11px 16px}
-.win .bar{height:26px;background:#E4E0D8;display:flex;gap:6px;align-items:center;padding:0 12px}
-.win .bar b{width:9px;height:9px;border-radius:50%;background:#C9C4BA}
-.w1{left:7%;top:13%;width:44%;height:66%}
-.w2{left:46%;top:27%;width:42%;height:60%;background:#1F232B}
-.w2 .bar{background:#2A2F39}.w2 .bar b{background:#3B4250}.w2 i{background:#353C49}
-.w2 i.r{background:#FF5A5F55;width:38%}
-.dim{position:absolute;inset:0;background:rgba(8,9,11,.58);
-  clip-path:polygon(0 0,100% 0,100% 100%,0 100%,0 0,var(--l) var(--t),var(--l) var(--b),var(--r) var(--b),var(--r) var(--t),var(--l) var(--t))}
-.stage{--l:14%;--t:22%;--r:62%;--b:74%}
-.sel{position:absolute;left:var(--l);top:var(--t);width:calc(var(--r) - var(--l));height:calc(var(--b) - var(--t));border:1.5px solid var(--red)}
-.chip{position:absolute;left:var(--l);top:calc(var(--t) - 34px);font:500 13px var(--mono);color:#fff;background:#101114;border:1px solid var(--line2);border-radius:6px;padding:3px 8px}
-.hint{position:absolute;left:50%;bottom:5.5%;transform:translateX(-50%);font-size:13px;color:#fff;background:rgba(16,17,20,.92);border:1px solid var(--line2);border-radius:9px;padding:7px 14px;white-space:nowrap}
-.hint span{color:var(--dim);margin:0 6px 0 14px}.hint span:first-child{margin-left:0}
-.thumb{position:absolute;left:2.4%;bottom:6%;width:17%;min-width:120px;background:var(--panel);border:1px solid var(--line2);border-radius:10px;padding:7px;box-shadow:0 14px 40px rgba(0,0,0,.5)}
-.thumb u{display:block;aspect-ratio:16/10;border-radius:5px;background:linear-gradient(135deg,#F3F1EC 0 55%,#1F232B 55%)}
-.thumb p{display:flex;gap:5px;margin:7px 0 0}
-.thumb p b{height:12px;border-radius:4px;background:#2A2D33;flex:1}.thumb p b:first-child{background:var(--redfill)}
-@property --r{syntax:'<percentage>';inherits:true;initial-value:62%}
-@property --b{syntax:'<percentage>';inherits:true;initial-value:74%}
-@media (prefers-reduced-motion:no-preference){
-  .stage{animation:pick 8s cubic-bezier(.3,.7,.2,1) infinite}
-  @keyframes pick{0%,6%{--r:62%;--b:74%}6.01%,12%{--r:14.5%;--b:22.5%}44%,100%{--r:62%;--b:74%}}
-  .thumb{animation:land 8s ease infinite}
-  @keyframes land{0%,5%{opacity:1;transform:none}6%,52%{opacity:0;transform:translateY(8px)}60%,100%{opacity:1;transform:none}}
-}
-
-section{padding:84px 0;border-top:1px solid var(--line)}
-.eyebrow{font:500 13px var(--mono);color:var(--red);margin:0 0 14px}
-.sub{max-width:60ch;margin:16px 0 0}
-.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px;margin-top:48px}
-.steps div{border-top:1px solid var(--line2);padding-top:20px}
-.steps .n{font:500 13px var(--mono);color:var(--dim)}
-.steps h3{margin:10px 0 8px}
-.steps p{margin:0;font-size:16px}
-.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:56px;align-items:center}
-.split.flip{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}
-.shot{border-radius:14px;border:1px solid var(--line);background:var(--panel);overflow:hidden}
-.shot img{display:block;width:100%;height:auto}
-.center{display:flex;justify-content:center;padding:44px;background:#121317}
-.center img{width:272px;max-width:100%;border-radius:12px}
-ul.plain{list-style:none;padding:0;margin:22px 0 0;display:grid;gap:12px}
-ul.plain li{padding-left:22px;position:relative}
-ul.plain li::before{content:"";position:absolute;left:0;top:.72em;width:10px;height:1.5px;background:var(--red)}
-pre{margin:0;padding:24px 26px;border-radius:14px;border:1px solid var(--line);background:#121317;color:var(--soft);font:14.5px/1.75 var(--mono);overflow-x:auto}
-pre .c{color:#8A8F99}pre .k{color:#fff}pre .s{color:#FF9A9D}
-table{width:100%;border-collapse:collapse;margin-top:36px;font-size:16px}
-th,td{text-align:left;padding:14px 16px 14px 0;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--dim);font-weight:500;font-size:14px}
-td:first-child{color:var(--text);font-weight:500}
-td.no{color:var(--dim)}
-.dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:40px}
-.dl a{display:block;text-decoration:none;border:1px solid var(--line);border-radius:14px;padding:24px;background:var(--panel)}
-.dl a:hover{border-color:var(--line2)}
-.dl a.you{border-color:var(--red)}
-.dl strong{display:block;color:var(--text);font-size:20px}
-.dl span{display:block;font-size:14.5px;color:var(--dim);margin-top:6px}
-.dl em{display:block;font:500 13px var(--mono);font-style:normal;color:var(--soft);margin-top:18px}
-footer{border-top:1px solid var(--line);padding:38px 0 60px;font-size:14.5px;color:var(--dim);display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-between}
-@media (max-width:860px){
-  nav a.hide{display:none}
-  .steps,.dl{grid-template-columns:1fr}
-  .split,.split.flip{grid-template-columns:1fr;gap:32px}
-  .split.flip .shot{order:2}
-  section{padding:60px 0}
-  .hint{display:none}
-  .stage{aspect-ratio:16/10}
+/* Only what this page adds to Block Print. */
+body{margin:0}
+.brand svg{display:block;width:64px;height:64px;margin-left:-10px}
+.bp-head{padding-inline:max(5vw,18px,(100% - 1180px)/2)}
+.bp .bp-note p{max-width:1180px;margin-inline:auto}
+.bp .bp-btn--main{color:var(--on-red)}
+.bp .bp-btn--main:hover{color:var(--paper)}
+.open{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-3) var(--space-5);align-items:center}
+.lead{font-size:20px;line-height:1.5}
+.lead b{display:block;font-weight:700}
+.go{display:flex;flex-wrap:wrap;gap:10px 26px;align-items:center;margin-top:var(--space-3)}
+.go a:not(.bp-btn){display:inline-flex;align-items:center;min-height:44px;font-weight:600}
+.bp h2+p{margin-top:var(--space-2)}
+.bp p+p{margin-top:var(--space-2)}
+.bp .soft{color:var(--ink-soft)}
+.bp-band--block .soft{color:var(--on-block-soft)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4) var(--space-5);align-items:start}
+.two.mid{align-items:center}
+.two+.two{margin-top:var(--space-6)}
+.bp .gap{margin-top:var(--space-3)}
+.shot{width:100%;height:auto}
+kbd{font:700 1em var(--font-body);white-space:nowrap}
+code{font-family:var(--font-mono);font-size:15px}
+table{width:100%;border-collapse:collapse;margin-top:var(--space-3)}
+th,td{text-align:left;vertical-align:top;padding:var(--space-2) var(--space-3) var(--space-2) 0;font-weight:400}
+tbody tr{border-top:var(--rule) solid var(--ink)}
+thead th{font-weight:700}
+tbody th{width:34%;font-weight:600}
+.todo{color:var(--red-text)}
+.dl{margin-top:var(--space-4)}
+.dl>div{display:flex;flex-direction:column}
+.dl p{flex:1}
+.dl .bp-btn{margin-top:var(--space-2)}
+footer{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-between;font-size:15px}
+@media (max-width:800px){
+  .open,.two{grid-template-columns:minmax(0,1fr)}
+  .lead{font-size:18px}
+  .two+.two{margin-top:var(--space-5)}
+  thead{display:none}
+  table,tbody,tr,tbody th,td{display:block;width:auto}
+  tr{padding:var(--space-2) 0}
+  tbody th,td{padding:0}
+  td{margin-top:var(--space-1)}
+  td::before{content:attr(data-os) ": ";color:var(--ink)}
 }
 </style>
 </head>
-<body>
-<div class="wrap">
-  <header>
-    <a class="brand" href="./"><img src="img/mark.svg" alt="">Redeye</a>
-    <nav>
-      <a class="hide" href="#how">How it works</a>
-      <a class="hide" href="#agents">Agents</a>
-      <a class="hide" href="#config">Configuration</a>
-      <a href="#download">Download</a>
-      <a href="https://github.com/arenzana/redeye">GitHub</a>
-    </nav>
-  </header>
+<body class="bp">
+<nav class="bp-head" aria-label="Main">
+  <a class="brand" href="./" aria-label="Redeye"><svg viewBox="0 0 96 96" aria-hidden="true"><path d="M20 46V20h26M76 50v26H50" fill="none" stroke="var(--ink)" stroke-width="9"/><circle cx="48" cy="48" r="15" fill="var(--red)"/></svg></a>
+  <a href="#agents">For agents</a>
+  <a href="#status">What works</a>
+  <a href="#download">Download</a>
+</nav>
 
-  <main>
-  <div class="hero">
-    <div>
-      <h1>Screenshots, without accounts. <span>For you and your agents.</span></h1>
-      <p class="lede">No sign-in, no cloud, no subscription. Press a shortcut, pick an area or a window, and the shot is on your clipboard. When an AI agent needs to see your screen, it asks, and you pick what it gets.</p>
-      <div class="cta">
-        <a class="btn main" id="primary" href="#download">Download Redeye <small>0.2.0</small></a>
-        <a class="btn" href="https://github.com/arenzana/redeye">Source on GitHub</a>
-      </div>
-      <p class="note">Free and open source (MIT). macOS, Windows and Linux. An early release: see <a href="#status">what works today</a>.</p>
+<main>
+<div class="bp-picture"><img src="img/heron.webp" width="2000" height="1104" alt="A block print of a town at night: a giant black heron with one huge red eye looks at a red picture of a house, which people on a pier hold up on poles. Everything else is dark and shuttered."></div>
+
+<div class="bp-band"><div class="open">
+  <h1>Redeye</h1>
+  <div>
+    <p class="lead"><b>Screenshots, without accounts. For you and your agents.</b> Press a shortcut, pick an area or a window, and the shot is on your clipboard. When an AI agent needs to see your screen, it asks, and you pick what it gets.</p>
+    <div class="go">
+      <a class="bp-btn bp-btn--main" id="primary" href="#download">Download Redeye <span>&nbsp;0.2.0</span></a>
+      <a href="https://github.com/arenzana/redeye">Read the source on GitHub</a>
     </div>
-    <div class="stage" role="img" aria-label="Illustration: a frozen screen with a red-edged selection being dragged over two windows, a size readout above it, and a preview appearing in the bottom-left corner.">
-      <div class="desk"></div>
-      <div class="win w1"><div class="bar"><b></b><b></b><b></b></div><i style="width:52%;margin-top:20px"></i><i style="width:78%"></i><i style="width:70%"></i><i style="width:36%"></i><i style="width:74%;margin-top:26px"></i><i style="width:60%"></i><i style="width:66%"></i></div>
-      <div class="win w2"><div class="bar"><b></b><b></b><b></b></div><i style="width:40%;margin-top:20px"></i><i class="r"></i><i style="width:72%"></i><i style="width:56%"></i><i style="width:64%"></i></div>
-      <div class="dim"></div>
-      <div class="sel"></div>
-      <div class="chip">1284 × 762</div>
-      <div class="hint"><span>Drag</span>an area<span>Click</span>a window<span>Space</span>whole screen<span>Esc</span>cancel</div>
-      <div class="thumb"><u></u><p><b></b><b></b><b></b></p></div>
-    </div>
+    <p class="soft gap">Free and open source (MIT), for macOS, Windows and Linux.</p>
   </div>
+</div></div>
 
-  <section id="how">
-    <p class="eyebrow">How it works</p>
-    <h2>Press, pick, paste.</h2>
-    <p class="sub">One shortcut covers an area, a window or the whole screen: Redeye freezes what is on screen and lets the gesture decide.</p>
-    <div class="steps">
-      <div><span class="n">01</span><h3>Press the shortcut</h3><p><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>2</kbd> by default, or any combination you record in Settings. The screen freezes, so menus and hover states stay put.</p></div>
-      <div><span class="n">02</span><h3>Pick</h3><p>Drag for an area, click for a window, <kbd>Space</kbd> for the whole screen. A loupe shows the pixels under the pointer. <kbd>Esc</kbd> or a right click cancels.</p></div>
-      <div><span class="n">03</span><h3>It is already copied</h3><p>Paste it anywhere. A preview stays in the corner in case you want to save it, mark it up, or drag it into another app.</p></div>
-    </div>
-    <p class="note">Coming in 0.3.0: scrolling capture, for pages taller than the screen. It is a separate capture, started from the menu, a launcher or <code>redeye scroll</code>.</p>
-  </section>
+<div class="bp-band bp-band--red bp-note"><p>Redeye is early. 0.2.0 is the first public build, and Windows will warn you that it isn’t signed. <a href="#status">See what works today.</a></p></div>
 
-  <section>
-    <div class="split">
-      <div>
-        <p class="eyebrow">After the shot</p>
-        <h2>A preview that waits for you.</h2>
-        <p class="sub">It sits in the bottom-left corner and never takes focus. It stays until you close it, use it, or drag it out.</p>
-        <ul class="plain">
-          <li><strong style="color:#fff">Save</strong> writes a dated file to your folder.</li>
-          <li><strong style="color:#fff">Mark Up</strong> opens the shot for annotation.</li>
-          <li><strong style="color:#fff">Drag it</strong> into a chat, a document or an email as a file.</li>
-        </ul>
-      </div>
-      <div class="shot center"><img src="img/preview.png" alt="The corner preview: a thumbnail of the shot with Save, Mark Up and Close buttons." width="272" height="216"></div>
-    </div>
-  </section>
+<section class="bp-band" id="how"><div class="two">
+  <div>
+    <h2>Press, pick, paste</h2>
+    <p>One shortcut covers an area, a window or the whole screen. Redeye freezes what is on screen and lets the gesture decide.</p>
+    <p class="soft">Coming in 0.3.0: scrolling capture, for pages taller than the screen. It is a separate capture, started from the menu, a launcher or <code>redeye scroll</code>.</p>
+  </div>
+  <ol class="bp-rows">
+    <li><h3>Press the shortcut</h3><p><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>2</kbd> to begin with, or any combination you record in Settings. The screen freezes, so menus and hover states stay put.</p></li>
+    <li><h3>Pick</h3><p>Drag for an area, click for a window, <kbd>Space</kbd> for the whole screen. A magnifier shows the pixels under the pointer. <kbd>Esc</kbd> or a right click cancels.</p></li>
+    <li><h3>Paste</h3><p>It’s already copied. A preview stays in the corner in case you want to save it, mark it up or drag it into another app.</p></li>
+  </ol>
+</div></section>
 
-  <section>
-    <div class="split flip">
-      <div class="shot"><img src="img/onboarding-permission.png" alt="The walkthrough card that asks for screen recording: it explains why macOS asks, and that Redeye looks at the screen only when you take a shot." width="560" height="470" loading="lazy"></div>
-      <div>
-        <p class="eyebrow">First run</p>
-        <h2>It walks you through the one permission it needs.</h2>
-        <p class="sub">macOS only lets approved apps see the screen. Redeye explains why, opens the right settings pane, and picks up where you left off after the restart macOS asks for.</p>
-        <p class="sub">Redeye looks at the screen only when you take a shot. Nothing is recorded in the background and nothing leaves your computer.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="agents">
-    <div class="split" style="align-items:start">
-      <div>
-        <p class="eyebrow">For agents</p>
-        <h2>Your agent asks. You pick what it sees.</h2>
-        <p class="sub">Coding and desktop agents take screenshots by calling the system tool under a blanket permission: you do not know what was captured and cannot limit it. Redeye gives them a better route. The screen freezes and a card by your pointer shows who is asking, what for and why, next to what Redeye sees for itself. You choose the area or window, see exactly what was picked, and then share it with the agent or cancel.</p>
-        <ul class="plain">
-          <li>A cancel is a no, with its own exit code, so the agent knows you refused. It does not ask again or go around you.</li>
-          <li>Only what answers the question, not the whole screen.</li>
-          <li>Every request is logged on your computer, shared or refused.</li>
-          <li>Everything stays on your computer. No account on either side.</li>
-        </ul>
-        <p class="note">Works today through the <a href="https://github.com/arenzana/redeye/blob/main/integrations/skill/redeye/SKILL.md">agent skill</a>. Apps on your never list (password managers by default) are left out of the picture itself. Per-agent permissions and an MCP server are <a href="https://github.com/arenzana/redeye/blob/main/docs/AI.md">designed and not built yet</a>.</p>
-      </div>
-      <div>
-<img src="img/agent-request.png" alt="The request card: Claude Code wants to see the Settings window, with the reason, the programs that started the request, the folder and the session" style="width:100%;max-width:380px;border-radius:12px;display:block">
-<pre style="margin-top:18px"><span class="c"># what the agent runs</span>
-redeye agent pick \
+<section class="bp-band bp-band--block" id="agents"><div class="two">
+  <div>
+    <h2>Your agent asks, you pick</h2>
+    <p>Coding and desktop agents usually take screenshots with the system tool under a blanket permission. You don’t know what was captured and can’t limit it.</p>
+    <p>With Redeye the screen freezes, and a card by your pointer shows who is asking, what for and why, next to what Redeye sees for itself. You choose the area or window, check it, and then share it or cancel.</p>
+    <ul class="bp-rows gap">
+      <li>A cancel is a no, with its own exit code. The agent is told not to ask again or go around you.</li>
+      <li>Every request is logged on your computer, shared or refused.</li>
+      <li>Apps on your never list, password managers to begin with, are left out of the picture itself.</li>
+      <li>No account on either side.</li>
+    </ul>
+    <p class="soft gap">It works today through the <a href="https://github.com/arenzana/redeye/blob/main/integrations/skill/redeye/SKILL.md">agent skill</a>. Permissions for each agent and an MCP server are <a href="https://github.com/arenzana/redeye/blob/main/docs/AI.md">designed and not built yet</a>.</p>
+  </div>
+  <div>
+    <img class="shot" src="img/agent-request.png" width="678" height="640" loading="lazy" alt="The request card: Claude Code wants to see the Settings window, with the reason, the programs that started the request, the folder and the session.">
+    <p class="gap">What the agent runs:</p>
+<pre class="bp-code" tabindex="0"><code>redeye agent pick \
   --agent "Claude Code" \
   --want "the Settings window" \
-  --reason "Checking the new checkbox"</pre>
-      </div>
+  --reason "Checking the new checkbox"</code></pre>
+  </div>
+</div></section>
+
+<section class="bp-band"><div>
+  <div class="two mid">
+    <div>
+      <h2>A preview that waits for you</h2>
+      <p>It sits in the bottom-left corner, never takes focus, and stays until you close it or use it.</p>
+      <ul class="bp-rows gap">
+        <li><b>Save</b> writes a dated file to your folder.</li>
+        <li><b>Mark Up</b> opens the shot so you can draw on it.</li>
+        <li><b>Drag it</b> into a chat, a document or an email as a file.</li>
+      </ul>
     </div>
-  </section>
-
-  <section id="config">
-    <div class="split" style="align-items:start">
-      <div>
-        <p class="eyebrow">Configuration</p>
-        <h2>Every setting in one file.</h2>
-        <p class="sub">A small Settings window for when you want one, and a plain TOML file for your dotfiles. They write the same file, and Redeye changes only the lines it owns: your comments stay.</p>
-        <ul class="plain">
-          <li>Record any shortcut, or write it as text.</li>
-          <li>Hide the menu bar icon; open Redeye again to get Settings back.</li>
-          <li>Save into a synced folder to have shots on your other machines.</li>
-        </ul>
-      </div>
-      <div>
-<pre><span class="c"># ~/.config/redeye/config.toml</span>
-
-<span class="k">shortcut</span> = <span class="s">"cmd+shift+s"</span>
-<span class="k">copy</span> = true
-<span class="k">save</span> = true
-<span class="k">folder</span> = <span class="s">"~/Dropbox/Screenshots"</span>
-<span class="k">magnifier</span> = false
-<span class="k">menu_bar_icon</span> = true</pre>
-        <div class="shot" style="margin-top:16px"><img src="img/settings.png" alt="The Settings window: shortcut, copy to clipboard, save a file every time, folder, start at login, show in the menu bar." width="520" height="582" loading="lazy"></div>
-      </div>
+    <img src="img/preview.png" width="408" height="324" loading="lazy" alt="The corner preview: a thumbnail of the shot with Save, Mark Up and Close buttons.">
+  </div>
+  <div class="two mid">
+    <div>
+      <h2>One permission, explained</h2>
+      <p>macOS only lets approved apps see the screen. Redeye says why, opens the right settings pane, and picks up where you left off after the restart macOS asks for.</p>
+      <p>It looks at the screen only when you take a shot. Nothing is recorded in the background and nothing leaves your computer.</p>
     </div>
-  </section>
+    <img class="shot" src="img/onboarding-permission.png" width="1120" height="940" loading="lazy" alt="The walkthrough card that asks for screen recording: it explains why macOS asks, and that Redeye looks at the screen only when you take a shot.">
+  </div>
+  <div class="two" id="config">
+    <div>
+      <h2>Every setting in one file</h2>
+      <p>There’s a small Settings window, and a plain TOML file for your dotfiles. The window writes to that same file and changes only the lines it owns, so your comments stay.</p>
+      <pre class="bp-code gap" tabindex="0"><code># ~/.config/redeye/config.toml
 
-  <section id="status">
-    <p class="eyebrow">Status</p>
-    <h2>What works today.</h2>
-    <p class="sub">Redeye is early and says so. Version 0.2.0 is the first public build; this table is the honest state of each system.</p>
-    <div style="overflow-x:auto">
-    <table>
-      <thead><tr><th></th><th>macOS</th><th>Windows</th><th>Linux</th></tr></thead>
-      <tbody>
-        <tr><td>Area, window and whole-screen capture</td><td>Yes</td><td>Yes</td><td>Yes, on Hyprland and sway; GNOME and KDE Plasma in 0.3.0</td></tr>
-        <tr><td>Clipboard and save to folder</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-        <tr><td>Menu bar or tray app, Settings, shortcut</td><td>Yes</td><td>Yes</td><td>Yes; the shortcut is a line in your compositor config, or set in Settings on GNOME and KDE (0.3.0)</td></tr>
-        <tr><td>Corner preview</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-        <tr><td>Agent skill: the agent asks, you pick</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-        <tr><td>Request card by the pointer, Share with Agent step, request log</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-        <tr><td>Agent commands with JSON answers: pick, list windows, one window</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-        <tr><td>Never-capture list</td><td>Yes</td><td>Yes</td><td>Yes; on GNOME (0.3.0) agents are refused while the list has any app on it</td></tr>
-        <tr><td>Per-agent permissions, MCP server</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
-        <tr><td>English, Spanish, French, German, Chinese</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
-        <tr><td>Updates itself</td><td>Yes</td><td>Yes</td><td>Yes from the tarball; packages leave it to the package manager</td></tr>
-        <tr><td>Signed build</td><td>Developer ID, notarized</td><td class="no">Not signed: SmartScreen will warn</td><td class="no">Not applicable</td></tr>
-        <tr><td>Mark-up editor, screenshot history, scrolling capture</td><td class="no">In 0.3.0</td><td class="no">In 0.3.0</td><td class="no">In 0.3.0; no scrolling capture on GNOME</td></tr>
-        <tr><td>Pin, text capture</td><td class="no">Planned</td><td class="no">Planned</td><td class="no">Planned</td></tr>
-      </tbody>
-    </table>
+shortcut = "cmd+shift+s"
+copy = true
+save = true
+folder = "~/Dropbox/Screenshots"
+magnifier = false
+menu_bar_icon = true</code></pre>
     </div>
-  </section>
+    <img class="shot" src="img/settings.png" width="1040" height="1224" loading="lazy" alt="The Settings window: shortcut, copy to clipboard, save a file every time, folder, start at login, show in the menu bar.">
+  </div>
+</div></section>
 
-  <section id="download">
-    <p class="eyebrow">Download</p>
-    <h2>Redeye 0.2.0</h2>
-    <p class="sub">Builds are on <a href="https://github.com/arenzana/redeye/releases/tag/v0.2.0">GitHub Releases</a>, with checksums. Or build it yourself: the README has the steps.</p>
-    <div class="dl">
-      <a data-os="mac" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/Redeye-0.2.0-macos-arm64.dmg"><strong>macOS</strong><span>macOS 15.2 or later, Apple silicon. Signed and notarized.</span><em>Redeye-0.2.0-macos-arm64.dmg</em></a>
-      <a data-os="win" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/Redeye-0.2.0-windows-x64.zip"><strong>Windows</strong><span>Windows 11, 64-bit. Not code signed yet.</span><em>Redeye-0.2.0-windows-x64.zip</em></a>
-      <a data-os="linux" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/redeye-0.2.0-linux-x86_64.tar.gz"><strong>Linux</strong><span>x86_64, Wayland with wlroots protocols. Also as .deb and .rpm on the release page.</span><em>redeye-0.2.0-linux-x86_64.tar.gz</em></a>
-    </div>
-    <p class="note">Works with <a href="https://github.com/anomalyco/switchblade">Switchblade</a>: command packs for all three systems are in the repository.</p>
-  </section>
-  </main>
+<section class="bp-band" id="status" style="padding-top:0"><div>
+  <h2>What works today</h2>
+  <p>This is version 0.2.0, system by system.</p>
+  <table>
+    <thead><tr><td></td><th scope="col">macOS</th><th scope="col">Windows</th><th scope="col">Linux</th></tr></thead>
+    <tbody>
+        <tr><th scope="row">Area, window and whole-screen capture</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes, on Hyprland and sway; GNOME and KDE Plasma in 0.3.0</td></tr>
+        <tr><th scope="row">Clipboard and save to folder</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes</td></tr>
+        <tr><th scope="row">Menu bar or tray app, Settings, shortcut</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes; the shortcut is a line in your compositor config, or set in Settings on GNOME and KDE (0.3.0)</td></tr>
+        <tr><th scope="row">Corner preview</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes</td></tr>
+        <tr><th scope="row">Agent skill: the agent asks, you pick</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes</td></tr>
+        <tr><th scope="row">Request card by the pointer, Share with Agent step, request log</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes</td></tr>
+        <tr><th scope="row">Agent commands with JSON answers: pick, list windows, one window</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes</td></tr>
+        <tr><th scope="row">Never-capture list</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes; on GNOME (0.3.0) agents are refused while the list has any app on it</td></tr>
+        <tr><th scope="row">Per-agent permissions, MCP server</th><td data-os="macOS" class=todo>Planned</td><td data-os="Windows" class=todo>Planned</td><td data-os="Linux" class=todo>Planned</td></tr>
+        <tr><th scope="row">English, Spanish, French, German, Chinese</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes</td></tr>
+        <tr><th scope="row">Updates itself</th><td data-os="macOS">Yes</td><td data-os="Windows">Yes</td><td data-os="Linux">Yes from the tarball; packages leave it to the package manager</td></tr>
+        <tr><th scope="row">Signed build</th><td data-os="macOS">Developer ID, notarized</td><td data-os="Windows" class=todo>Not signed: SmartScreen will warn</td><td data-os="Linux">Not applicable</td></tr>
+        <tr><th scope="row">Mark-up editor, screenshot history, scrolling capture</th><td data-os="macOS" class=todo>In 0.3.0</td><td data-os="Windows" class=todo>In 0.3.0</td><td data-os="Linux" class=todo>In 0.3.0; no scrolling capture on GNOME</td></tr>
+        <tr><th scope="row">Pin, text capture</th><td data-os="macOS" class=todo>Planned</td><td data-os="Windows" class=todo>Planned</td><td data-os="Linux" class=todo>Planned</td></tr>
+    </tbody>
+  </table>
+</div></section>
 
-  <footer>
-    <span>Redeye is open source under the MIT license, written in <a href="https://blood-lang.org">Blood</a>.</span>
-    <span><a href="https://github.com/arenzana/redeye">GitHub</a> · <a href="https://github.com/arenzana/redeye/blob/main/docs/ROADMAP.md">Roadmap</a> · <a href="https://github.com/arenzana/redeye/issues">Issues</a></span>
-  </footer>
-</div>
+<section class="bp-band bp-band--red" id="download"><div>
+  <h2>Download 0.2.0</h2>
+  <p>Checksums are on <a href="https://github.com/arenzana/redeye/releases/tag/v0.2.0">GitHub Releases</a>. To build it yourself, follow the <a href="https://github.com/arenzana/redeye#readme">README</a>.</p>
+  <div class="bp-grid dl">
+    <div data-os="mac"><h3>macOS</h3><p>macOS 15.2 or later, Apple silicon. Signed and notarized.</p><a class="bp-btn" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/Redeye-0.2.0-macos-arm64.dmg">Download the .dmg</a></div>
+    <div data-os="win"><h3>Windows</h3><p>Windows 11, 64-bit. Not code signed yet.</p><a class="bp-btn" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/Redeye-0.2.0-windows-x64.zip">Download the .zip</a></div>
+    <div data-os="linux"><h3>Linux</h3><p>x86_64, Wayland with wlroots protocols. There’s a .deb and an .rpm on the release page.</p><a class="bp-btn" href="https://github.com/arenzana/redeye/releases/download/v0.2.0/redeye-0.2.0-linux-x86_64.tar.gz">Download the .tar.gz</a></div>
+  </div>
+  <p class="gap">It works with <a href="https://github.com/anomalyco/switchblade">Switchblade</a>: command packs for all three systems are in the repository.</p>
+</div></section>
+</main>
+
+<div class="bp-band" style="padding-block:32px"><footer>
+  <span>Open source under the MIT license, written in <a href="https://blood-lang.org">Blood</a>.</span>
+  <span><a href="https://github.com/arenzana/redeye">GitHub</a> · <a href="https://github.com/arenzana/redeye/blob/main/docs/ROADMAP.md">Roadmap</a> · <a href="https://github.com/arenzana/redeye/issues">Issues</a></span>
+</footer></div>
 <script>
-// Point the main button at the build for this system, and mark its card.
+// Point the main button at the build for this system.
 (function(){
   var p=(navigator.userAgentData&&navigator.userAgentData.platform||navigator.platform||"").toLowerCase();
   var os=p.indexOf("mac")>=0?"mac":p.indexOf("win")>=0?"win":p.indexOf("linux")>=0?"linux":"";
-  var card=os&&document.querySelector('.dl a[data-os="'+os+'"]');
+  var card=os&&document.querySelector('.dl [data-os="'+os+'"]');
   if(!card)return;
-  card.classList.add("you");
   var b=document.getElementById("primary");
-  b.href=card.href;
-  b.firstChild.nodeValue="Download for "+card.querySelector("strong").textContent+" ";
-  if(os!=="mac"){var k=document.querySelector(".steps kbd");if(k){k.textContent="Ctrl";}}
+  b.href=card.querySelector('a').href;
+  b.firstChild.nodeValue="Download for "+card.querySelector("h3").textContent+" ";
+  if(os!=="mac"){var k=document.querySelector("#how kbd");if(k){k.textContent="Ctrl";}}
 })();
 </script>
 </body>
