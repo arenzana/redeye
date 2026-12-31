@@ -123,6 +123,7 @@ pub fn check_due() -> bool needs { Host, std.sys.Env, std.sys.Fs } {
 pub fn check_again() needs { std.sys.Env, std.sys.Fs } { write_text("${state_dir()}/update-checked", "") }
 
 test "an update is looked for once an hour at most" {
+    assert !checked_lately("", "2026-12-31 659")   // what check_again leaves
     assert checked_lately("2026-12-31 600\n", "2026-12-31 659")
     assert !checked_lately("2026-12-31 600", "2026-12-31 660")
     assert !checked_lately("2026-12-31 1439", "2027-1-1 0")

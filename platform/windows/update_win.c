@@ -183,7 +183,7 @@ int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t c
     size_t n = 0; int big = 0, stopped = 0;
     uint8_t *body = upd_fetch_aside(wurl, cap, &n, &big, &stopped);
     free(wurl);
-    if (stopped) return -2;
+    if (stopped) { SetTimer(g_msg, TIMER_CLEAR, clear_after(), NULL); return -2; }   // again later
     if (big) return -1;
     if (!body || !n) { free(body); return 0; }
     memcpy(out, body, n);
@@ -320,7 +320,7 @@ static int32_t upd_install(const uint8_t *url, size_t url_n, const uint8_t *sha,
     size_t n = 0; int big = 0, stopped = 0;
     uint8_t *data = upd_fetch_aside(wurl, 128u << 20, &n, &big, &stopped);
     free(wurl);
-    if (stopped) return 8;
+    if (stopped) { SetTimer(g_msg, TIMER_CLEAR, clear_after(), NULL); return 8; }
     if (!data || !n) { free(data); return 1; }
     char hex[65];
     if (!upd_sha256(data, n, hex) || strcmp(hex, want)) { free(data); return 2; }
