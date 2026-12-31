@@ -7,7 +7,7 @@
 | Menu bar or tray item, Settings, walkthrough, start at login | yes | yes | yes |
 | Shortcut set in Redeye | yes | yes | yes on GNOME and KDE, in the desktop's own dialog; a line in the config on Hyprland and sway |
 | Mark-up editor, screenshot history | yes | yes | yes |
-| Scrolling capture, scrolled by hand | yes; a full live scroll not yet tested | yes; that a real capture leaves the panel out not yet tested | yes, except on GNOME; no live preview with one display and no room beside the area |
+| Scrolling capture, scrolled by hand | yes | yes; that a real capture leaves the panel out not yet tested | yes, except on GNOME; no live preview with one display and no room beside the area |
 | Agents: request card, share step, never list, JSON commands | yes | yes | yes; on GNOME only with an empty never list |
 | Settings in one TOML file, five languages | yes | yes | yes |
 | Updates itself | yes | yes | yes from the tarball; packages leave it to the package manager |
