@@ -62,6 +62,8 @@ pub extern service Host {
     fn lang(code: [u8]) = "redeye_lang_init"
     /// Asks the Redeye already running in this session to do an action. 1 when it took it.
     fn handoff(action: u32) -> i32 = "redeye_handoff"
+    /// 1 when the menu bar or tray app is running in another process.
+    fn app_running() -> i32 = "redeye_app_running"
 
     /// The canvas: an empty window that the core paints (src/canvas.blood). `w` and `h` are points.
     fn canvas_open(kind: u32, title: [u8], w: u32, h: u32) -> i32 = "redeye_canvas_open"

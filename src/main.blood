@@ -22,6 +22,7 @@ const USAGE: str = "redeye ${VERSION}
   redeye markup FILE | --clipboard
         Arrows, text, boxes, highlights, pixelated areas, steps, crop.
   redeye app           Run in the menu bar (Cmd+Shift+2 captures).
+  redeye update        Get the newest version now, when the app is not running.
   redeye doctor        Displays, and whether screen recording is allowed.
   redeye permission    Ask the system for screen recording access.
   redeye version
@@ -540,6 +541,19 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         if set.keep > 0 && all.len() > 0 { show_in_app(shot_path(all[0].name)) }
         return "${line}\n"
     }
+    if cmd == "update" && args.len() == 2 && args[1] == "--quiet" {
+        // Started after a shot (update_after): nobody is waiting for words.
+        if Host.app_running() == 0 { let _ = update_step(false) }
+        return ""
+    }
+    if cmd == "update" && args.len() == 1 {
+        // The app has to restart into the new version, so it updates itself.
+        if Host.app_running() == 1 { return "Redeye is running: use Check for Updates in its menu.\n" }
+        let r = update_step(false)
+        return if r == UPDATE_DONE { "Updated. The next command runs the new version.\n" }
+            else if r == UPDATE_FAILED { "The update did not work. Try again later.\n" }
+            else { "Redeye ${VERSION} is up to date, or this copy is updated by a package manager.\n" }
+    }
     if cmd == "history" && args.len() == 1 { let line = history()?; return "${line}\n" }
     if cmd == "markup" && args.len() == 2 {
         let clip = args[1] == "--clipboard"
@@ -550,6 +564,15 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     }
     if cmd == "window" || cmd == "text" || cmd == "pin" { fail NotBuilt {} }
     fail BadUsage {}
+}
+
+/// After a shot made without the app (a compositor's shortcut), looks for a new version in a process of
+/// its own, so that nobody waits for it. With the app running, the app does this.
+fn update_after(args: [str]) needs { Host, std.sys.Fs, std.sys.Env } {
+    if args.len() == 0 || (args[0] != "area" && args[0] != "capture" && args[0] != "scroll") { return }
+    for a in args { if a == "--agent" || a == "--from-app" { return } }
+    if Host.app_running() == 1 || !load_settings().auto_update || !check_due() { return }
+    let _ = Host.spawn(std.bytes.of_str("update\n--quiet"))
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
@@ -570,6 +593,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         try {
             let text = run(std.os.args())?
             std.sys.Stdio.write_out(text)?
+            update_after(std.os.args())
             0
         } catch {
             BadUsage {} => { std.sys.Stdio.eprintln(USAGE); 64 },

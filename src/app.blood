@@ -20,6 +20,8 @@ const ACT_LOUPE: u32 = 17
 const FLAG_MAGNIFIER: u32 = 1
 const ACT_AGENTS_FREE: u32 = 18
 const ACT_UPDATE_TICK: u32 = 19
+/// The last preview left the corner a little while ago and nothing has happened since.
+const ACT_CLEAR: u32 = 28
 const ACT_UPDATE_NOW: u32 = 20
 const ACT_AUTO_UPDATE: u32 = 21
 const FLAG_AUTO_UPDATE: u32 = 3
@@ -310,7 +312,7 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         else if act == ACT_UPDATE_NOW {
             if update_step(true) == UPDATE_DONE { Host.relaunch() }
         }
-        else if act == ACT_UPDATE_TICK && s.auto_update {
+        else if (act == ACT_UPDATE_TICK || (act == ACT_CLEAR && update_wait == 0 && check_due())) && s.auto_update {
             if update_wait > 0 { update_wait -= 1 }
             // An update restarts Redeye, which would take the previews away: try again later.
             else if Host.thumb_count() > 0 {}

@@ -13,6 +13,10 @@ Redeye updates itself on macOS, on Windows, and on Linux for the copy installed 
   quiet. Only a check the person asked for shows an error.
 - **When:** about 90 seconds after starting, then every six hours, and only while idle. The menu
   has **Check for Updates…** for doing it now.
+- **After a shot:** once the last corner preview has been gone for 20 seconds, at most once an hour.
+  Commands such as `redeye area` do the same in the background when the app is not running, so a
+  setup with only a compositor shortcut stays up to date too. `redeye update` does it at once.
+  Canceled picks and agents' requests never start a check.
 - **What is checked before anything is replaced:** the SHA-256 from the manifest; that the new app
   is validly signed by the same developer team and has the same identifier as the running copy;
   that macOS accepts it as notarized; that its version is the one the manifest names and is

@@ -82,6 +82,47 @@ fn fetch_text(url: str) -> str needs { Host } {
     (std.text.from_utf8(buf.slice(0, n.to_u64())) ?? "").clone()
 }
 
+/// Minutes between looking for updates because a shot was just taken.
+const CHECK_GAP: u64 = 60
+
+/// The moment as "YYYY-MM-DD MINUTES", for the file that says when an update was last looked for.
+fn check_mark(t: Stamp) -> str { "${t.year}-${t.month}-${t.day} ${t.hour * 60 + t.minute}" }
+
+/// Whether `mark` (from the file) is less than CHECK_GAP minutes before `now`. A new day, a changed
+/// clock or an unreadable mark counts as long ago.
+fn checked_lately(mark: str, now: str) -> bool {
+    let a = mark.trim()
+    let at = a.find(" ") ?? std.u64.MAX
+    let to = now.find(" ") ?? std.u64.MAX
+    if at == std.u64.MAX || to == std.u64.MAX || a[0..at] != now[0..to] { return false }
+    let was = std.text.parse_u64(a[at + 1..a.len()]) ?? 99999u64
+    let at_now = std.text.parse_u64(now[to + 1..now.len()]) ?? 0u64
+    at_now >= was && at_now - was < CHECK_GAP
+}
+
+/// True when it is time to look for an update after a shot; the look is then noted as done, so
+/// that several shots in a row ask only once.
+pub fn check_due() -> bool needs { Host, std.sys.Env, std.sys.Fs } {
+    let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+    Host.local_time(mut t)
+    let now = check_mark(t)
+    let path = "${state_dir()}/update-checked"
+    if checked_lately(std.sys.Fs.read_text(path) ?? "", now) { return false }
+    if Host.ensure_dir(std.bytes.of_str(state_dir())) != 0 { return false }
+    write_text(path, now)
+    true
+}
+
+test "an update is looked for once an hour at most" {
+    assert checked_lately("2026-12-31 600\n", "2026-12-31 659")
+    assert !checked_lately("2026-12-31 600", "2026-12-31 660")
+    assert !checked_lately("2026-12-31 1439", "2027-1-1 0")
+    assert !checked_lately("2026-12-31 700", "2026-12-31 600")
+    assert !checked_lately("", "2026-12-31 600")
+    assert !checked_lately("nonsense", "2026-12-31 600")
+    assert !checked_lately("2026-12-31 x", "2026-12-31 600")
+}
+
 /// One update pass: UPDATE_DONE when a new version is in place and Redeye should relaunch,
 /// UPDATE_FAILED when the check or the install went wrong, UPDATE_NONE otherwise.
 /// `manual` says the person asked, so every outcome is shown; an automatic pass shows only

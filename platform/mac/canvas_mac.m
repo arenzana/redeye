@@ -471,6 +471,13 @@ static CFMessagePortRef start_app(void) {
     return NULL;
 }
 
+int32_t redeye_app_running(void) {
+    CFMessagePortRef p = app_port();
+    if (!p) return 0;
+    CFRelease(p);
+    return 1;
+}
+
 // 1 when the running app took the action, 0 when there is none (or it does not take this one).
 int32_t redeye_handoff(uint32_t action) {
     if (action != ACT_AREA && action != ACT_SCROLL && action != ACT_ASK_SCREEN && action != ACT_SHOW) return 0;

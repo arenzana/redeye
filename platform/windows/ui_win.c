@@ -37,12 +37,13 @@ static int g_icon_wanted = 1;     // the user can hide the tray icon in Settings
 static int g_loupe_on = 1, g_agents_free;   // shown in Settings; the core owns them
 static int g_auto_update = 1, g_history_on = 1;
 static HANDLE g_once;              // held while this is the one Redeye of the session
-enum { TIMER_UPDATE = 7, TIMER_TRAY = 8, TIMER_FILES = 9, TIMER_LAYOUT = 10 };
+enum { TIMER_UPDATE = 7, TIMER_TRAY = 8, TIMER_FILES = 9, TIMER_LAYOUT = 10, TIMER_CLEAR = 11 };
 #ifndef THUMB_FILE_MS
 #define THUMB_FILE_MS 60000        // how long the file of a dragged preview outlives it
 #endif
 static void thumb_sweep(void);
 static void files_tick(void);
+void rd_corner_clear(void);            // says that the last preview went a while ago
 static int thumb_current(uint32_t number);
 static void thumbs_displays_changed(void);
 static LRESULT tell_received(const COPYDATASTRUCT *c);
@@ -942,6 +943,7 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) SetTimer(w, TIMER_LAYOUT, 300, NULL);
     if (msg == WM_TIMER && wp == TIMER_LAYOUT) { KillTimer(w, TIMER_LAYOUT); thumbs_displays_changed(); return 0; }
     if (msg == WM_TIMER && wp == TIMER_FILES) { files_tick(); return 0; }
+    if (msg == WM_TIMER && wp == TIMER_CLEAR) { KillTimer(w, TIMER_CLEAR); rd_corner_clear(); return 0; }
     if (msg == WM_SCROLL_ENDED) { scroll_ended((ScrollRun *)lp); return 0; }
     if (msg == WM_SETTINGCHANGE || (g_taskbar_created && msg == g_taskbar_created)) {
         // Explorer restarted or the theme changed: put the icon back in the right color.

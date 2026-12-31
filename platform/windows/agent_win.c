@@ -8,7 +8,7 @@
 
 #pragma comment(lib, "version.lib")
 
-enum { ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_SHOW = 26 };
+enum { ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_SHOW = 26, ACT_CLEAR = 28 };
 
 // ---------------------------------------------------------------------------------------------
 // PNG in and out (GDI+ flat API; it ships without a C header)
@@ -596,6 +596,12 @@ static void thumb_free(Thumb *t) {
 }
 
 // Takes a preview away; the ones after it move up one place.
+static UINT clear_after(void) {
+    wchar_t t[4];
+    return GetEnvironmentVariableW(L"REDEYE_UPDATE_URL", t, 4) || GetLastError() != ERROR_ENVVAR_NOT_FOUND ? 3000 : 20000;
+}
+void rd_corner_clear(void) { if (!g_thumbs_n) redeye_post_action(ACT_CLEAR, 1); }
+
 static void thumb_drop(uint32_t number) {
     for (int i = 0; i < g_thumbs_n; i++) {
         Thumb *t = g_thumbs[i];
@@ -603,6 +609,8 @@ static void thumb_drop(uint32_t number) {
         memmove(g_thumbs + i, g_thumbs + i + 1, (size_t)(--g_thumbs_n - i) * sizeof(*g_thumbs));
         thumb_free(t);
         thumbs_lay_out();
+        // The corner is clear: a good moment for an update, once it has stayed clear for a while.
+        if (!g_thumbs_n && g_msg) SetTimer(g_msg, TIMER_CLEAR, clear_after(), NULL);
         return;
     }
 }
@@ -1307,6 +1315,8 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 // `redeye area`, `redeye capture` or `redeye scroll` with nothing else, while the tray app runs: the app does it
 // (its settings, its preview). A shot picked from the history or joined by scrolling is shown there
 // too. 1 when handed over, 0 when this process should do it.
+int32_t redeye_app_running(void) { return !g_msg && FindWindowW(L"RedeyeTray", NULL) ? 1 : 0; }
+
 int32_t redeye_handoff(uint32_t action) {
     if (g_msg) return 0;                                   // we are the app
     HWND other = FindWindowW(L"RedeyeTray", NULL);

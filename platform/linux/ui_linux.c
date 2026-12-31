@@ -43,7 +43,7 @@ enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5, ACT_OPEN = 6, ACT_LOGIN = 7,
     ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
     ACT_THUMB_SAVE = 16, ACT_LOUPE = 17, ACT_AGENTS_FREE = 18,
-    ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
+    ACT_UPDATE_TICK = 19, ACT_CLEAR = 28, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
     ACT_HISTORY_KEEP = 22, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_MARKUP = 25, ACT_SHOW = 26,
     ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_CHECK = 5,
     // Handled here, never sent to the core.
@@ -81,6 +81,7 @@ static int g_hidden(void) { return getenv("REDEYE_ONBOARD_HIDDEN") != NULL; }
 static struct { uint32_t action, thumb; } g_queue[64];   // thumb: the preview it is about, 0 for none
 static int g_qhead, g_qtail;
 int64_t redeye_update_platform(uint8_t *out, size_t cap);
+static uint64_t g_clear_at;    // when to say that the corner has stayed clear; 0 for not at all
 static uint64_t g_update_at;   // when to ask the core for the next update check; 0 before the app runs
 
 static void post(uint32_t action, uint32_t thumb) {
@@ -1201,6 +1202,8 @@ static void thumb_drop(Thumb *t) {
     g_worked = 1;
     if (g_drag.t != t) thumb_free(t);   // a drag in flight keeps the picture
     thumbs_lay_out();
+    // The corner is clear: a good moment for an update, once it has stayed clear for a while.
+    if (!g_nth) g_clear_at = now_ms() + (getenv("REDEYE_UPDATE_URL") ? 3000 : 20000);
 }
 
 // Dragging a preview out hands the shot to another app, as a file and as PNG data.
@@ -2225,6 +2228,19 @@ static const sd_bus_vtable app_vtable[] = {
 // Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings, 24 scroll,
 // 26 show the shot another redeye left for it).
 // 1 when it took the request, 0 when no Redeye is running.
+int32_t redeye_app_running(void) {
+    if (getenv("REDEYE_STANDALONE")) return 0;
+    sd_bus *bus = NULL;
+    if (sd_bus_open_user(&bus) < 0) return 0;
+    sd_bus_message *reply = NULL;
+    int on = 0;
+    if (sd_bus_call_method(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                           NULL, &reply, "s", BUS_NAME) >= 0 && sd_bus_message_read(reply, "b", &on) < 0) on = 0;
+    sd_bus_message_unref(reply);
+    sd_bus_flush_close_unref(bus);
+    return on ? 1 : 0;
+}
+
 int32_t redeye_handoff(uint32_t action) {
     if (getenv("REDEYE_STANDALONE")) return 0;
     sd_bus *bus = NULL;
@@ -2301,6 +2317,9 @@ uint32_t redeye_menu_event(void) {
             if (g_nth) g_update_at = now + 60000;
             else { g_update_at = now + 6ull * 3600 * 1000; redeye_post_action(ACT_UPDATE_TICK, 1); continue; }
         }
+        if (g_nth) g_clear_at = 0;
+        if (g_clear_at && now >= g_clear_at) { g_clear_at = 0; redeye_post_action(ACT_CLEAR, 1); continue; }
+        if (g_clear_at && (wait < 0 || (int)(g_clear_at - now) + 20 < wait)) wait = (int)(g_clear_at - now) + 20;
         if (g_update_at && (wait < 0 || (int)(g_update_at - now) + 20 < wait)) wait = (int)(g_update_at - now) + 20;
         if (st.copied_at && st.win.open) {
             uint64_t age = now_ms() - st.copied_at;
