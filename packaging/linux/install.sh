@@ -21,7 +21,10 @@ mv -f "$BIN/.redeye.new" "$BIN/redeye"
 cp "$HERE/redeye.svg" "$ICONS/scalable/apps/redeye.svg"
 cp "$HERE/redeye.png" "$ICONS/256x256/apps/redeye.png"
 # The launcher entry names the program by its full path: ~/.local/bin is not on every PATH.
-sed "s|^Exec=redeye|Exec=$BIN/redeye|" "$HERE/org.arenzana.redeye.desktop" > "$APPS/org.arenzana.redeye.desktop"
+# In quotes when the path has a space, which launchers would take for the end of the name.
+case "$BIN" in *" "*) EXEC="\"$BIN/redeye\"" ;; *) EXEC=$BIN/redeye ;; esac
+EXEC=$(printf '%s' "$EXEC" | sed 's/[\\&|]/\\&/g')
+sed "s|^Exec=redeye|Exec=$EXEC|" "$HERE/org.arenzana.redeye.desktop" > "$APPS/org.arenzana.redeye.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$APPS" 2>/dev/null || true
 
 echo "Installed $("$BIN/redeye" version 2>/dev/null || echo redeye) in $BIN"
