@@ -175,7 +175,7 @@ installed copy can ever be updated again, so it is backed up before the first re
 
 - Check shortly after start, then every few hours; back off after failures.
 - Download in the background. Install only when Redeye is idle: never during a capture, never
-  with the mark-up editor open.
+  while previews wait in the corner. (An open mark-up editor is a program of its own and stays.)
 - Staged rollout: the manifest carries a percentage; each install has a fixed random bucket.
 - Channels: stable and preview. Local builds never update.
 - One setting: "Update automatically", on by default. Off means it still tells you.

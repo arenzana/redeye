@@ -15,19 +15,21 @@ and people can trust.
 
 ## What "responsibly" means here
 
+The aim. What is built is under [the commands](#built-the-commands); planned parts are marked.
+
 | Principle | In Redeye |
 |---|---|
-| The person decides what an agent sees | Three levels per agent: the person picks each time (default), ask before each capture, allow a named app or window |
-| Some things are never captured | A never list (password managers, banking, private browsing windows by default). Never-listed windows are left out of the image itself, not just refused |
-| Nothing is silent | Every agent capture flashes the captured region's edge and shows who took it; the menu bar mark shows while an agent session is active |
-| There is a record | A local log: time, which agent, what was asked, what was returned (size and hash), allowed or refused. Readable in Settings, plain text on disk |
-| Least data | Agents can ask for one window, a region, a reduced size, or the text in the image instead of the pixels |
+| The person decides what an agent sees | The person picks, or confirms a window asked for by name, each time (default), or turns asking off for all agents. Planned: per agent |
+| Some things are never captured | A never list (password managers by default; you add others). Never-listed windows are left out of the image itself, not just refused |
+| Nothing is silent | A card shows who asks, what for and why, unless asking is turned off. Planned: a flash around what was captured, a mark in the menu bar |
+| There is a record | A local log: time, which agent, what was asked, what was returned (size and hash), allowed or refused. Plain text on disk |
+| Least data | Agents can ask for one window. Planned: a reduced size, the text instead of the pixels |
 | Local | No account, no upload. The image goes to the agent that asked and nowhere else |
 
-## The interface
+## The interface, as planned
 
-One interface, two ways to reach it. Both go through the running Redeye app, which enforces the
-rules above. If Redeye is not running, agent requests are refused.
+The commands `windows`, `pick` and `capture` by window or app exist; the rest here does not yet. The
+command enforces the rules itself, whether or not the app is running.
 
 **Command line**, JSON out, stable exit codes:
 
@@ -51,16 +53,14 @@ Refusals are answers, not errors to work around: `{"ok": false, "reason": "never
 
 ## Configuration
 
-```toml
-[agents]
-default = "pick"            # pick | ask | deny
-never = ["1Password", "Bitwarden", "Keychain Access"]
-max_size = 1600
-log = true
+Two lines of `~/.config/redeye/config.toml`, at the top level (a table such as `[agents]` is not read):
 
-[agents.allow]
-"Claude Code" = ["Safari", "Simulator"]    # captured without asking
+```toml
+agents_capture_without_asking = false   # true: agent requests take the whole screen, no card, no picking
+agents_never = ["1Password", "Bitwarden", "Keychain Access", "Passwords"]   # apps agents never get
 ```
+
+Per-agent permissions are planned, not built.
 
 ## Built: the commands
 
@@ -140,10 +140,13 @@ with `redeye area` (the person picks) and will grow with the agent interface.
   of the running app and press its keys by message, read the history folder, or change `config.toml` so that agents are not asked about. Only a
   separate user account stops that. What an agent puts in the environment of its own request (another
   home folder, the variables for tests) changes nothing: the person's own settings hold.
-- **Redeye's screen permission is not for others to use.** On macOS a program could start Redeye through
-  the system (`open`) and record by Redeye's permission instead of its own. Since 0.3.2 a command started
-  that way counts as not allowed; the app can still be asked for a pick, which the person makes. A command
-  run directly by a launchd job is refused too, for the same reason.
+- **Redeye's screen permission is not for others to use.** macOS lets every process from inside
+  `Redeye.app` record by Redeye's permission, whichever program started it. So the program in there is
+  only the app: it takes no command that records, and what others can ask of it is a pick, which the
+  person makes. The `redeye` command is a separate file outside the app, `~/.local/bin/redeye`, that
+  records by the permission of the terminal or agent running it. **Up to 0.3.2 this was not so**, and
+  those copies stay usable by any program for as long as macOS lists their permission: when you move to
+  1.0.0, remove the old Redeye under System Settings, Privacy & Security, Screen & System Audio Recording.
 - **Leaving windows out of the image** is a system feature on macOS (ScreenCaptureKit content
   filters). On Windows and Linux it has to be done by blacking out their rectangles in the frame.
 

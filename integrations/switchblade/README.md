@@ -39,6 +39,9 @@ makes the path differ per account; there the pack uses `redeye://` links, which 
 registers. A web page can open a link too, so Redeye accepts only the ones that leave the choice with
 you: `redeye://area`, `redeye://history`, `redeye://scroll` and `redeye://markup?from=clipboard`.
 
+On macOS the program in the app takes these commands and hands them to the running app: `capture`
+becomes a pick, where Space takes the whole screen.
+
 ## Screen recording on macOS
 
 macOS judges a command by the app that started it, so a command from Switchblade counts as

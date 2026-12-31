@@ -24,14 +24,16 @@ written against.
 
 ## macOS
 
-**Decision (30 Dec 2026): signing is left to whoever compiles Redeye.** There is no official signed
-or notarized Mac build for now. You build it and sign it with your own identity.
+The downloads are signed with a Developer ID and notarized. A build of your own you sign yourself.
 
-- **Shape:** `Redeye.app`, the `redeye` binary inside it serving as app and command-line tool.
+- **Shape:** `Redeye.app` holds the app, and the `redeye` command zipped in its resources. The app puts
+  the command at `~/.local/bin/redeye` and keeps it up to date; a `redeye` there that it did not install
+  is left alone. [Why they are apart](AI.md#limits-to-be-honest-about).
   `LSUIElement` keeps it out of the Dock. macOS 15.2 or later, Apple Silicon.
 - **Build:** `./scripts/bundle-macos.sh` makes `dist/Redeye.app`. Set `REDEYE_SIGN_ID` to one of
   your signing identities (`security find-identity -v -p codesigning` lists them) and
-  `REDEYE_BUNDLE_ID` to an identifier of your own.
+  `REDEYE_BUNDLE_ID` to an identifier of your own. `REDEYE_TEST_BUILD=1` makes one for tests, which
+  listens to the `REDEYE_*` test variables; it must never be published.
 - **Why sign at all:** macOS ties the screen recording grant to the bundle identifier and the
   signature. Without `REDEYE_SIGN_ID` the bundle is ad-hoc signed, gets a new identity on every
   build, and macOS asks for screen recording again each time. A free Apple Development certificate

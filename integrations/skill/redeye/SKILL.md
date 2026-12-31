@@ -8,8 +8,8 @@ description: Look at the user's screen with their consent, using Redeye. Use whe
 Redeye is a screenshot tool that keeps the person in control of what is captured. When you need
 to see the screen, ask through `redeye agent`. Every answer is one JSON object on standard output.
 
-On macOS the program is at `/Applications/Redeye.app/Contents/MacOS/redeye` if `redeye` is not on
-the PATH.
+On macOS the command is at `~/.local/bin/redeye` if `redeye` is not on the PATH. The program inside
+`Redeye.app` does not take agent requests.
 
 ## Ask the user to pick (the default)
 

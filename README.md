@@ -39,6 +39,10 @@ The design is on a canvas: [screens](docs/DESIGN.md).
 
 ## What works today (macOS 15.2 or later, Apple Silicon)
 
+On macOS the app puts the command at `~/.local/bin/redeye` the first time it runs; add that folder to
+your PATH if it is not there. The program inside `Redeye.app` is only the app
+([why](docs/AI.md#limits-to-be-honest-about)).
+
 ```sh
 redeye doctor                         # displays, and whether screen recording is allowed
 redeye permission                     # ask macOS for screen recording access
@@ -168,8 +172,8 @@ blood build                 # ./redeye
 ./scripts/bundle-macos.sh   # dist/Redeye.app
 ```
 
-There are no official signed builds: you compile Redeye and sign it yourself. macOS ties the
-screen recording grant to the app's signature. Run from a terminal, `./redeye` uses the terminal's
+The [downloads](https://github.com/arenzana/redeye/releases) for macOS are signed and notarized. Your
+own build you sign yourself: macOS ties the screen recording grant to the app's identifier and signature. Run from a terminal, `./redeye` uses the terminal's
 grant. As an app it needs its own, and keeps it across builds only when signed with the same
 identity each time: `REDEYE_SIGN_ID="Apple Development: ..." ./scripts/bundle-macos.sh`.
 
