@@ -302,7 +302,7 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
             // Another redeye process left a shot to preview. Only kept shots are shown.
             let path = (std.sys.Fs.read_text("${state_dir()}/picked") ?? "").trim().clone()
             let png = if is_kept(path) { std.sys.Fs.read(path) ?? Vec.new() } else { Vec.new() }
-            if !png.is_empty() { Host.thumb_show(png, 0) }
+            if !png.is_empty() { Host.thumb_show(png, std.bytes.of_str("")) }
         }
         else if act == ACT_HISTORY_KEEP {
             s.keep = if was.keep > 0 { 0 } else { KEEP_DEFAULT }
@@ -371,7 +371,7 @@ pub fn onboarding_shots(dir: str) -> u8 needs { Host, std.sys.Env } {
         }
     }
     let demo = image.png_encode(image.Image { w: 600, h: 380, pixels: move px }) ?? Vec.new()
-    if !demo.is_empty() { Host.thumb_show(demo, 0) }
+    if !demo.is_empty() { Host.thumb_show(demo, std.bytes.of_str("")) }
     // Settings too, when REDEYE_SETTINGS_SNAPSHOT names a file.
     let _ = Host.settings_open()
     Host.menu_state(1, 0, 0, 1, std.bytes.of_str(save_folder(Settings.defaults())))

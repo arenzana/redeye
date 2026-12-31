@@ -41,7 +41,9 @@ pub extern service Host {
     /// The previews in the corner. Each new one stacks on the ones already there, and none goes away
     /// until the person closes, saves, marks up or drags it out. thumb_save, thumb_png and
     /// thumb_close are about the preview that the last action from menu_event came from.
-    fn thumb_show(png: [u8], saved: i32) = "redeye_thumb_show"
+    /// `file` is where the shot was already saved, or empty: then the first button shows that file, selected
+    /// in its folder, in place of saving. The host does that by itself.
+    fn thumb_show(png: [u8], file: [u8]) = "redeye_thumb_show"
     /// 1 takes them all off the screen while a capture is made, 0 brings them back. A preview shown
     /// meanwhile appears then. The host does the same by itself while a spawned `scroll` runs.
     fn thumb_hide(on: i32) = "redeye_thumb_hide"

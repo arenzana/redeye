@@ -16,7 +16,7 @@ NSColor *redeye_rgb(uint32_t hex);
 NSBitmapImageRep *redeye_snapshot_rep(NSView *v);
 NSButton *redeye_ui_button(id target, SEL action, BOOL main);
 
-enum { ACT_OPEN = 6, ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_CLEAR = 28 };
+enum { ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_CLEAR = 28 };
 
 // One preview. The full picture is kept only as its PNG: decoded, a wide display is 29 MB.
 @interface RedeyeThumb : NSObject
@@ -25,6 +25,7 @@ enum { ACT_OPEN = 6, ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_CLEAR = 28 };
 @property NSData *png;
 @property NSImage *small;
 @property NSURL *file;       // the shot as a temporary PNG, for dragging out
+@property NSURL *saved;      // where the shot was written already, if it was
 @property NSRect room;       // the visible part of the display it is on
 @end
 
@@ -131,7 +132,13 @@ static int g_answer = -1;   // the confirm step: -1 waiting, 1 share, 0 cancel
 @end
 @implementation RedeyeThumb
 - (void)save:(id)s { (void)s; redeye_post_action(ACT_THUMB_SAVE | self.number << 8, 0); }
-- (void)reveal:(id)s { (void)s; redeye_post_action(ACT_OPEN, 0); drop(self); }
+// The folder with the shot selected; just the folder when the file has been moved or deleted since.
+- (void)reveal:(id)s {
+    (void)s;
+    if ([self.saved checkResourceIsReachableAndReturnError:nil]) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[self.saved]];
+    else [NSWorkspace.sharedWorkspace openURL:self.saved.URLByDeletingLastPathComponent];
+    drop(self);
+}
 - (void)markup:(id)s { (void)s; redeye_post_action(ACT_MARKUP | self.number << 8, 0); }
 - (void)close:(id)s { (void)s; drop(self); }
 @end
@@ -254,9 +261,9 @@ static void screens_changed(void) {
 
 static NSURL *temp_folder(void) { return [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"Redeye"] isDirectory:YES]; }
 
-// Shows the preview for a new shot, above the ones already there. `saved` says a file was already
-// written, so the first button offers the folder instead of saving again.
-void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
+// Shows the preview for a new shot, above the ones already there. `file` is where it was already
+// written, if it was: the first button then shows it in its folder instead of saving again.
+void redeye_thumb_show(const uint8_t *png, size_t len, const uint8_t *file, size_t file_len) {
     if (!NSThread.isMainThread) return;
     @autoreleasepool {
         NSFileManager *fm = NSFileManager.defaultManager;
@@ -283,6 +290,8 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         t.png = [NSData dataWithBytes:png length:len];
         t.small = small_image(t.png);
         if (!t.small) return;
+        NSString *at = file_len ? [[NSString alloc] initWithBytes:file length:file_len encoding:NSUTF8StringEncoding] : nil;
+        if (at.length) t.saved = [NSURL fileURLWithPath:at isDirectory:NO];
         g_number = g_number % 0xFFFFFF + 1;
         t.number = g_number;
         [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:@{ NSFilePosixPermissions: @0700 } error:nil];
@@ -305,7 +314,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
         t.panel.contentView = root;
         CGFloat y = kH - 12 - 28;
         t.panel.allowsToolTipsWhenApplicationIsInactive = YES;   // Redeye never is the active app here
-        if (saved) place_icon(root, t, @"folder", T("Show in Folder"), @selector(reveal:), YES, 12, y);
+        if (t.saved) place_icon(root, t, @"folder", T("Show in Folder"), @selector(reveal:), YES, 12, y);
         else place_icon(root, t, @"square.and.arrow.down", T("Save"), @selector(save:), YES, 12, y);
         place_icon(root, t, @"pencil", T("Mark Up"), @selector(markup:), NO, 12 + kIcon + 8, y);
         place_icon(root, t, @"xmark", T("Close"), @selector(close:), NO, W - 12 - kIcon, y).toolTip =

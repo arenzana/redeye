@@ -249,7 +249,7 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
     // Agent shots are never kept; the rest join the history.
     if o.keep > 0 && !is_request(o) { let _ = remember(png, shot, o.keep) }
     // The corner preview (menu bar app only): Save, Mark Up, Close, or drag it out.
-    if o.preview { Host.thumb_show(png, if path.is_empty() { 0 } else { 1 }) }
+    if o.preview { Host.thumb_show(png, std.bytes.of_str(path)) }
     if !problem.is_empty() { fail CaptureFailed { why: problem } }
     report
 }
