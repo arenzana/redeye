@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
+#include <malloc.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -1132,7 +1133,8 @@ static void drag_end(void) {
     if (th.source) { wl_data_source_destroy(th.source); th.source = NULL; }
     if (th.icon) { wl_surface_destroy(th.icon); th.icon = NULL; }
 }
-static void src_cancelled(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); }
+static void thumb_empty(void);
+static void src_cancelled(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); if (!th.open) thumb_empty(); }
 static void src_drop(void *d, struct wl_data_source *s) { (void)d; (void)s; }
 static void src_finished(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); redeye_thumb_close(); }
 static void src_action(void *d, struct wl_data_source *s, uint32_t a) { (void)d; (void)s; (void)a; }
@@ -1227,6 +1229,11 @@ static void thumb_pointer(void *ud, int kind, double x, double y, uint32_t butto
 }
 
 static void thumb_forget(void);
+static void thumb_empty(void) {
+    free(th.png); th.png = NULL; th.png_len = 0;
+    if (th.image) cairo_surface_destroy(th.image);
+    th.image = NULL;
+}
 // Takes a copy of the PNG and decodes it for drawing. 0 ok.
 static int thumb_load(const uint8_t *png, size_t len) {
     free(th.png);
@@ -1456,6 +1463,7 @@ void redeye_thumb_close(void) {
     rl_plain_close(&th.plain);
     if (th.surf) { wl_surface_destroy(th.surf); th.surf = NULL; }
     if (rl_dpy) wl_display_flush(rl_dpy);
+    if (!th.source) thumb_empty();
     // The temporary file stays until the next shot or quit: a drop target may still be
     // reading it.
 }
@@ -1881,6 +1889,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
 
 // Blocks until a menu item, a window control or another Redeye asks for something.
 uint32_t redeye_menu_event(void) {
+    static int worked;
     rl_keys_quiet(1); bus_drain(rl_keys_bus()); rl_keys_quiet(0);
     for (;;) {
         if (g_signal) { tray_stop(); return ACT_QUIT; }
@@ -1888,11 +1897,14 @@ uint32_t redeye_menu_event(void) {
             uint32_t a = g_queue[g_qhead];
             g_qhead = (g_qhead + 1) % 64;
             if (a == ACT_QUIT) tray_stop();
+            worked = 1;
             return a;
         }
         if (rl_dpy) wl_display_dispatch_pending(rl_dpy);
         bus_drain(&g_bus); bus_drain(&g_tray); bus_drain(rl_keys_bus());
         if (g_qhead != g_qtail) continue;
+        // What a capture used goes back to the system before a long wait.
+        if (worked) { worked = 0; malloc_trim(0); }
         // "Copied" on the bind line's button goes back to "Copy" after a moment.
         int wait = -1;
         // The update check: only from here, where nothing else is going on, and not while a

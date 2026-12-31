@@ -841,7 +841,8 @@ static char *hypr_request(const char *cmd) {
     buf[n] = 0;
     // Half an answer (Hyprland is stuck, or going away) is none: a missing window must not look like
     // one that is not there, or the never list would let it through.
-    if (r < 0 || (buf[0] != '{' && buf[0] != '[')) { free(buf); return NULL; }
+    size_t at = strspn(buf, " \n");
+    if (r < 0 || (buf[at] != '{' && buf[at] != '[')) { free(buf); return NULL; }
     return buf;
 }
 
