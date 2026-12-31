@@ -116,4 +116,5 @@ to a preview for an instant when it is clicked, and straight back.
   the other side would misread and with every security fix.
 - Try each GNOME version in the list, with the overview open right after login too: a window that opens
   there has no place yet.
-- `REDEYE_DEBUG=1` prints what the extension answers, `REDEYE_NO_EXTENSION=1` does without it.
+- `REDEYE_DEBUG=1` prints what the extension answers, `REDEYE_NO_EXTENSION=1` does without it. Agent
+  requests ignore both.

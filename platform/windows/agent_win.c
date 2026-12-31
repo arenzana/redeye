@@ -1219,7 +1219,8 @@ static BOOL CALLBACK list_window(HWND w, LPARAM user) {
 // Ordinary windows on screen, front to back, one per line:
 // id \t app \t title \t x \t y \t w \t h. Returns the length; when they do not all fit,
 // the ones in front that do.
-int64_t redeye_window_list(uint8_t *out, size_t cap) {
+int64_t redeye_window_list(uint8_t *out, size_t cap, int32_t titles) {
+    (void)titles;   // the core leaves them out when they are not for the agent
     rd_init();
     WindowText t = { (wchar_t *)calloc(65536, sizeof(wchar_t)), 65536, 0 };
     if (!t.text) return -1;
