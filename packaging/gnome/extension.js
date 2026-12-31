@@ -112,7 +112,7 @@ export default class RedeyeExtension extends Extension {
         if (this._owner)
             Gio.bus_unown_name(this._owner);
         this._owner = 0;
-        this._bus?.close(null);
+        this._bus?.close(null, null);
         this._bus = null;
     }
 
@@ -132,7 +132,7 @@ export default class RedeyeExtension extends Extension {
                 return;
             }
             if (this._on !== on) {
-                bus.close(null);
+                bus.close(null, null);
                 return;
             }
             this._bus = bus;
@@ -294,9 +294,11 @@ export default class RedeyeExtension extends Extension {
         };
         look(actor);
         const f = w.get_frame_rect();
-        const as = left > right || (left >= r.x - 2 && top >= r.y - 2 && right <= r.x + r.width + 2 && bottom <= r.y + r.height + 2)
+        // One that was opened in the overview has no place of its own yet: that is no number at all.
+        const known = [left, top, right, bottom].every(v => Number.isFinite(v));
+        const as = !known || (left >= r.x - 2 && top >= r.y - 2 && right <= r.x + r.width + 2 && bottom <= r.y + r.height + 2)
             ? f : {x: Math.floor(left), y: Math.floor(top), width: Math.ceil(right - left), height: Math.ceil(bottom - top)};
-        return [as, stays];
+        return [as, stays && (known || left > right)];
     }
 
     _state(titles) {

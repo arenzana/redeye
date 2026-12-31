@@ -1264,6 +1264,12 @@ static struct { int here; double serial, quiet; int pictures; uint64_t look; } g
 double rl_shell_unit(int i) { return g_pixel_layout && i >= 0 && i < rl_nout && rl_out[i].int_scale > 1 ? rl_out[i].int_scale : 1; }
 static void app_name(char *app, size_t cap);
 static int excluded_app(const char *app);
+// A number that has to be there: null is what JavaScript makes of a place that GNOME does not know.
+static double shell_num(const char *obj, const char *key) {
+    const char *v = js_get(obj, key);
+    while (v && isspace((unsigned char)*v)) v++;
+    return v && (*v == '-' || isdigit((unsigned char)*v)) ? js_num(v, NAN) : NAN;
+}
 static int awin_shell(AWin *out, int max, int titles) {
     g_shell.here = 0;
     char *j = rl_shell_state(titles);
@@ -1291,7 +1297,7 @@ static int awin_shell(AWin *out, int max, int titles) {
             if (k == 0 || excluded_app(name)) snprintf(w.app, sizeof w.app, "%s", name);
             if (excluded_app(name)) break;
         }
-        double x = js_num(js_get(c, "x"), NAN), y = js_num(js_get(c, "y"), NAN), ww = js_num(js_get(c, "w"), NAN), wh = js_num(js_get(c, "h"), NAN);
+        double x = shell_num(c, "x"), y = shell_num(c, "y"), ww = shell_num(c, "w"), wh = shell_num(c, "h");
         if (!w.id || isnan(x + y + ww + wh)) { n = -1; break; }
         // GNOME can lay displays out in pixels, where a point is not the same everywhere: there a window
         // on two displays is one entry for each. The first, the one listed, is where most of it is.
@@ -1307,6 +1313,13 @@ static int awin_shell(AWin *out, int max, int titles) {
             if (iw * ih > most) { most = iw * ih; best = n; }
             out[n++] = w;
             if (!g_pixel_layout) break;
+        }
+        // Shown somewhere else than where it is: that it has no place on a display says nothing.
+        if (n == first && w.astray) {
+            if (n == max) { n = -1; break; }
+            w.popup = 1;
+            out[n++] = w;
+            best = first;
         }
         for (int k = first; n >= 0 && k < n; k++) if (k != best) out[k].popup = 1;
     }

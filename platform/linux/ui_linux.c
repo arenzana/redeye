@@ -812,7 +812,6 @@ static void settings_build(void) {
     st.c_ext = settings_check(w, y, "Use Redeye's GNOME extension", LOCAL_EXTENSION);
     if (st.ext == RL_EXT_NONE) st.c_ext->hidden = 1;
     else {
-        if (redeye_update_platform(plat, sizeof plat) <= 0) y += sl.roomy ? 30 : 28;
         st.c_ext->y = y; y += 30;
         sl.ext_y = y;
         double most = 0;
