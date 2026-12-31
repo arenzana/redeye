@@ -8,7 +8,7 @@
 
 #pragma comment(lib, "version.lib")
 
-enum { ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_SHOW = 26, ACT_CLEAR = 28 };
+enum { ACT_THUMB_SAVE = 16, ACT_MARKUP = 25, ACT_SHOW = 26 };
 
 // ---------------------------------------------------------------------------------------------
 // PNG in and out (GDI+ flat API; it ships without a C header)
@@ -595,13 +595,24 @@ static void thumb_free(Thumb *t) {
     free(t);
 }
 
-// Takes a preview away; the ones after it move up one place.
+// How long the corner has to stay clear before Redeye looks for an update.
 static UINT clear_after(void) {
     wchar_t t[4];
     return GetEnvironmentVariableW(L"REDEYE_UPDATE_URL", t, 4) || GetLastError() != ERROR_ENVVAR_NOT_FOUND ? 3000 : 20000;
 }
-void rd_corner_clear(void) { if (!g_thumbs_n) redeye_post_action(ACT_CLEAR, 1); }
 
+// In another part of Redeye, which a restart would take away.
+static int person_busy(void) { return rd_picking() || g_hide_scroll || g_settings || g_onboard; }
+
+// The corner has been clear for a while. When the person is busy it asks again later.
+void rd_corner_clear(void) {
+    if (g_thumbs_n) return;
+    if (person_busy()) { SetTimer(g_msg, TIMER_CLEAR, clear_after(), NULL); return; }
+    if (g_restart_due) redeye_relaunch();
+    else redeye_post_action(ACT_CLEAR, 1);
+}
+
+// Takes a preview away; the ones after it move up one place.
 static void thumb_drop(uint32_t number) {
     for (int i = 0; i < g_thumbs_n; i++) {
         Thumb *t = g_thumbs[i];
@@ -672,6 +683,17 @@ static int thumb_drag(Thumb *t) {
     return taken;
 }
 
+// Whether the message being handled came from the person's own mouse, pen or finger. A posted message has no
+// source, and one made with SendInput is marked as injected unless the program is an accessibility tool.
+static int by_hand(void) {
+    typedef struct { int device, origin; } Source;              // INPUT_MESSAGE_SOURCE, Windows 8 and later
+    typedef BOOL (WINAPI *Ask)(Source *);
+    static Ask ask;
+    if (!ask) ask = (Ask)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetCurrentInputMessageSource");
+    Source s = {0};
+    return ask && ask(&s) && (s.origin == 1 /* IMO_HARDWARE */ || s.origin == 4 /* IMO_SYSTEM */);
+}
+
 static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     Thumb *t = (Thumb *)GetWindowLongPtrW(w, GWLP_USERDATA);
     if (!t) return DefWindowProcW(w, msg, wp, lp);
@@ -694,6 +716,8 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
         t->pressed = t->hover = thumb_hit(t, p.x, p.y);
+        // Sharing with an agent is the person's to say, so no program can press it for them.
+        if (t->confirm && t->pressed && t->b[t->pressed - 1].id == TB_SHARE && !by_hand()) t->pressed = 0;
         RECT well = thumb_well(t);
         t->img_down = !t->pressed && !t->confirm && PtInRect(&well, p);
         t->down_at = p;
@@ -720,6 +744,7 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         t->pressed = 0; t->img_down = 0;
         if (GetCapture() == w) ReleaseCapture();
         InvalidateRect(w, NULL, FALSE);
+        if (pressed && t->confirm && t->b[pressed - 1].id == TB_SHARE && !by_hand()) return 0;
         if (pressed && thumb_hit(t, x, y) == pressed) thumb_act(t, t->b[pressed - 1].id);
         return 0;
     }
@@ -730,9 +755,9 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED:
         if (g_msg && !t->confirm) SetTimer(g_msg, TIMER_LAYOUT, 300, NULL);
         return 0;
-    // For scripted tests: WM_APP + 3 with a button number (1 = the first) presses it.
+    // For scripted tests: WM_APP + 3 with a button number (1 = the first) presses it, but never Share.
     case WM_APP + 3:
-        if (wp >= 1 && (int)wp <= t->nb) thumb_act(t, t->b[wp - 1].id);
+        if (wp >= 1 && (int)wp <= t->nb && t->b[wp - 1].id != TB_SHARE) thumb_act(t, t->b[wp - 1].id);
         return 0;
     case WM_CLOSE:
         if (t->confirm) g_answer = 0; else thumb_drop(t->number);
@@ -1315,8 +1340,6 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 // `redeye area`, `redeye capture` or `redeye scroll` with nothing else, while the tray app runs: the app does it
 // (its settings, its preview). A shot picked from the history or joined by scrolling is shown there
 // too. 1 when handed over, 0 when this process should do it.
-int32_t redeye_app_running(void) { return !g_msg && FindWindowW(L"RedeyeTray", NULL) ? 1 : 0; }
-
 int32_t redeye_handoff(uint32_t action) {
     if (g_msg) return 0;                                   // we are the app
     HWND other = FindWindowW(L"RedeyeTray", NULL);
@@ -1325,3 +1348,6 @@ int32_t redeye_handoff(uint32_t action) {
     if (!act) return 0;
     return PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;
 }
+
+// 1 when the tray app runs in another process.
+int32_t redeye_app_running(void) { return !g_msg && FindWindowW(L"RedeyeTray", NULL) ? 1 : 0; }

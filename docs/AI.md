@@ -128,6 +128,13 @@ with `redeye area` (the person picks) and will grow with the agent interface.
 - **Knowing who is asking is approximate.** The caller is identified from the process that
   launched it (and its code signature where the system offers one). That can be spoofed by a
   process that sets out to.
+- **A program can pretend to be the person, up to a point.** On Windows, Share with Agent takes only
+  real mouse, pen or touch input: a message sent to the window, or a click made by another program, does
+  nothing. Remote control tools that make clicks that way cannot press it either; Cancel always works.
+  Programs of the same user can still get around Redeye altogether: they can take their own picture of
+  the screen, run `redeye capture` without saying that they are an agent, ask the running app for a
+  shot, read the history folder, or change `config.toml` (or point Redeye at another home folder) so
+  that agents are not asked about. Only a separate user account stops that.
 - **Leaving windows out of the image** is a system feature on macOS (ScreenCaptureKit content
   filters). On Windows and Linux it has to be done by blacking out their rectangles in the frame.
 
