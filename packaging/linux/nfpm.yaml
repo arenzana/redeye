@@ -31,6 +31,17 @@ contents:
   - src: dist/linux/stage/redeye.png
     dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
     file_info: { mode: 0644 }
+  - dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org
+    type: dir
+  - src: dist/linux/stage/gnome-extension/metadata.json
+    dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/metadata.json
+    file_info: { mode: 0644 }
+  - src: dist/linux/stage/gnome-extension/extension.js
+    dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/extension.js
+    file_info: { mode: 0644 }
+  - src: dist/linux/stage/gnome-extension/program
+    dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/program
+    file_info: { mode: 0644 }
 
 overrides:
   # Debian and Ubuntu. The t64 packages of newer releases provide these names.
@@ -65,6 +76,17 @@ overrides:
         file_info: { mode: 0644 }
       - src: dist/linux/stage/redeye.png
         dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
+        file_info: { mode: 0644 }
+      - dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org
+        type: dir
+      - src: dist/linux/stage/gnome-extension/metadata.json
+        dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/metadata.json
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/gnome-extension/extension.js
+        dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/extension.js
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/gnome-extension/program
+        dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/program
         file_info: { mode: 0644 }
       - src: dist/linux/stage/LICENSE
         dst: /usr/share/doc/redeye/copyright
@@ -102,6 +124,17 @@ overrides:
         file_info: { mode: 0644 }
       - src: dist/linux/stage/redeye.png
         dst: /usr/share/icons/hicolor/256x256/apps/redeye.png
+        file_info: { mode: 0644 }
+      - dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org
+        type: dir
+      - src: dist/linux/stage/gnome-extension/metadata.json
+        dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/metadata.json
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/gnome-extension/extension.js
+        dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/extension.js
+        file_info: { mode: 0644 }
+      - src: dist/linux/stage/gnome-extension/program
+        dst: /usr/share/gnome-shell/extensions/redeye@arenzana.org/program
         file_info: { mode: 0644 }
       - src: dist/linux/stage/LICENSE
         dst: /usr/share/licenses/redeye/LICENSE

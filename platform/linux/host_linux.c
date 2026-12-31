@@ -420,6 +420,11 @@ static void shot_free(Shot *s) {
     s->buffer = NULL; s->data = NULL;
 }
 static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, int64_t y, int64_t w, int64_t h);
+static int g_nexcl;
+static double shell_settle(void);
+static void pump_for(int ms);
+static double g_still;           // GNOME's windows as they were just before the picture (shell_settle)
+static uint64_t g_look;
 
 // How a display is captured. wlr-screencopy where the compositor has it, else ext-image-copy-capture,
 // else the desktop's Screenshot portal, which asks the user the first time. (KWin has an interface of
@@ -576,7 +581,7 @@ static int grab_portal(RlOutput *u, Upright *out) {
 // Captures a rectangle given in global logical points into straight RGBA.
 // 0 ok, 1 unsupported here, 2 timeout, 3 failed, 4 buffer too small, 6 the person or the desktop's
 // settings do not allow it, 7 the never list cannot be kept because the windows are not known, 8 the
-// app's previews could not be kept out of a picture for an agent.
+// app's previews could not be kept out of a picture for an agent, 9 as 7, because windows kept moving.
 static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
     if (ensure()) return 1;
@@ -596,6 +601,7 @@ static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t 
     if (!u) return 3;
     rl_last_output = (int)(u - rl_out);
 
+    if (g_nexcl) g_still = g_screencopy ? 0 : shell_settle();
     Shot s = {0};
     Upright up = {0};
     struct zwlr_screencopy_frame_v1 *f = NULL;
@@ -654,7 +660,9 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
         if (!away && g_agent_run) { rl_previews_back(); return 8; }
         // A stream still has the frames from before: let new ones come.
         if (away == 2 && rl_cast_on()) for (uint64_t end = rl_now() + 400, now; (now = rl_now()) < end;) if (rl_pump((int)(end - now)) < 0) break;
-        rc = grab_now(buf, len, x, y, w, h, out_w, out_h);
+        // On GNOME again when a window moved meanwhile.
+        for (int k = 0; k < 4; k++) if ((rc = grab_now(buf, len, x, y, w, h, out_w, out_h)) != 7 || g_still <= 0) break;
+        if (rc == 7 && g_still) rc = 9;
         if (rl_previews_back() || !away || rc != 0) return rc;
     }
     if (!g_agent_run) return rc;
@@ -970,6 +978,17 @@ int rl_pointer_output(void) {
     if (ensure()) return -1;
     char *r = hypr_request("j/cursorpos");
     char *k = r || g_screencopy ? NULL : rl_kwin_state();
+    char *g = r || k || g_screencopy ? NULL : rl_shell_state(0);
+    if (g) {
+        const char *c = js_get(g, "cursor");
+        double gx = js_num(js_get(c, "x"), -1e9), gy = js_num(js_get(c, "y"), -1e9);
+        free(g);
+        for (int i = 0; i < rl_nout; i++) {
+            RlOutput *u = &rl_out[i];
+            double s = rl_shell_unit(i);
+            if (gx >= u->lx && gx < u->lx + u->lw * s && gy >= u->ly && gy < u->ly + u->lh * s) return i;
+        }
+    }
     if (!r && !k) {
         if (rl_nout < 2 || rl_layer_shell) return -1;
         RlFocus *f = rl_focus_open();
@@ -994,8 +1013,9 @@ double rl_output_scale(int i) {
 }
 
 // `popup`: nothing to pick or to list (a menu, a layer, less than 40 points of it on a display), but still
-// something of an app that may be on the never list.
-typedef struct { uint32_t id; char app[128], title[256]; int64_t x, y, w, h; int rank, order, popup; } AWin;
+// something of an app that may be on the never list. `sure`: from GNOME, where a window counts however little
+// of it shows. `astray`: it is not (only) where its rectangle says.
+typedef struct { uint32_t id; char app[128], title[256], ext[40]; int64_t x, y, w, h; int rank, order, popup, sure, astray; } AWin;
 #define MAX_AWIN 256
 static int all_windows(AWin *out, int max);
 static int excluded_app(const char *app);
@@ -1010,19 +1030,20 @@ static int win_cmp(const void *a, const void *b) {
 }
 
 // Windows on display `index`, front to back, as x,y,w,h in points relative to that display.
-// Returns how many were written (at most cap / 4). Hyprland and KDE only; elsewhere none.
+// Returns how many were written (at most cap / 4). Hyprland, KDE, and GNOME with
+// Redeye's extension; elsewhere none.
 int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
     if (ensure() || index >= (uint32_t)rl_nout) return 0;
     RlOutput *u = &rl_out[index];
     char *mons = hypr_request("j/monitors");
     if (!mons) {
-        // Sway or KDE; GNOME lists nothing.
+        // Sway or KDE; GNOME with Redeye's extension.
         static AWin k[MAX_AWIN];
         int n = all_windows(k, MAX_AWIN);
         int32_t count = 0;
         for (int i = 0; i < n && (size_t)(count + 1) * 4 <= cap; i++) {
             int64_t wx = k[i].x - u->lx, wy = k[i].y - u->ly;
-            if (k[i].popup || wx >= u->lw || wy >= u->lh || wx + k[i].w <= 0 || wy + k[i].h <= 0) continue;
+            if (k[i].popup || k[i].astray || wx >= u->lw || wy >= u->lh || wx + k[i].w <= 0 || wy + k[i].h <= 0) continue;
             int64_t r[4] = { wx, wy, k[i].w, k[i].h };
             memcpy(out + count++ * 4, r, sizeof r);
         }
@@ -1299,6 +1320,105 @@ static int awin_kwin(AWin *out, int max) {
 
 static const char *base_name(const char *p) { const char *s = p ? strrchr(p, '/') : NULL; return s ? s + 1 : p; }
 
+// GNOME, with Redeye's extension. What the last list came with: a number that changes with everything that
+// moves on the screen, for how long nothing has, and whether GNOME shows pictures of windows itself.
+static struct { int here; double serial, quiet; int pictures; uint64_t look; } g_shell;
+double rl_shell_unit(int i) { return g_pixel_layout && i >= 0 && i < rl_nout && rl_out[i].int_scale > 1 ? rl_out[i].int_scale : 1; }
+static void app_name(char *app, size_t cap);
+static int excluded_app(const char *app);
+// A number that has to be there: null is what JavaScript makes of a place that GNOME does not know.
+static double shell_num(const char *obj, const char *key) {
+    const char *v = js_get(obj, key);
+    while (v && isspace((unsigned char)*v)) v++;
+    return v && (*v == '-' || isdigit((unsigned char)*v)) ? js_num(v, NAN) : NAN;
+}
+static int awin_shell(AWin *out, int max, int titles) {
+    g_shell.here = 0;
+    char *j = rl_shell_state(titles);
+    if (!j) return -1;
+    const char *list = js_get(j, "windows"), *c;
+    g_shell.serial = js_num(js_get(j, "serial"), 0);
+    g_shell.quiet = js_num(js_get(j, "quiet"), 0);
+    g_shell.pictures = !js_get(j, "pictures") || js_true(js_get(j, "pictures"));
+    // And what it said of them: GNOME 46 can draw a window in another size without telling anybody.
+    g_shell.look = 1469598103934665603ull;
+    for (const char *p = list; p && *p; p++) g_shell.look = (g_shell.look ^ (uint8_t)*p) * 1099511628211ull;
+    int n = list && g_shell.serial > 0 ? 0 : -1;
+    for (int i = 0; n >= 0 && (c = js_at(list, i)); i++) {
+        AWin w = { .sure = 1, .order = i };
+        w.id = (uint32_t)js_num(js_get(c, "id"), 0);
+        js_text(js_get(c, "title"), w.title, sizeof w.title);
+        w.popup = js_true(js_get(c, "popup"));
+        w.astray = js_true(js_get(c, "astray"));
+        // An app has several names here. One of them on the never list is enough.
+        const char *apps = js_get(c, "apps"), *a;
+        for (int k = 0; apps && (a = js_at(apps, k)); k++) {
+            char name[sizeof w.app];
+            js_text(a, name, sizeof name);
+            app_name(name, sizeof name);
+            if (k == 0 || excluded_app(name)) snprintf(w.app, sizeof w.app, "%s", name);
+            if (excluded_app(name)) break;
+        }
+        double x = shell_num(c, "x"), y = shell_num(c, "y"), ww = shell_num(c, "w"), wh = shell_num(c, "h");
+        if (!w.id || isnan(x + y + ww + wh)) { n = -1; break; }
+        // GNOME can lay displays out in pixels, where a point is not the same everywhere: there a window
+        // on two displays is one entry for each. The first, the one listed, is where most of it is.
+        int first = n, best = -1;
+        double most = 0;
+        for (int u = 0; u < rl_nout; u++) {
+            double s = rl_shell_unit(u), ox = rl_out[u].lx, oy = rl_out[u].ly;
+            double iw = fmin(x + ww, ox + rl_out[u].lw * s) - fmax(x, ox), ih = fmin(y + wh, oy + rl_out[u].lh * s) - fmax(y, oy);
+            if (iw <= 0 || ih <= 0) continue;
+            if (n == max) { n = -1; break; }   // more than can be handled: then none are known
+            w.x = (int64_t)floor(ox + (x - ox) / s); w.y = (int64_t)floor(oy + (y - oy) / s);
+            w.w = (int64_t)ceil(ww / s); w.h = (int64_t)ceil(wh / s);
+            if (iw * ih > most) { most = iw * ih; best = n; }
+            out[n++] = w;
+            if (!g_pixel_layout) break;
+        }
+        // Shown somewhere else than where it is: that it has no place on a display says nothing.
+        if (n == first && w.astray) {
+            if (n == max) { n = -1; break; }
+            w.popup = 1;
+            out[n++] = w;
+            best = first;
+        }
+        for (int k = first; n >= 0 && k < n; k++) if (k != best) out[k].popup = 1;
+    }
+    free(j);
+    if (n >= 0) g_shell.here = 1;
+    return n;
+}
+int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]) {
+    char *j = rl_shell_state(0);
+    if (!j) return 0;
+    for (int u = 0; u < rl_nout; u++) {
+        out[u] = (RlRoom){ 0, 0, (int)rl_out[u].lw, (int)rl_out[u].lh };
+        const char *list = js_get(j, "monitors"), *c;
+        for (int i = 0; list && (c = js_at(list, i)); i++) {
+            double x = js_num(js_get(c, "x"), -1e9), y = js_num(js_get(c, "y"), -1e9), s = rl_shell_unit(u);
+            if (fabs(x - rl_out[u].lx) > 1 || fabs(y - rl_out[u].ly) > 1) continue;
+            const char *k = js_get(c, "work");
+            double w = js_num(js_get(k, "w"), 0), h = js_num(js_get(k, "h"), 0);
+            if (w > 0 && h > 0) out[u] = (RlRoom){ (int)((js_num(js_get(k, "x"), x) - x) / s), (int)((js_num(js_get(k, "y"), y) - y) / s), (int)(w / s), (int)(h / s) };
+        }
+    }
+    free(j);
+    return 1;
+}
+// Before a picture that has to leave apps out: waits until nothing has moved for a moment (GNOME slides
+// and fades windows for a quarter of a second). The number to compare afterwards; 0 without the extension.
+#define STILL_MS 600
+static double shell_settle(void) {
+    static AWin w[MAX_AWIN];
+    for (uint64_t end = rl_now() + 4000; awin_shell(w, MAX_AWIN, 0) >= 0;) {
+        if (g_shell.quiet >= STILL_MS) { g_look = g_shell.look; return g_shell.serial; }
+        if (rl_now() >= end) return -1;
+        pump_for((int)(STILL_MS - g_shell.quiet) + 10);
+    }
+    return 0;
+}
+
 // Whether the session is locked: Hyprland says so itself; elsewhere a screen locker running on
 // this Wayland display means it is, and GNOME and KDE are asked.
 static int session_locked(void) {
@@ -1419,7 +1539,8 @@ static void app_name(char *app, size_t cap) {
 }
 
 // Ordinary windows on screen, front to back, in global points. -1 when this compositor does not
-// tell us about windows (GNOME never does).
+// tell us about windows (GNOME without Redeye's extension).
+static int g_titles;             // the list is for `redeye agent windows`
 static int all_windows(AWin *out, int max) {
     int n = -1;
     char *tree = sway_tree();
@@ -1429,6 +1550,7 @@ static int all_windows(AWin *out, int max) {
         free(tree);
     } else n = awin_hyprland(out, max);
     if (n < 0 && !g_screencopy) n = awin_kwin(out, max);
+    if (n < 0 && !g_screencopy) n = awin_shell(out, max, g_titles);
     // Only what is on a display: a scrolling layout keeps windows beside the screen.
     int kept = 0;
     for (int i = 0; i < n; i++) {
@@ -1440,7 +1562,8 @@ static int all_windows(AWin *out, int max) {
             if (x1 - x0 > -4 && y1 - y0 > -4) on = 1;   // its border may still show
             if (x1 - x0 >= 40 && y1 - y0 >= 40) enough = 1;
         }
-        if (!enough || !out[i].id) out[i].popup = 1;
+        if (!enough || !out[i].id) out[i].popup = 1;   // too little to name or pick, but still to be blacked out
+        if (out[i].sure) on = 1;
         if (on) out[kept++] = out[i];
     }
     if (n > 0) n = kept;
@@ -1481,10 +1604,20 @@ static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, i
     if (g_nexcl == 0) return 0;
     static AWin wins[MAX_AWIN];
     int n = all_windows(wins, MAX_AWIN);
-    if (n < 0 || n >= MAX_AWIN) return 1;
+    if (n < 0) return 1;
+    // On GNOME the list has to be the one of the moment the picture was taken.
+    int shell = !g_screencopy && g_shell.here;
+    if (shell && (g_still <= 0 || g_shell.serial != g_still || g_shell.look != g_look || g_shell.pictures)) {
+        if (dbg()) fprintf(stderr, "redeye: the windows moved while the picture was taken\n");
+        return 1;
+    }
     double sx = (double)pw / (double)w, sy = (double)ph / (double)h;
     for (int i = 0; i < n; i++) {
         if (!kept_back(&wins[i])) continue;
+        if (wins[i].astray) {
+            if (dbg()) fprintf(stderr, "redeye: a window of %s is not where the desktop says\n", wins[i].app[0] ? wins[i].app : "an unknown app");
+            return 1;
+        }
         // A little wider than the window, for its border and rounding.
         int64_t x0 = (int64_t)floor((double)(wins[i].x - 4 - x) * sx), y0 = (int64_t)floor((double)(wins[i].y - 4 - y) * sy);
         int64_t x1 = (int64_t)ceil((double)(wins[i].x + wins[i].w + 4 - x) * sx), y1 = (int64_t)ceil((double)(wins[i].y + wins[i].h + 4 - y) * sy);
@@ -1505,7 +1638,9 @@ static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, i
 int64_t redeye_window_list(uint8_t *out, size_t cap) {
     if (ensure()) return 0;
     static AWin wins[MAX_AWIN];
+    g_titles = 1;
     int n = all_windows(wins, MAX_AWIN);
+    g_titles = 0;
     size_t at = 0;
     for (int i = 0; i < n; i++) {
         if (wins[i].popup || (g_nexcl > 0 && !wins[i].app[0])) continue;
@@ -1607,7 +1742,7 @@ static void plain_bounds(void *d, struct xdg_toplevel *t, int32_t w, int32_t h) 
 static void plain_caps(void *d, struct xdg_toplevel *t, struct wl_array *caps) { (void)d; (void)t; (void)caps; }
 static const struct xdg_toplevel_listener plain_top_listener = { plain_size, plain_closed, plain_bounds, plain_caps };
 
-void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
+void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full, int quiet,
                    void (*sized)(RlPlain *p, int w, int h), void (*closed)(RlPlain *p)) {
     *p = (RlPlain){ .w = w, .h = h, .sized = sized, .closed = closed };
     p->xs = xdg_wm_base_get_xdg_surface(rl_wm_base, surf);
@@ -1618,9 +1753,14 @@ void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w
     xdg_toplevel_set_app_id(p->top, "org.arenzana.redeye");
     if (full) xdg_toplevel_set_fullscreen(p->top, full);
     else { xdg_toplevel_set_min_size(p->top, w, h); xdg_toplevel_set_max_size(p->top, w, h); }
-    const char *token = rl_activation && rl_layer_shell == NULL ? rl_activation_token() : NULL;
+    const char *token = rl_activation && rl_layer_shell == NULL && !quiet ? rl_activation_token() : NULL;
     if (token) xdg_activation_v1_activate(rl_activation, token, surf);
     wl_surface_commit(surf);   // without a buffer: asks for the first configure
+}
+void rl_plain_size(RlPlain *p, int w, int h) {
+    p->w = w; p->h = h;
+    xdg_toplevel_set_max_size(p->top, w, h);
+    xdg_toplevel_set_min_size(p->top, w, h);
 }
 void rl_plain_close(RlPlain *p) {
     if (p->top) xdg_toplevel_destroy(p->top);
@@ -2442,6 +2582,14 @@ int rl_only_one(const char *what) {
     return taken ? -1 : -2;
 }
 static int g_pick_lock = -1;
+// On GNOME the extension keeps the app's previews above everything, the picker too: they are away for as
+// long as it is open.
+static int g_pick_held;
+static void pick_hold(int on) {
+    if (on == g_pick_held) return;
+    g_pick_held = on;
+    if (on) rl_previews_hide(); else rl_previews_back();
+}
 
 // Opens the overlay on display `index`, showing the given RGBA frame. 0 ok, 1 no such display,
 // 2 the compositor never showed it, 3 bad frame or no memory, 4 another pick is already open.
@@ -2452,6 +2600,7 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     memset(&ov, 0, sizeof ov);
     g_pick_lock = rl_only_one("pick");
     if (g_pick_lock == -1) return 4;
+    if (!rl_layer_shell && rl_shell_here() == 1) pick_hold(1);
     ov.out = &rl_out[index];
     ov.pw = pw; ov.ph = ph;
     ov.lw = ov.out->lw; ov.lh = ov.out->lh;
@@ -2484,7 +2633,7 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     rl_last_output = (int)index;
 
     if (ov.layer) wl_surface_commit(ov.surf);   // the first commit, without a buffer, asks for a configure
-    else rl_plain_open(&ov.plain, ov.surf, "Redeye", ov.lw, ov.lh, ov.out->out, ov_sized, ov_closed);
+    else rl_plain_open(&ov.plain, ov.surf, "Redeye", ov.lw, ov.lh, ov.out->out, 0, ov_sized, ov_closed);
     ov.open = 1;
     for (int i = 0; i < 100 && !ov.configured && !ov.closed; i++) {
         if (pump(50) < 0) break;
@@ -2538,7 +2687,8 @@ void redeye_overlay_event(RedeyeEvent *ev) {
             return;
         }
         // The compositor took the surface away (output unplugged) or the connection died: cancel.
-        if (ov.closed || rl_pick_wait() < 0) { ev->kind = EV_KEY; ev->key = KEY_ESCAPE; return; }
+        if (g_pick_held) { rl_previews_hide(); rl_previews_back(); }   // the app forgets it after a while
+        if (ov.closed || rl_pick_wait(g_pick_held ? 3000 : -1) < 0) { ev->kind = EV_KEY; ev->key = KEY_ESCAPE; return; }
     }
 }
 
@@ -2573,6 +2723,7 @@ void rl_vanish(struct wl_surface *surf, struct wp_viewport *view) {
 
 void redeye_overlay_close(void) {
     if (g_pick_lock >= 0) { close(g_pick_lock); g_pick_lock = -1; }
+    pick_hold(0);
     if (!ov.open) { free(ov.frame_px); memset(&ov, 0, sizeof ov); return; }
     if (ov.layer && ov.configured && !ov.closed) { ov.configured = 0; rl_vanish(ov.surf, ov.viewport); }
     if (ov.frame_cb) wl_callback_destroy(ov.frame_cb);

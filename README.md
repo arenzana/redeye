@@ -13,8 +13,9 @@ macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 > Redeye is a menu bar (tray) app: it freezes the screen and lets you drag an area, click a window
 > or take the whole display, then copies or saves the shot and leaves a preview in the corner. On
 > Hyprland and sway the shortcut is a line in the compositor's config. There is a mark-up editor,
-> a screenshot history and scrolling capture. Not on GNOME: scrolling capture, and agent requests while the never list has
-> any app on it. [Why](packaging/linux/README.md#gnome-and-kde-plasma).
+> a screenshot history and scrolling capture. On GNOME, scrolling capture, picking a window and agent
+> requests with a never list need Redeye's GNOME extension, a switch in Settings.
+> [Why](docs/GNOME-EXTENSION.md).
 
 ## Why
 
@@ -127,7 +128,8 @@ the setting off deletes them.
 The picker says it is a scrolling capture. Drag an area and scroll it yourself at a calm pace; Redeye
 joins what passes through, and a panel beside the area shows the picture as it grows and how tall it
 is. The panel is never in the shot. On Linux, with no room beside the area and no second display, it
-is a small bar without the preview, and GNOME cannot do it at all. Headers and footers that stay put appear once. If you go too fast it says so:
+is a small bar without the preview. GNOME needs [Redeye's extension](docs/GNOME-EXTENSION.md) for it.
+Headers and footers that stay put appear once. If you go too fast it says so:
 scroll back a little and it picks up again. Done keeps the shot, Cancel drops it, and so does Esc,
 except on Linux, where Esc still goes to the app you scroll. The limit is 30,000 pixels.
 

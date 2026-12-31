@@ -298,7 +298,7 @@ int32_t redeye_canvas_open(uint32_t kind, const uint8_t *title, size_t n, uint32
     if (cv.bar && !rl_layer_shell) {
         // A window as wide as fits; the desktop puts it where it puts windows.
         cv.want_w = o->lw - 40;
-        rl_plain_open(&cv.plain, cv.surf, cv.title, cv.want_w, cv.want_h, NULL, plain_sized, plain_closed);
+        rl_plain_open(&cv.plain, cv.surf, cv.title, cv.want_w, cv.want_h, NULL, 0, plain_sized, plain_closed);
     } else if (cv.bar) {
         cv.want_w = o->lw;
         // When the compositor does not say where the pointer is, it picks the display in use.

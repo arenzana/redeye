@@ -83,6 +83,7 @@ anything that captures.
 - **Never list** (`agents_never` in config.toml; default 1Password, Bitwarden, Keychain Access,
   Passwords): those apps are not in `windows`, are refused by name with `never_list`, and are
   left out of the picture itself when the agent asks the person to pick or takes a whole screen.
+  On GNOME that needs [Redeye's extension](GNOME-EXTENSION.md); without it such requests are refused.
 - Agent shots go to a file for the agent. They are never put on the clipboard.
 - While the screen is locked, agents get nothing: `session_locked`, exit code 1.
 - `redeye area` and `redeye capture` with the agent flags follow the same rules.

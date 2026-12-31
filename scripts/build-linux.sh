@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds ./redeye on Linux (Wayland). Needs Blood (https://blood-lang.org), a C compiler, and the
 # development files for wayland-client, wayland-cursor, xkbcommon, cairo, pango, libsystemd and
-# libpipewire (its headers only: the library is loaded at run time, for scrolling capture on KDE).
+# libpipewire (its headers only: the library is loaded at run time, for scrolling capture on KDE and GNOME).
 # Nothing to add for self-update: libcurl is loaded at run time, only by a copy that updates itself.
 #
 #   scripts/build-linux.sh              build

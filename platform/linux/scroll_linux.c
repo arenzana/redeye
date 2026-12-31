@@ -1,5 +1,5 @@
 // Scrolling capture on Linux: a thin frame around the area and a panel beside it that the core paints
-// (src/scroll.blood), both layer-shell surfaces. The frame lets clicks and scrolling through. Wayland has no way to leave a
+// (src/scroll.blood), both layer-shell surfaces, or on GNOME windows that Redeye's extension places. The frame lets clicks and scrolling through. Wayland has no way to leave a
 // surface out of a screen copy, so both stay outside the area; see `inside` for when they cannot.
 // There is no Esc: Wayland gives keys to the app in front, and taking them would stop the person
 // from scrolling with the keyboard.
@@ -20,16 +20,18 @@
 #define GAP 12
 #define STRIP (BAR_H + 2 * 8)     // what the bar takes from the area when it has to be inside
 
-typedef struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; struct wp_viewport *view; int w, h, configured; } Panel;
+typedef struct { struct wl_surface *surf; struct zwlr_layer_surface_v1 *layer; RlPlain plain; struct wp_viewport *view; int w, h, configured; } Panel;
 
 static struct {
     int open, out, bar_out;
     int full, px, py;             // the panel with the picture, not the small bar; where it is
     int64_t x, y, w, h;           // the area, in points of its display
+    int fx, fy;                   // where the frame's surface starts on that display
     // No room for the bar around the area, on any display: it sits on the area's bottom edge, and
     // the frames leave that strip out. The last frame, after the bar is gone, takes the area's
     // bottom instead of its top, so what the strip hid is still joined on.
     int inside, last;
+    RlRoom room;                  // what the panel can use of its display
     int growing;                  // a new size was asked for: nothing is drawn until the core has painted it
     Panel frame, bar;
     uint8_t *pic;                 // what the core painted last, for a surface that is configured late
@@ -74,7 +76,7 @@ static void frame_paint(cairo_t *cr) {
     // Two points wide, and a point clear of the area so that rounding cannot put it in a frame.
     cairo_set_source_rgb(cr, 1, 0x5A / 255.0, 0x5F / 255.0);
     cairo_set_line_width(cr, 2);
-    cairo_rectangle(cr, (double)sc.x - 2, (double)sc.y - 2, (double)sc.w + 4, (double)sc.h + 4);
+    cairo_rectangle(cr, (double)(sc.x - sc.fx) - 2, (double)(sc.y - sc.fy) - 2, (double)sc.w + 4, (double)sc.h + 4);
     cairo_stroke(cr);
 }
 static void panel_draw(Panel *p) {
@@ -104,6 +106,13 @@ static void configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial,
     p->configured = 1;
     panel_draw(p);
 }
+static void plain_sized(RlPlain *plain, int w, int h) {
+    (void)w; (void)h;
+    Panel *p = plain == &sc.bar.plain ? &sc.bar : &sc.frame;
+    p->configured = 1;
+    panel_draw(p);
+}
+static void plain_closed(RlPlain *plain) { if (plain == &sc.bar.plain) push(IN_CLOSE, 0, 0); }
 static void closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)l; if (d == &sc.bar) push(IN_CLOSE, 0, 0); }
 static const struct zwlr_layer_surface_v1_listener listener = { configure, closed };
 
@@ -118,31 +127,51 @@ static void pointer(void *ud, int kind, double x, double y, uint32_t button, uin
 static void panel_open(Panel *p, int out, const char *name) {
     p->surf = wl_compositor_create_surface(rl_comp);
     if (rl_viewporter) p->view = wp_viewporter_get_viewport(rl_viewporter, p->surf);
+    if (!rl_layer_shell) return;
     p->layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, p->surf, rl_out[out].out, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, name);
     zwlr_layer_surface_v1_add_listener(p->layer, &listener, p);
     zwlr_layer_surface_v1_set_exclusive_zone(p->layer, -1);   // positions count from the display's edge
     zwlr_layer_surface_v1_set_keyboard_interactivity(p->layer, 0);
+}
+// On GNOME: the extension is asked for the place, then the window is made, known by its title.
+static int g_run;
+static int panel_put(const Panel *p, int out, int x, int y) {
+    char title[48];
+    snprintf(title, sizeof title, "Redeye scrolling %s %d", p == &sc.bar ? "panel" : "frame", g_run);
+    return rl_shell_place(title, out, x, y);
+}
+static int panel_window(Panel *p, int out, int x, int y) {
+    if (!panel_put(p, out, x, y)) return 0;
+    char title[48];
+    snprintf(title, sizeof title, "Redeye scrolling %s %d", p == &sc.bar ? "panel" : "frame", g_run);
+    rl_plain_open(&p->plain, p->surf, title, p->w, p->h, NULL, 1, plain_sized, plain_closed);
+    return 1;
 }
 static void panel_close(Panel *p) {
     if (!p->surf) return;
     rl_input_remove(p->surf);
     if (p->configured) { p->configured = 0; rl_vanish(p->surf, p->view); }
     if (p->view) wp_viewport_destroy(p->view);
-    zwlr_layer_surface_v1_destroy(p->layer);
+    if (p->layer) zwlr_layer_surface_v1_destroy(p->layer);
+    rl_plain_close(&p->plain);
     wl_surface_destroy(p->surf);
     memset(p, 0, sizeof *p);
 }
 static void settle(int ms) { for (uint64_t end = rl_now() + (uint64_t)ms, t; (t = rl_now()) < end;) if (rl_pump((int)(end - t)) < 0) break; }
 
 // The frame and the panel have to stay clear of the area, and without layer-shell (GNOME) no program
-// can say where its windows go. Asked first, so that nobody grants a permission for nothing.
+// can say where its windows go, unless Redeye's extension is there. Asked first, so that nobody grants a permission for nothing.
 int32_t redeye_scroll_ready(void) {
     static int held = -2;
     if (redeye_script_active() || rl_ensure()) return 0;
-    if (rl_layer_shell) {
+    if (rl_layer_shell || rl_shell_here() == 1) {
         if (held < 0) held = rl_only_one("scroll");
         if (held != -1) return 0;
         rl_tell("Scrolling capture is already running");
+        return 1;
+    }
+    if (rl_ext_state(NULL) != RL_EXT_NONE) {
+        rl_tell("Scrolling capture needs Redeye's GNOME extension. The switch is in Redeye's Settings.");
         return 1;
     }
     rl_tell("Scrolling capture does not work on this desktop: it lets no app place its windows beside the area");
@@ -161,7 +190,11 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
         g_fixed_full = !small;
         return small ? 2 : 1;
     }
-    if (rl_ensure() || !rl_layer_shell || index >= (uint32_t)rl_nout) return 0;
+    if (rl_ensure() || index >= (uint32_t)rl_nout) return 0;
+    // What GNOME's panels leave free: they are in front of ordinary windows. Elsewhere all of it.
+    RlRoom room[RL_MAX_OUTPUTS];
+    for (int i = 0; i < rl_nout; i++) room[i] = (RlRoom){ 0, 0, (int)rl_out[i].lw, (int)rl_out[i].lh };
+    if (!rl_layer_shell && !rl_shell_rooms(room)) return 0;
     // For all of it, not only for each frame: they would flicker.
     if (!sc_held) { sc_held = 1; rl_previews_hide(); }
     if (!rl_screen_copy()) {
@@ -174,50 +207,65 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     // The panel cannot be left out of a screen copy, so it never covers the area: beside it, else on
     // another display. Without either, the small bar: under the area, above it, or on its bottom edge.
     RlOutput *o = &rl_out[index];
+    const RlRoom *r = &room[index];
     int full = 1;
-    int64_t pw = fw, ph = (int64_t)fh < o->lh - 16 ? (int64_t)fh : o->lh - 16, px, py = y;
-    if (x + w + GAP + pw + 4 <= o->lw) px = x + w + GAP;
-    else if (x - GAP - pw >= 4) px = x - GAP - pw;
+    int64_t pw = fw, ph = (int64_t)fh < r->h - 16 ? (int64_t)fh : r->h - 16, px, py = y;
+    if (x + w + GAP + pw + 4 <= r->x + r->w) px = x + w + GAP;
+    else if (x - GAP - pw >= r->x + 4) px = x - GAP - pw;
     else if (rl_nout > 1) {
         sc.bar_out = index == 0 ? 1 : 0;
-        if (ph > rl_out[sc.bar_out].lh - 16) ph = rl_out[sc.bar_out].lh - 16;
-        px = rl_out[sc.bar_out].lw / 2 - pw / 2; py = rl_out[sc.bar_out].lh / 2 - ph / 2;
+        r = &room[sc.bar_out];
+        if (ph > r->h - 16) ph = r->h - 16;
+        px = r->x + r->w / 2 - pw / 2; py = r->y + r->h / 2 - ph / 2;
     } else {
         full = 0;
         pw = bw; ph = BAR_H;
         px = x + w / 2 - pw / 2; py = y + h + GAP;
-        if (py + ph + 4 > o->lh) py = y - GAP - ph;
-        if (py < 4) {
+        if (py + ph + 4 > r->y + r->h) py = y - GAP - ph;
+        if (py < r->y + 4) {
             if (h <= STRIP * 3) { unhold(); rl_cast_close(); return 0; }
             sc.inside = 1; py = y + h - ph - 8;
         }
     }
-    RlOutput *po = &rl_out[sc.bar_out];
-    if (px + pw + 4 > po->lw) px = po->lw - pw - 4;
-    if (px < 4) px = 4;
-    if (py + ph + 8 > po->lh && !sc.inside) py = po->lh - ph - 8;
-    if (py < 4) py = 4;
+    if (px + pw + 4 > r->x + r->w) px = r->x + r->w - pw - 4;
+    if (px < r->x + 4) px = r->x + 4;
+    if (py + ph + 8 > r->y + r->h && !sc.inside) py = r->y + r->h - ph - 8;
+    if (py < r->y + 4) py = r->y + 4;
     sc.bar.w = (int)pw; sc.bar.h = (int)ph;
     sc.full = full; sc.px = (int)px; sc.py = (int)py;
 
     panel_open(&sc.frame, (int)index, "redeye-scroll-frame");
-    zwlr_layer_surface_v1_set_anchor(sc.frame.layer, 15);
     struct wl_region *none = wl_compositor_create_region(rl_comp);
     wl_surface_set_input_region(sc.frame.surf, none);
     wl_region_destroy(none);
-    sc.frame.w = o->lw; sc.frame.h = o->lh;
-    wl_surface_commit(sc.frame.surf);
+    int placed = 1;
+    if (rl_layer_shell) {
+        zwlr_layer_surface_v1_set_anchor(sc.frame.layer, 15);
+        sc.frame.w = o->lw; sc.frame.h = o->lh;
+        wl_surface_commit(sc.frame.surf);
+    } else {
+        // Only as large as the lines need, and clear of GNOME's panels, which it would be pushed away from.
+        const RlRoom *q = &room[index];
+        int64_t l = x - 4 > q->x ? x - 4 : q->x, t = y - 4 > q->y ? y - 4 : q->y;
+        int64_t e = x + w + 4 < q->x + q->w ? x + w + 4 : q->x + q->w, b = y + h + 4 < q->y + q->h ? y + h + 4 : q->y + q->h;
+        sc.fx = (int)l; sc.fy = (int)t; sc.frame.w = (int)(e - l); sc.frame.h = (int)(b - t);
+        g_run++;
+        if (e > l && b > t) placed = panel_window(&sc.frame, (int)index, sc.fx, sc.fy);
+    }
 
     panel_open(&sc.bar, sc.bar_out, "redeye-scroll-panel");
-    zwlr_layer_surface_v1_set_size(sc.bar.layer, (uint32_t)pw, (uint32_t)ph);
-    zwlr_layer_surface_v1_set_anchor(sc.bar.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-    zwlr_layer_surface_v1_set_margin(sc.bar.layer, (int32_t)py, 0, 0, (int32_t)px);
     rl_input_add(sc.bar.surf, pointer, NULL, NULL, "default");
-    wl_surface_commit(sc.bar.surf);
+    if (rl_layer_shell) {
+        zwlr_layer_surface_v1_set_size(sc.bar.layer, (uint32_t)pw, (uint32_t)ph);
+        zwlr_layer_surface_v1_set_anchor(sc.bar.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+        zwlr_layer_surface_v1_set_margin(sc.bar.layer, (int32_t)py, 0, 0, (int32_t)px);
+        wl_surface_commit(sc.bar.surf);
+    } else placed = placed && panel_window(&sc.bar, sc.bar_out, sc.px, sc.py);
+    sc.room = room[sc.bar_out];
     sc.open = 1;
     // The picker may still be fading out (Hyprland animates layers): it must not be in the first frame.
     settle(450);
-    if (!sc.bar.configured) { redeye_scroll_close(); return 0; }
+    if (!placed || !sc.bar.configured) { redeye_scroll_close(); return 0; }
     return full ? 1 : 2;
 }
 
@@ -242,14 +290,16 @@ void redeye_scroll_grow(uint32_t h) {
         return;
     }
     if (!sc.full || !sc.bar.surf || !sc.bar.configured) return;
-    int64_t room = rl_out[sc.bar_out].lh, ph = (int64_t)h < room - 16 ? (int64_t)h : room - 16;
+    int64_t end_y = sc.room.y + sc.room.h, ph = (int64_t)h < sc.room.h - 16 ? (int64_t)h : sc.room.h - 16;
     if (ph <= sc.bar.h) return;
     int64_t py = sc.py;
-    if (py + ph + 8 > room) py = room - ph - 8;
-    if (py < 4) py = 4;
+    if (py + ph + 8 > end_y) py = end_y - ph - 8;
+    if (py < sc.room.y + 4) py = sc.room.y + 4;
+    if (!rl_layer_shell && py != sc.py && !panel_put(&sc.bar, sc.bar_out, sc.px, (int)py)) return;
     sc.py = (int)py;
     // The old picture stays up until the core has painted the new size.
     free(sc.pic); sc.pic = NULL; sc.pic_w = sc.pic_h = 0;
+    if (!rl_layer_shell) { sc.bar.h = (int)ph; rl_plain_size(&sc.bar.plain, sc.bar.w, sc.bar.h); return; }
     sc.growing = 1;
     zwlr_layer_surface_v1_set_size(sc.bar.layer, (uint32_t)sc.bar.w, (uint32_t)ph);
     zwlr_layer_surface_v1_set_margin(sc.bar.layer, (int32_t)py, 0, 0, sc.px);

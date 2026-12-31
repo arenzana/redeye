@@ -47,7 +47,7 @@ int rl_send_all(int fd, const void *data, size_t len);   // to another app; 0 wh
 void rl_vanish(struct wl_surface *surf, struct wp_viewport *view);   // clear, and shown so
 int rl_only_one(const char *what);   // see host_linux.c
 int rl_picking(void);            // the capture overlay is open
-int rl_pick_wait(void);          // waits for the next event during a pick; -1 to give it up
+int rl_pick_wait(int ms);          // waits for the next event during a pick; -1 to give it up
 int rl_debug(void);
 
 struct _PangoLayout;
@@ -108,10 +108,35 @@ int rl_portal_shot(struct _cairo_surface **out);
 void rl_tell(const char *english);     // says why something could not be done, in the person's language
 char *rl_kwin_state(void);
 int rl_desk_locked(void);
+// Redeye's GNOME Shell extension (shell_linux.c). Coordinates there are GNOME's: points, or pixels where
+// it lays the displays out in pixels; `rl_shell_unit` is how many of them make a point on a display.
+char *rl_shell_state(int titles);
+int rl_shell_here(void);
+const char *rl_shell_version(void);
+int rl_shell_place(const char *title, int output, int x, int y);
+double rl_shell_unit(int output);
+// What GNOME's panels leave free of each display, in points from its top left. 1 when the extension is there.
+typedef struct { int x, y, w, h; } RlRoom;
+int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]);
+// Whether the person turned that extension on, and turning it on and off (extension_linux.c).
+enum {
+    RL_EXT_NONE,         // this is not GNOME
+    RL_EXT_OTHER_GNOME,  // not made for the GNOME that runs
+    RL_EXT_OFF,
+    RL_EXT_STOPPED,      // on, but GNOME's switch for all extensions is off
+    RL_EXT_LOG_OUT,      // on, and GNOME runs it from the next login
+    RL_EXT_OLD,          // works, but GNOME still runs the one of another version
+    RL_EXT_ON,
+};
+int rl_ext_state(const char *version);
+int rl_ext_set(int on, const char *version);
+void rl_ext_refresh(const char *version);
 void rl_uri_path(const char *uri, char *out, size_t cap);
 
 // An ordinary window of a fixed size without a title bar, for desktops without layer-shell (GNOME):
-// the desktop decides where it goes. With `full`, a full-screen window on that display. `sized` comes
+// the desktop decides where it goes, unless rl_shell_place was asked before with the same title, which
+// has to be the only one in the process then, and `quiet` given: such a window does not come to the front
+// for the keyboard. With `full`, a full-screen window on that display. `sized` comes
 // with the size whenever it has to be drawn, `closed` when the desktop takes it away.
 struct xdg_surface;
 struct xdg_toplevel;
@@ -123,8 +148,9 @@ struct RlPlain {
     void (*sized)(RlPlain *p, int w, int h);
     void (*closed)(RlPlain *p);
 };
-void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
+void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full, int quiet,
                    void (*sized)(RlPlain *p, int w, int h), void (*closed)(RlPlain *p));
+void rl_plain_size(RlPlain *p, int w, int h);   // from now on; the next picture has to have it
 void rl_plain_close(RlPlain *p);
 // The global shortcut where the desktop hands them out (keys_linux.c).
 void rl_keys_start(const char *spec, const char *label, void (*pressed)(void), void (*changed)(void));

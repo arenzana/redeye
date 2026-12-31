@@ -10,6 +10,10 @@ Then start Redeye from your launcher, or run `~/.local/bin/redeye app`. For a ca
 `~/.local/bin/redeye area` in your compositor; Settings shows the exact line. On GNOME and KDE, use
 Set Shortcut in Settings instead.
 
+On GNOME, "Use Redeye's GNOME extension" in Settings adds scrolling capture, picking a window with a
+click, and agent requests while there is a never list. It is off until you turn it on, and needs you to
+log out and back in once.
+
 Needs a Wayland session (Hyprland, Sway, GNOME or KDE Plasma) and these
 system libraries, which a desktop already has: wayland, libxkbcommon, cairo, pango, glib,
 libsystemd, and glibc 2.38 or newer. Updating itself also uses the system's libcurl and tar.
