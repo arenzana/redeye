@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -260,6 +261,21 @@ static int ensure(void) {
     if (rl_wm_base) xdg_wm_base_add_listener(rl_wm_base, &wm_listener, NULL);
     ok = rl_nout > 0 && rl_comp && rl_shm;
     return ok ? 0 : 1;
+}
+
+// An agent's request goes by the person's settings and by what the person does, not by what the agent put
+// in the environment of the command: another HOME would bring other settings (no asking, no never list), and
+// the variables for tests pick, answer or leave out steps. Runs before anything reads them.
+__attribute__((constructor)) static void agent_environment(int argc, char **argv) {
+    int agent = argc > 1 && !strcmp(argv[1], "agent");
+    for (int i = 1; i < argc && !agent; i++)
+        agent = !strcmp(argv[i], "--agent") || !strcmp(argv[i], "--want") || !strcmp(argv[i], "--reason") || !strcmp(argv[i], "--session");
+    if (!agent) return;
+    struct passwd *me = getpwuid(getuid());
+    if (me && me->pw_dir && me->pw_dir[0] == '/') setenv("HOME", me->pw_dir, 1);
+    static const char *const tests[] = { "REDEYE_SELFTEST", "REDEYE_CAPTURE", "REDEYE_NO_PORTAL", "REDEYE_NO_TOPLEVEL_EXPORT",
+                                         "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG" };
+    for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) unsetenv(tests[i]);
 }
 
 // Wayland has no per-app screen recording grant: always 1 for people. For an agent's request,
@@ -815,9 +831,11 @@ static char *hypr_request(const char *cmd) {
     char dir[256], sig[256] = "";
     snprintf(dir, sizeof dir, "%s/hypr", rt);
     const char *env = getenv("HYPRLAND_INSTANCE_SIGNATURE");
-    if (env && *env) snprintf(sig, sizeof sig, "%s", env);
+    char named[600] = "";
+    if (env && *env) snprintf(named, sizeof named, "%s/%s/.socket.sock", dir, env);
+    if (named[0] && access(named, F_OK) == 0) snprintf(sig, sizeof sig, "%s", env);
     else {
-        // No signature in the environment (ssh, a systemd unit): use the instance if there is one,
+        // No signature in the environment (ssh, a systemd unit), or one of a session that is over: use the instance if there is one,
         // unless this session plainly belongs to another compositor.
         const char *desk = getenv("XDG_CURRENT_DESKTOP");
         if (getenv("SWAYSOCK") || (desk && *desk && !strcasestr(desk, "hyprland"))) return NULL;
@@ -975,9 +993,15 @@ double rl_output_scale(int i) {
     return i >= 0 && redeye_display_info((uint32_t)i, &x, &y, &w, &h, &s) == 0 && s > 0 ? s : 1;
 }
 
+// `popup`: nothing to pick or to list (a menu, a layer, less than 40 points of it on a display), but still
+// something of an app that may be on the never list.
 typedef struct { uint32_t id; char app[128], title[256]; int64_t x, y, w, h; int rank, order, popup; } AWin;
 #define MAX_AWIN 256
 static int all_windows(AWin *out, int max);
+static int excluded_app(const char *app);
+static void app_name(char *app, size_t cap);
+static void js_text(const char *v, char *out, size_t cap);
+static int g_nexcl;
 typedef struct { int64_t x, y, w, h; int rank; int order; } Win;
 static int win_cmp(const void *a, const void *b) {
     const Win *p = a, *q = b;
@@ -1010,8 +1034,9 @@ int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
         if (!u->name[0] && (int)js_num(js_get(mon, "x"), -1) == u->lx && (int)js_num(js_get(mon, "y"), -1) == u->ly) break;
     }
     if (!mon) { free(mons); return 0; }
-    int active = (int)js_num(js_get(js_get(mon, "activeWorkspace"), "id"), 0);
-    int special = (int)js_num(js_get(js_get(mon, "specialWorkspace"), "id"), 0);
+    char active[128], special[128];
+    js_text(js_get(js_get(mon, "activeWorkspace"), "name"), active, sizeof active);
+    js_text(js_get(js_get(mon, "specialWorkspace"), "name"), special, sizeof special);
     free(mons);
 
     char *clients = hypr_request("j/clients");
@@ -1021,9 +1046,10 @@ int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
     const char *c;
     for (int i = 0; (c = js_at(clients, i)) && n < 256; i++) {
         if (!js_true(js_get(c, "mapped")) || js_true(js_get(c, "hidden"))) continue;
-        int ws = (int)js_num(js_get(js_get(c, "workspace"), "id"), 0);
-        int on_special = special != 0 && ws == special;
-        if (ws != active && !on_special) continue;
+        char ws[128];
+        js_text(js_get(js_get(c, "workspace"), "name"), ws, sizeof ws);
+        int on_special = special[0] && !strcmp(ws, special);
+        if (strcmp(ws, active) && !on_special) continue;
         const char *at = js_get(c, "at"), *size = js_get(c, "size");
         Win w = {
             (int64_t)js_num(js_at(at, 0), 0) - u->lx, (int64_t)js_num(js_at(at, 1), 0) - u->ly,
@@ -1120,13 +1146,15 @@ static int awin_cmp(const void *a, const void *b) {
 static int awin_hyprland(AWin *out, int max) {
     char *mons = hypr_request("j/monitors");
     if (!mons) return -1;
-    int shown[64], nshown = 0;
+    // Workspaces by name: a special one has no number in newer versions.
+    char shown[64][128];
+    int nshown = 0;
     const char *mon;
     for (int i = 0; (mon = js_at(mons, i)) && nshown < 62; i++) {
-        int a = (int)js_num(js_get(js_get(mon, "activeWorkspace"), "id"), 0);
-        int s = (int)js_num(js_get(js_get(mon, "specialWorkspace"), "id"), 0);
-        if (a) shown[nshown++] = a;
-        if (s) shown[nshown++] = s;
+        js_text(js_get(js_get(mon, "activeWorkspace"), "name"), shown[nshown], sizeof shown[0]);
+        if (shown[nshown][0]) nshown++;
+        js_text(js_get(js_get(mon, "specialWorkspace"), "name"), shown[nshown], sizeof shown[0]);
+        if (shown[nshown][0]) nshown++;
     }
     char *clients = hypr_request("j/clients");
     if (!clients) { free(mons); return -1; }
@@ -1134,27 +1162,60 @@ static int awin_hyprland(AWin *out, int max) {
     const char *c;
     for (int i = 0; (c = js_at(clients, i)) && n < max; i++) {
         if (!js_true(js_get(c, "mapped")) || js_true(js_get(c, "hidden"))) continue;
-        int ws = (int)js_num(js_get(js_get(c, "workspace"), "id"), 0);
-        int visible = 0, special = ws < 0;
-        for (int k = 0; k < nshown; k++) if (shown[k] == ws) visible = 1;
+        char ws[128];
+        js_text(js_get(js_get(c, "workspace"), "name"), ws, sizeof ws);
+        int visible = 0, special = !strncmp(ws, "special", 7);
+        for (int k = 0; k < nshown; k++) if (!strcmp(shown[k], ws)) visible = 1;
         if (!visible) continue;
         AWin w = {0};
         char addr[40];
         js_text(js_get(c, "address"), addr, sizeof addr);
         w.id = (uint32_t)(strtoull(addr, NULL, 16) & 0xFFFFFFFFu);
-        if (w.id == 0) continue;
         js_text(js_get(c, "class"), w.app, sizeof w.app);
-        if (!w.app[0]) js_text(js_get(c, "initialClass"), w.app, sizeof w.app);
+        // An app can change its class: the never list goes by the first one too.
+        char first[sizeof w.app];
+        js_text(js_get(c, "initialClass"), first, sizeof first);
+        app_name(first, sizeof first);
+        if (first[0] && (!w.app[0] || excluded_app(first))) memcpy(w.app, first, sizeof first);
         js_text(js_get(c, "title"), w.title, sizeof w.title);
         const char *at = js_get(c, "at"), *size = js_get(c, "size");
         w.x = (int64_t)js_num(js_at(at, 0), 0); w.y = (int64_t)js_num(js_at(at, 1), 0);
         w.w = (int64_t)js_num(js_at(size, 0), 0); w.h = (int64_t)js_num(js_at(size, 1), 0);
-        if (w.w < 40 || w.h < 40) continue;
+        if (w.w < 1 || w.h < 1) continue;
         w.rank = special ? 0 : (js_true(js_get(c, "floating")) ? 1 : 2);
         w.order = (int)js_num(js_get(c, "focusHistoryID"), 1000);
         out[n++] = w;
     }
     free(clients);
+    // Layers (launchers, panels, notifications) by their namespace or their program: for the never list only.
+    char *layers = g_nexcl ? hypr_request("j/layers") : NULL;
+    if (g_nexcl && !layers) n = -1;
+    for (int i = 0; layers && (mon = js_at(mons, i)); i++) {
+        char name[128];
+        js_text(js_get(mon, "name"), name, sizeof name);
+        const char *levels = js_get(js_get(layers, name), "levels");
+        for (int k = 0; k < 4; k++) {
+            const char level[2] = { (char)('0' + k), 0 }, *list = js_get(levels, level);
+            for (int j = 0; list && (c = js_at(list, j)) && n < max; j++) {
+                AWin w = { .popup = 1 };
+                js_text(js_get(c, "namespace"), w.app, sizeof w.app);
+                app_name(w.app, sizeof w.app);
+                if (!excluded_app(w.app)) {
+                    char path[64], comm[64] = "";
+                    snprintf(path, sizeof path, "/proc/%d/comm", (int)js_num(js_get(c, "pid"), 0));
+                    FILE *f = fopen(path, "r");
+                    if (f) { if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0; fclose(f); }
+                    app_name(comm, sizeof comm);
+                    if (!excluded_app(comm)) continue;
+                    snprintf(w.app, sizeof w.app, "%s", comm);
+                }
+                w.x = (int64_t)js_num(js_get(c, "x"), 0); w.y = (int64_t)js_num(js_get(c, "y"), 0);
+                w.w = (int64_t)js_num(js_get(c, "w"), 0); w.h = (int64_t)js_num(js_get(c, "h"), 0);
+                out[n++] = w;
+            }
+        }
+    }
+    free(layers);
     free(mons);
     return n;
 }
@@ -1203,7 +1264,7 @@ static void awin_sway_walk(const char *node, AWin *out, int max, int *n, int dep
         w.w = (int64_t)js_num(js_get(r, "width"), 0); w.h = (int64_t)js_num(js_get(r, "height"), 0);
         w.rank = js_str_eq(js_get(node, "type"), "floating_con") ? 1 : 2;
         w.order = js_true(js_get(node, "focused")) ? 0 : 1 + *n;
-        if (w.id && w.w >= 40 && w.h >= 40) out[(*n)++] = w;
+        if (w.w > 0 && w.h > 0) out[(*n)++] = w;
     }
     const char *lists[2] = { js_get(node, "floating_nodes"), js_get(node, "nodes") };
     for (int k = 0; k < 2; k++) {
@@ -1230,22 +1291,22 @@ static int awin_kwin(AWin *out, int max) {
         w.w = (int64_t)ceil(js_num(js_get(c, "w"), 0)); w.h = (int64_t)ceil(js_num(js_get(c, "h"), 0));
         w.popup = js_true(js_get(c, "popup"));
         w.order = i;
-        if (w.id && w.w >= 40 && w.h >= 40) out[n++] = w;
+        if (w.w > 0 && w.h > 0) out[n++] = w;
     }
     free(j);
     return n;
 }
 
+static const char *base_name(const char *p) { const char *s = p ? strrchr(p, '/') : NULL; return s ? s + 1 : p; }
+
 // Whether the session is locked: Hyprland says so itself; elsewhere a screen locker running on
 // this Wayland display means it is, and GNOME and KDE are asked.
 static int session_locked(void) {
     if (!ensure() && !g_screencopy && rl_desk_locked()) return 1;
-    if (getenv("HYPRLAND_INSTANCE_SIGNATURE")) {
-        char *lk = hypr_request("j/locked");
-        if (lk) { int on = js_true(js_get(lk, "locked")); free(lk); return on; }
-    }
+    char *lk = hypr_request("j/locked");
+    if (lk) { int on = js_true(js_get(lk, "locked")); free(lk); return on; }
     static const char *lockers[] = { "swaylock", "hyprlock", "gtklock", "waylock", "swaylock-effects" };
-    const char *mine = getenv("WAYLAND_DISPLAY");
+    const char *mine = base_name(getenv("WAYLAND_DISPLAY"));   // a full path is allowed there
     DIR *d = opendir("/proc");
     if (!d) return 0;
     int locked = 0;
@@ -1271,7 +1332,7 @@ static int session_locked(void) {
         env[n] = 0;
         const char *theirs = NULL;
         for (size_t at = 0; at < n; at += strlen(env + at) + 1)
-            if (!strncmp(env + at, "WAYLAND_DISPLAY=", 16)) theirs = env + at + 16;
+            if (!strncmp(env + at, "WAYLAND_DISPLAY=", 16)) theirs = base_name(env + at + 16);
         locked = mine && theirs ? !strcmp(mine, theirs) : 1;
     }
     closedir(d);
@@ -1371,13 +1432,15 @@ static int all_windows(AWin *out, int max) {
     // Only what is on a display: a scrolling layout keeps windows beside the screen.
     int kept = 0;
     for (int i = 0; i < n; i++) {
-        int on = 0;
-        for (int k = 0; k < rl_nout && !on; k++) {
+        int on = 0, enough = 0;
+        for (int k = 0; k < rl_nout; k++) {
             RlOutput *u = &rl_out[k];
             int64_t x0 = out[i].x > u->lx ? out[i].x : u->lx, x1 = out[i].x + out[i].w < u->lx + u->lw ? out[i].x + out[i].w : u->lx + u->lw;
             int64_t y0 = out[i].y > u->ly ? out[i].y : u->ly, y1 = out[i].y + out[i].h < u->ly + u->lh ? out[i].y + out[i].h : u->ly + u->lh;
-            on = x1 - x0 >= 40 && y1 - y0 >= 40;
+            if (x1 - x0 > -4 && y1 - y0 > -4) on = 1;   // its border may still show
+            if (x1 - x0 >= 40 && y1 - y0 >= 40) enough = 1;
         }
+        if (!enough || !out[i].id) out[i].popup = 1;
         if (on) out[kept++] = out[i];
     }
     if (n > 0) n = kept;
@@ -1388,7 +1451,6 @@ static int all_windows(AWin *out, int max) {
 
 // Apps never to capture, as given by the core (one name per line).
 static char g_excl[64][128];
-static int g_nexcl;
 void redeye_grab_exclude(const uint8_t *names, size_t n) {
     g_agent_run = 1;   // only `redeye agent ...` sets a never list
     g_nexcl = 0;
@@ -1409,6 +1471,8 @@ static const char *never_entry(const char *const *names, int n) {
     return NULL;
 }
 static int excluded_app(const char *app) { return never_entry(&app, 1) != NULL; }
+// Of an app on the never list, or of one that does not say which it is.
+static int kept_back(const AWin *w) { return g_nexcl > 0 && (!w->app[0] || excluded_app(w->app)); }
 
 // Blacks out the windows of excluded apps in a capture of the rectangle x,y,w,h (global points)
 // held in buf as pw x ph RGBA. 0 ok; 1 when exclusions are set but the windows cannot be listed,
@@ -1417,10 +1481,10 @@ static int black_out_excluded(uint8_t *buf, int64_t pw, int64_t ph, int64_t x, i
     if (g_nexcl == 0) return 0;
     static AWin wins[MAX_AWIN];
     int n = all_windows(wins, MAX_AWIN);
-    if (n < 0) return 1;
+    if (n < 0 || n >= MAX_AWIN) return 1;
     double sx = (double)pw / (double)w, sy = (double)ph / (double)h;
     for (int i = 0; i < n; i++) {
-        if (!excluded_app(wins[i].app)) continue;
+        if (!kept_back(&wins[i])) continue;
         // A little wider than the window, for its border and rounding.
         int64_t x0 = (int64_t)floor((double)(wins[i].x - 4 - x) * sx), y0 = (int64_t)floor((double)(wins[i].y - 4 - y) * sy);
         int64_t x1 = (int64_t)ceil((double)(wins[i].x + wins[i].w + 4 - x) * sx), y1 = (int64_t)ceil((double)(wins[i].y + wins[i].h + 4 - y) * sy);
@@ -1444,7 +1508,7 @@ int64_t redeye_window_list(uint8_t *out, size_t cap) {
     int n = all_windows(wins, MAX_AWIN);
     size_t at = 0;
     for (int i = 0; i < n; i++) {
-        if (wins[i].popup) continue;
+        if (wins[i].popup || (g_nexcl > 0 && !wins[i].app[0])) continue;
         char line[512];
         int len = snprintf(line, sizeof line, "%u\t%s\t%s\t%ld\t%ld\t%ld\t%ld\n", wins[i].id, wins[i].app, wins[i].title,
                            (long)wins[i].x, (long)wins[i].y, (long)wins[i].w, (long)wins[i].h);
@@ -1492,8 +1556,8 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
     static AWin wins[MAX_AWIN];
     int n = all_windows(wins, MAX_AWIN);
     AWin *win = NULL;
-    for (int i = 0; i < n && !win; i++) if (wins[i].id == id) win = &wins[i];
-    if (!win || excluded_app(win->app)) return 5;
+    for (int i = 0; i < n && !win; i++) if (wins[i].id == id && !wins[i].popup) win = &wins[i];
+    if (!win || kept_back(win)) return 5;
     int64_t mx = win->x + win->w / 2, my = win->y + win->h / 2;
     for (int i = 0; i < rl_nout; i++) {
         RlOutput *c = &rl_out[i];
