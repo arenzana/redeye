@@ -1615,7 +1615,17 @@ static int old_app_preview(void) {   // an app from before this can have one, an
     return there;
 }
 static int keep_ask(void) {
-    if (!g_keep && sd_bus_open_user(&g_keep) < 0) { g_keep = NULL; return 1; }   // no bus: no app to reach
+    if (!g_keep && sd_bus_open_user(&g_keep) < 0) {
+        // The address in the environment is wrong, or there is no bus: then where it usually is. An app that
+        // cannot be reached at all may still have previews up.
+        char usual[64];
+        snprintf(usual, sizeof usual, "unix:path=/run/user/%u/bus", (unsigned)getuid());
+        g_keep = NULL;
+        if (sd_bus_new(&g_keep) < 0 || sd_bus_set_address(g_keep, usual) < 0 || sd_bus_set_bus_client(g_keep, 1) < 0 || sd_bus_start(g_keep) < 0) {
+            g_keep = sd_bus_unref(g_keep);
+            return !old_app_preview();
+        }
+    }
     sd_bus_message *m = NULL, *reply = NULL;
     sd_bus_error err = SD_BUS_ERROR_NULL;
     int ok = 0;
@@ -1705,7 +1715,8 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
     thumb_button(t, 1, 12 + fw + 8, mw, T("Mark Up"), ACT_MARKUP, 0);
     thumb_button(t, 2, t->w - 12 - cw, cw, T("Close"), LOCAL_THUMB_CLOSE, 0);
 
-    const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
+    // For the docs (onboarding-shots) only: in the app this would write out every shot the person takes.
+    const char *shot = g_bus ? NULL : getenv("REDEYE_THUMB_SNAPSHOT");
     if (shot) thumb_write_snapshot(t, shot);
     Thumb **more = hidden ? NULL : realloc(g_th, sizeof *g_th * (size_t)(g_nth + 1));
     if (!more) { thumb_free(t); return; }
@@ -1766,18 +1777,18 @@ static void card_size(void) {
 // The last step of an agent request: the shot in the corner with two choices and nothing else
 // (no dragging out, no other buttons). Blocks until the person chooses. 1 = share with the
 // agent, 0 = cancel. Runs in the command's own process, not in the tray app.
-static int32_t ask(Thumb *t);
+static int32_t ask(Thumb *t, int32_t demo);
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
     rl_ensure();
     Thumb *t = thumb_new(png, len);
     if (!t) return 0;
     g_ask = t; g_answer = -1;
-    int32_t answer = ask(t);
+    int32_t answer = ask(t, demo);
     g_ask = NULL;
     thumb_free(t);
     return answer;
 }
-static int32_t ask(Thumb *t) {
+static int32_t ask(Thumb *t, int32_t demo) {
     double sw = button_width(T("Share with Agent")) - 8, cw = button_width(T("Cancel")) - 8;
     t->w = (int)fmax(TH_LEAST, ceil(12 + sw + 16 + cw + 12));
     t->mx = t->my = TH_EDGE;

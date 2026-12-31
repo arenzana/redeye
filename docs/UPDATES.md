@@ -100,6 +100,11 @@ refused with the installed copy byte for byte intact; "Redeye is up to date" whe
 `auto_update = false` kept the timer quiet; a copy under `/usr` said it does not update itself.
 HTTPS with redirects was checked against a real file on GitHub Releases.
 
+Tested (31 Dec 2026) on Hyprland, looking after a shot: 0.3.0 test builds updated to the published
+0.3.1 after the last of three previews was closed, saved, marked up or dragged out, and from a
+compositor shortcut without the app. A server that does not answer holds up no shot: the look is
+given up when somebody wants something and comes back a minute later. No restart while Settings is open.
+
 ## Background
 
 - **macOS:** the author has a Developer ID certificate, and official Mac builds are signed and

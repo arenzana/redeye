@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -260,6 +261,21 @@ static int ensure(void) {
     if (rl_wm_base) xdg_wm_base_add_listener(rl_wm_base, &wm_listener, NULL);
     ok = rl_nout > 0 && rl_comp && rl_shm;
     return ok ? 0 : 1;
+}
+
+// An agent's request goes by the person's settings and by what the person does, not by what the agent put
+// in the environment of the command: another HOME would bring other settings (no asking, no never list), and
+// the variables for tests pick, answer or leave out steps. Runs before anything reads them.
+__attribute__((constructor)) static void agent_environment(int argc, char **argv) {
+    int agent = argc > 1 && !strcmp(argv[1], "agent");
+    for (int i = 1; i < argc && !agent; i++)
+        agent = !strcmp(argv[i], "--agent") || !strcmp(argv[i], "--want") || !strcmp(argv[i], "--reason") || !strcmp(argv[i], "--session");
+    if (!agent) return;
+    struct passwd *me = getpwuid(getuid());
+    if (me && me->pw_dir && me->pw_dir[0] == '/') setenv("HOME", me->pw_dir, 1);
+    static const char *const tests[] = { "REDEYE_SELFTEST", "REDEYE_CAPTURE", "REDEYE_NO_PORTAL", "REDEYE_NO_TOPLEVEL_EXPORT",
+                                         "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG" };
+    for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) unsetenv(tests[i]);
 }
 
 // Wayland has no per-app screen recording grant: always 1 for people. For an agent's request,
@@ -815,9 +831,11 @@ static char *hypr_request(const char *cmd) {
     char dir[256], sig[256] = "";
     snprintf(dir, sizeof dir, "%s/hypr", rt);
     const char *env = getenv("HYPRLAND_INSTANCE_SIGNATURE");
-    if (env && *env) snprintf(sig, sizeof sig, "%s", env);
+    char named[600] = "";
+    if (env && *env) snprintf(named, sizeof named, "%s/%s/.socket.sock", dir, env);
+    if (named[0] && access(named, F_OK) == 0) snprintf(sig, sizeof sig, "%s", env);
     else {
-        // No signature in the environment (ssh, a systemd unit): use the instance if there is one,
+        // No signature in the environment (ssh, a systemd unit), or one of a session that is over: use the instance if there is one,
         // unless this session plainly belongs to another compositor.
         const char *desk = getenv("XDG_CURRENT_DESKTOP");
         if (getenv("SWAYSOCK") || (desk && *desk && !strcasestr(desk, "hyprland"))) return NULL;
@@ -1236,16 +1254,16 @@ static int awin_kwin(AWin *out, int max) {
     return n;
 }
 
+static const char *base_name(const char *p) { const char *s = p ? strrchr(p, '/') : NULL; return s ? s + 1 : p; }
+
 // Whether the session is locked: Hyprland says so itself; elsewhere a screen locker running on
 // this Wayland display means it is, and GNOME and KDE are asked.
 static int session_locked(void) {
     if (!ensure() && !g_screencopy && rl_desk_locked()) return 1;
-    if (getenv("HYPRLAND_INSTANCE_SIGNATURE")) {
-        char *lk = hypr_request("j/locked");
-        if (lk) { int on = js_true(js_get(lk, "locked")); free(lk); return on; }
-    }
+    char *lk = hypr_request("j/locked");
+    if (lk) { int on = js_true(js_get(lk, "locked")); free(lk); return on; }
     static const char *lockers[] = { "swaylock", "hyprlock", "gtklock", "waylock", "swaylock-effects" };
-    const char *mine = getenv("WAYLAND_DISPLAY");
+    const char *mine = base_name(getenv("WAYLAND_DISPLAY"));   // a full path is allowed there
     DIR *d = opendir("/proc");
     if (!d) return 0;
     int locked = 0;
@@ -1271,7 +1289,7 @@ static int session_locked(void) {
         env[n] = 0;
         const char *theirs = NULL;
         for (size_t at = 0; at < n; at += strlen(env + at) + 1)
-            if (!strncmp(env + at, "WAYLAND_DISPLAY=", 16)) theirs = env + at + 16;
+            if (!strncmp(env + at, "WAYLAND_DISPLAY=", 16)) theirs = base_name(env + at + 16);
         locked = mine && theirs ? !strcmp(mine, theirs) : 1;
     }
     closedir(d);
