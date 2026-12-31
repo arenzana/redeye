@@ -26,6 +26,10 @@ const char *redeye_tr(const char *english);
 void rd_pump(DWORD ms);
 void rd_bring_front(HWND w);
 int rd_monitor_rect(uint32_t index, RECT *out);
+int rd_picking(void);                  // the capture overlay is open
+int rd_open_clipboard(void);           // waits a little while another program holds it; 1 when open
+int32_t redeye_tell(const uint8_t *text, size_t n);  // says it where the person sees it; 0: print it
+void rd_show_quietly(HWND w);          // shows a window without taking the keyboard
 
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 

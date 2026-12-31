@@ -117,6 +117,12 @@ void rd_bring_front(HWND w) {
     if (theirs && theirs != mine) AttachThreadInput(mine, theirs, FALSE);
 }
 
+// Not ShowWindow: a program that was started hidden (agents and launchers do that) has its first
+// ShowWindow call overridden, and a question nobody can see is never answered.
+void rd_show_quietly(HWND w) {
+    SetWindowPos(w, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Displays
 // ---------------------------------------------------------------------------------------------
@@ -253,6 +259,15 @@ int WINAPI GdipBitmapUnlockBits(void *bmp, GpBits *bits);
 int WINAPI GdipDisposeImage(void *img);
 #define GP_FORMAT_32_ARGB 0x26200A
 
+// Clipboard managers and remote desktops hold the clipboard for a moment after every change.
+int rd_open_clipboard(void) {
+    for (int i = 0; i < 40; i++) {
+        if (OpenClipboard(NULL)) return 1;
+        Sleep(50);
+    }
+    return 0;
+}
+
 // Builds a CF_DIB block (header + bottom-up BGRA rows) from PNG bytes. NULL on failure.
 static HGLOBAL dib_from_png(const uint8_t *png, size_t len) {
     static ULONG_PTR token;
@@ -302,12 +317,7 @@ int32_t redeye_copy_png(const uint8_t *png, size_t len) {
     if (!dib || !raw) { if (dib) GlobalFree(dib); if (raw) GlobalFree(raw); return 1; }
     memcpy(GlobalLock(raw), png, len);
     GlobalUnlock(raw);
-    int opened = 0;
-    for (int i = 0; i < 10 && !opened; i++) {          // another program may hold it briefly
-        opened = OpenClipboard(NULL);
-        if (!opened) Sleep(30);
-    }
-    if (!opened) { GlobalFree(dib); GlobalFree(raw); return 1; }
+    if (!rd_open_clipboard()) { GlobalFree(dib); GlobalFree(raw); return 1; }
     EmptyClipboard();
     int ok = SetClipboardData(CF_DIB, dib) != NULL;
     if (!ok) GlobalFree(dib);
@@ -397,6 +407,7 @@ int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
 
 static struct {
     HWND wnd;
+    HANDLE turn;                   // held while this is the one picker of the session
     int w, h;                      // size in pixels (window and frame)
     double s;                      // DPI scale for text and chrome
     HDC frame_dc, dim_dc, back_dc;
@@ -406,7 +417,7 @@ static struct {
     RedeyeEvent q[64];
     int q_head, q_len;
     int script_step;
-    int down;
+    int down, right_down;
 } g_ov;
 
 static void ov_push(uint32_t kind, uint32_t key, double x, double y) {
@@ -443,8 +454,11 @@ static LRESULT CALLBACK ov_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP:
         if (g_ov.down) { g_ov.down = 0; ReleaseCapture(); ov_push(EV_UP, 0, (short)LOWORD(lp), (short)HIWORD(lp)); }
         return 0;
-    case WM_RBUTTONDOWN:            // a right click cancels, so the mouse alone can always leave
-        ov_push(EV_KEY, KEY_ESCAPE, 0, 0);
+    // A right click cancels, so the mouse alone can always leave. On the release: closing on the
+    // press would hand the release to the window below, which would open its menu.
+    case WM_RBUTTONDOWN: g_ov.right_down = 1; return 0;
+    case WM_RBUTTONUP:
+        if (g_ov.right_down) ov_push(EV_KEY, KEY_ESCAPE, 0, 0);
         return 0;
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) ov_push(EV_KEY, KEY_ESCAPE, 0, 0);
@@ -571,20 +585,24 @@ static void ov_render(int64_t x, int64_t y, int64_t w, int64_t h, double cx, dou
 }
 
 // Opens the overlay on display `index`, showing the given RGBA frame.
-// 0 ok, 1 no such display, 3 bad frame or no window.
+// 0 ok, 1 no such display, 3 bad frame or no window, 4 another Redeye is picking already.
+static void ov_free(void);
 int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32_t ph, uint32_t index) {
     rd_init();
     if ((size_t)pw * ph * 4 > len || pw == 0 || ph == 0) return 3;
     RECT mon;
     if (!rd_monitor_rect(index, &mon)) return 1;
     memset(&g_ov, 0, sizeof(g_ov));
+    // Two frozen screens on top of each other would each be in the other's way.
+    g_ov.turn = CreateMutexW(NULL, FALSE, L"Local\\RedeyePicker");
+    if (g_ov.turn && WaitForSingleObject(g_ov.turn, 0) == WAIT_TIMEOUT) { CloseHandle(g_ov.turn); g_ov.turn = NULL; return 4; }
     g_ov.w = (int)pw; g_ov.h = (int)ph;
 
     uint8_t *fb = NULL, *db = NULL, *bb = NULL;
     g_ov.frame_bmp = ov_dib(g_ov.w, g_ov.h, &fb);
     g_ov.dim_bmp = ov_dib(g_ov.w, g_ov.h, &db);
     g_ov.back_bmp = ov_dib(g_ov.w, g_ov.h, &bb);
-    if (!fb || !db || !bb) return 3;
+    if (!fb || !db || !bb) { ov_free(); return 3; }
     size_t n = (size_t)pw * ph;
     for (size_t i = 0; i < n; i++) {
         uint8_t r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
@@ -612,7 +630,7 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     g_ov.wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"RedeyeOverlay", L"Redeye", WS_POPUP,
                                mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top,
                                NULL, NULL, GetModuleHandleW(NULL), NULL);
-    if (!g_ov.wnd) return 3;
+    if (!g_ov.wnd) { ov_free(); return 3; }
     UINT dpi = GetDpiForWindow(g_ov.wnd);
     g_ov.s = dpi ? dpi / 96.0 : 1.0;
     g_ov.font = CreateFontW(-ov_px(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -674,15 +692,24 @@ void redeye_overlay_show(int64_t x, int64_t y, int64_t w, int64_t h, double cx, 
     ov_render(x, y, w, h, cx, cy, label_w, label_h);
 }
 
+int rd_picking(void) { return g_ov.wnd != NULL; }
+
+// Lets go of everything the overlay holds, however far opening it got.
+static void ov_free(void) {
+    if (g_ov.frame_dc) { SelectObject(g_ov.frame_dc, g_ov.frame_old); DeleteDC(g_ov.frame_dc); }
+    if (g_ov.dim_dc) { SelectObject(g_ov.dim_dc, g_ov.dim_old); DeleteDC(g_ov.dim_dc); }
+    if (g_ov.back_dc) { SelectObject(g_ov.back_dc, g_ov.back_old); DeleteDC(g_ov.back_dc); }
+    HGDIOBJ all[] = { g_ov.frame_bmp, g_ov.dim_bmp, g_ov.back_bmp, g_ov.font, g_ov.mono };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) if (all[i]) DeleteObject(all[i]);
+    if (g_ov.turn) { ReleaseMutex(g_ov.turn); CloseHandle(g_ov.turn); }
+    memset(&g_ov, 0, sizeof(g_ov));
+}
+
 void redeye_overlay_close(void) {
     if (!g_ov.wnd) return;
     KillTimer(g_ov.wnd, 1);
     if (GetCapture() == g_ov.wnd) ReleaseCapture();
     DestroyWindow(g_ov.wnd);
-    SelectObject(g_ov.frame_dc, g_ov.frame_old); DeleteDC(g_ov.frame_dc); DeleteObject(g_ov.frame_bmp);
-    SelectObject(g_ov.dim_dc, g_ov.dim_old);     DeleteDC(g_ov.dim_dc);   DeleteObject(g_ov.dim_bmp);
-    SelectObject(g_ov.back_dc, g_ov.back_old);   DeleteDC(g_ov.back_dc);  DeleteObject(g_ov.back_bmp);
-    DeleteObject(g_ov.font); DeleteObject(g_ov.mono);
-    memset(&g_ov, 0, sizeof(g_ov));
+    ov_free();
     rd_pump(30);          // let the window actually leave the screen
 }
