@@ -268,6 +268,26 @@ uint32_t redeye_cursor_display(void) {
 // Capture
 // ---------------------------------------------------------------------------------------------
 
+typedef struct { HDC screen, mem; const uint8_t *bits; uint8_t *buf; int64_t x, y, w, h; } Copy;
+
+static int copy_screen(void *user) {
+    Copy *c = (Copy *)user;
+    int64_t x = c->x, y = c->y, w = c->w, h = c->h;
+    HDC mem = c->mem, screen = c->screen;
+    const uint8_t *bits = c->bits;
+    int ok = 0;
+    ok = BitBlt(mem, 0, 0, (int)w, (int)h, screen, (int)x, (int)y, SRCCOPY | CAPTUREBLT);
+    GdiFlush();
+    size_t n = (size_t)w * (size_t)h;
+    for (size_t i = 0; ok && i < n; i++) {
+        c->buf[i * 4 + 0] = bits[i * 4 + 2];
+        c->buf[i * 4 + 1] = bits[i * 4 + 1];
+        c->buf[i * 4 + 2] = bits[i * 4 + 0];
+        c->buf[i * 4 + 3] = 255;
+    }
+    return ok;
+}
+
 // Captures a rectangle of the virtual screen into straight RGBA.
 // 0 ok, 3 capture failed, 4 buffer too small.
 int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
@@ -290,20 +310,9 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     int ok = 0;
     if (mem && bmp && bits) {
         HGDIOBJ old = SelectObject(mem, bmp);
-        ok = BitBlt(mem, 0, 0, (int)w, (int)h, screen, (int)x, (int)y, SRCCOPY | CAPTUREBLT);
-        GdiFlush();
-        if (ok) {
-            const uint8_t *s = (const uint8_t *)bits;
-            size_t n = (size_t)w * (size_t)h;
-            for (size_t i = 0; i < n; i++) {
-                buf[i * 4 + 0] = s[i * 4 + 2];
-                buf[i * 4 + 1] = s[i * 4 + 1];
-                buf[i * 4 + 2] = s[i * 4 + 0];
-                buf[i * 4 + 3] = 255;
-            }
-        }
+        Copy c = { screen, mem, (const uint8_t *)bits, buf, x, y, w, h };
         // Apps on the never-capture list are left out of the picture itself.
-        if (ok) rd_blackout(buf, x, y, w, h);
+        ok = rd_grab_guarded(copy_screen, &c, buf, x, y, w, h);
         SelectObject(mem, old);
     }
     if (bmp) DeleteObject(bmp);

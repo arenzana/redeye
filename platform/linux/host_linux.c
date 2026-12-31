@@ -648,7 +648,7 @@ static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t 
     if (g_nexcl) {
         g_still = g_screencopy ? 0 : shell_settle();
         g_calm = g_still != 0 || never_settled();
-        if (!g_calm) return 9;
+        if (!g_calm) return 11;
     }
     Shot s = {0};
     Upright up = {0};
@@ -689,7 +689,7 @@ static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t 
                                           (int64_t)((double)pw / sx + 0.5), (int64_t)((double)ph / sy + 0.5));
             if (kept != 0) {
                 memset(buf, 0, (size_t)pw * (size_t)ph * 4);
-                rc = kept == 2 ? 9 : 7;
+                rc = kept == 2 ? 11 : 7;
             } else { *out_w = (uint32_t)pw; *out_h = (uint32_t)ph; }
         }
     }
@@ -712,9 +712,9 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
         // Again when a window moved meanwhile.
         for (int k = 0; k < 4; k++) {
             rc = grab_now(buf, len, x, y, w, h, out_w, out_h);
-            if (!(rc == 7 && g_still > 0) && !(rc == 9 && g_calm)) break;
+            if (!(rc == 7 && g_still > 0) && !(rc == 11 && g_calm)) break;
         }
-        if (rc == 7 && g_still) rc = 9;
+        if (rc == 7 && g_still) rc = 11;
         if (rl_previews_back() || rc != 0) return rc;
     }
     memset(buf, 0, len);

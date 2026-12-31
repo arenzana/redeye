@@ -1005,10 +1005,10 @@ static void snap_cardwin(HDC dc, int w, int h, void *user) {
 }
 
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
-// else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel.
+// else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel, -1 = it could not ask.
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
     Thumb *t = thumb_make(png, len, 1, 0);
-    if (!t) return 0;
+    if (!t) return -1;
     // No picker came first (a window was asked for by name): the request card goes above, so
     // who is asking and why is on screen with the two choices.
     HWND card = NULL;
@@ -1018,10 +1018,14 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
         HDC dc = GetDC(NULL);
         int ch = card_layout(dc, 0, 0, t->s, 0);
         ReleaseDC(NULL, dc);
-        card = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"RedeyeCard",
-                               L"Redeye Request", WS_POPUP, t->x, t->y - tpx(t, 10) - ch, card_width(t->s), ch,
-                               NULL, NULL, GetModuleHandleW(NULL), NULL);
-        if (card) round_corners(card);
+        // Above the picture, or beside it on a low display. Nobody is asked to share without seeing who asks.
+        int cw = card_width(t->s), cx = t->x, cy = t->y - tpx(t, 10) - ch;
+        if (cy < t->room.top) { cx = t->x + t->w + tpx(t, 10); cy = t->y + t->h - ch; }
+        if (cy >= t->room.top && cx + cw <= t->room.right)
+            card = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"RedeyeCard",
+                                   L"Redeye Request", WS_POPUP, cx, cy, cw, ch, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!card) { thumb_free(t); return -1; }
+        round_corners(card);
     }
     // The card goes to the same name plus ".card.png".
     if (demo) thumb_snapshot(t);
@@ -1054,27 +1058,31 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
 // Windows on screen, for the agent commands
 // ---------------------------------------------------------------------------------------------
 
-static wchar_t g_never[32][96];    // app names never to capture
+static wchar_t **g_never;          // app names never to capture
 static int g_never_n;
+static int g_never_lost;           // the list could not be kept whole: then nothing is captured for agents
 
 // Names of apps to leave out of every later capture, one per line. Empty clears the list.
 extern int redeye_agent_run;
 void redeye_grab_exclude(const uint8_t *names, size_t n) {
     redeye_agent_run = 1;   // only agent requests set a never list
-    g_never_n = 0;
+    g_never_n = 0;                     // what was there stays allocated: this is called once in a process
+    g_never = NULL;
+    g_never_lost = 0;
     wchar_t *all = n ? rd_wide(names, n) : NULL;
-    if (!all) return;
-    wchar_t *line = all;
-    while (line && *line && g_never_n < 32) {
+    size_t most = 1;
+    for (wchar_t *c = all; c && *c; c++) most += *c == L'\n';
+    g_never = all ? (wchar_t **)calloc(most, sizeof(*g_never)) : NULL;
+    if (!g_never) { g_never_lost = n != 0; free(all); return; }
+    for (wchar_t *line = all; line; ) {
         wchar_t *end = wcschr(line, L'\n');
         if (end) *end = 0;
-        while (*line == L' ') line++;
+        while (*line == L' ' || *line == L'\t') line++;
         size_t len = wcslen(line);
-        while (len && (line[len - 1] == L' ' || line[len - 1] == L'\r')) line[--len] = 0;
-        if (len) lstrcpynW(g_never[g_never_n++], line, 96);
+        while (len && (line[len - 1] == L' ' || line[len - 1] == L'\t' || line[len - 1] == L'\r')) line[--len] = 0;
+        if (len) g_never[g_never_n++] = line;
         line = end ? end + 1 : NULL;
     }
-    free(all);
 }
 
 // The entry of the never list that names this app, or NULL: by the name people see, which can be
@@ -1082,8 +1090,9 @@ void redeye_grab_exclude(const uint8_t *names, size_t n) {
 static const wchar_t *never_name(const wchar_t *app, const wchar_t *exe) {
     size_t n = wcslen(exe);
     if (n > 4 && !_wcsicmp(exe + n - 4, L".exe")) n -= 4;
+    size_t an = wcslen(app);
     for (int i = 0; i < g_never_n; i++) {
-        if (!_wcsicmp(g_never[i], app)) return g_never[i];
+        if (!_wcsicmp(g_never[i], app) || (an == 127 && !_wcsnicmp(g_never[i], app, an))) return g_never[i];    // cut at 127
         if (n && (!_wcsicmp(g_never[i], exe) || (!_wcsnicmp(g_never[i], exe, n) && !g_never[i][n]))) return g_never[i];
     }
     return NULL;
@@ -1227,7 +1236,7 @@ int64_t redeye_window_list(uint8_t *out, size_t cap) {
     return n;
 }
 
-typedef struct { uint8_t *rgba; int64_t x, y, w, h; } Blackout;
+typedef struct { RECT *r; int n, cap, lost; } Hidden;
 
 // A preview of an earlier shot that Windows did not agree to leave out of captures.
 static int preview_in_captures(HWND w) {
@@ -1237,8 +1246,8 @@ static int preview_in_captures(HWND w) {
     return !GetWindowDisplayAffinity(w, &how) || how != 0x11 /* WDA_EXCLUDEFROMCAPTURE */;
 }
 
-static BOOL CALLBACK black_window(HWND w, LPARAM user) {
-    Blackout *b = (Blackout *)user;
+static BOOL CALLBACK hidden_window(HWND w, LPARAM user) {
+    Hidden *b = (Hidden *)user;
     if (!IsWindowVisible(w) || IsIconic(w)) return TRUE;
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
@@ -1250,38 +1259,95 @@ static BOOL CALLBACK black_window(HWND w, LPARAM user) {
     }
     RECT r;
     if (!window_bounds(w, &r)) return TRUE;
-    int64_t x0 = r.left - b->x, y0 = r.top - b->y, x1 = r.right - b->x, y1 = r.bottom - b->y;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > b->w) x1 = b->w;
-    if (y1 > b->h) y1 = b->h;
-    for (int64_t y = y0; y < y1; y++) {
-        uint8_t *row = b->rgba + ((size_t)y * (size_t)b->w + (size_t)x0) * 4;
-        for (int64_t x = x0; x < x1; x++, row += 4) { row[0] = 0; row[1] = 0; row[2] = 0; row[3] = 255; }
+    if (b->n == b->cap) {
+        RECT *more = (RECT *)realloc(b->r, (size_t)(b->cap + 32) * sizeof(RECT));
+        if (!more) { b->lost = 1; return FALSE; }
+        b->r = more; b->cap += 32;
     }
+    b->r[b->n++] = r;
     return TRUE;
 }
 
-// Blacks out, in a capture of the screen rectangle (x, y, w, h), every window of an app on the
-// never list, and every preview that would be in the picture: its whole rectangle, even where another
-// window covers it.
-void rd_blackout(uint8_t *rgba, int64_t x, int64_t y, int64_t w, int64_t h) {
-    Blackout b = { rgba, x, y, w, h };
-    EnumWindows(black_window, (LPARAM)&b);
+// Adds where the windows are that no capture may show: every window of an app on the never list, and every
+// preview that would be in the picture. Their whole rectangles, even where another window covers them.
+static void hidden_now(Hidden *b) { EnumWindows(hidden_window, (LPARAM)b); }
+
+// Copies the screen with `copy` and blacks those windows out of the picture. They can move or close while it
+// is copied, so where they were before and where they are after both go black, and when that is not the same
+// the copy is made again. 1 ok, 0 failed: then the buffer holds nothing.
+int rd_grab_guarded(int (*copy)(void *), void *user, uint8_t *rgba, int64_t x, int64_t y, int64_t w, int64_t h) {
+    int ok = 0;
+    for (int go = 0; go < 6 && !ok && !g_never_lost; go++) {
+        Hidden b = {0};
+        hidden_now(&b);
+        // A window that closes or moves shows a little longer than it is there.
+        if (g_never_n) { Sleep(go ? 50 : 250); DwmFlush(); }
+        int first = b.n;
+        if (g_never_n) hidden_now(&b);
+        int mid = b.n;
+        if (!copy(user)) { free(b.r); break; }
+        hidden_now(&b);
+        ok = !b.lost && (!g_never_n || (b.n - mid == mid - first && !memcmp(b.r + first, b.r + mid, (size_t)(mid - first) * sizeof(RECT))));
+        for (int i = 0; ok && i < b.n; i++) {
+            int64_t x0 = b.r[i].left - x, y0 = b.r[i].top - y, x1 = b.r[i].right - x, y1 = b.r[i].bottom - y;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > w) x1 = w;
+            if (y1 > h) y1 = h;
+            for (int64_t row = y0; row < y1; row++) {
+                uint8_t *px = rgba + ((size_t)row * (size_t)w + (size_t)x0) * 4;
+                for (int64_t col = x0; col < x1; col++, px += 4) { px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 255; }
+            }
+        }
+        free(b.r);
+    }
+    if (!ok) memset(rgba, 0, (size_t)w * (size_t)h * 4);
+    return ok;
 }
 
-int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
-                    uint32_t *out_w, uint32_t *out_h);
+// PrintWindow waits for the window to draw itself, for ever when its program is stuck. So a thread of its own
+// does it, and is left behind when it takes too long (the command ends soon after).
+typedef struct { HWND w; int ww, wh; uint8_t *px; int ok; volatile LONG users; } Draw;
+
+static void draw_leave(Draw *d) {
+    if (InterlockedDecrement(&d->users)) return;
+    free(d->px); free(d);
+}
+
+static DWORD WINAPI draw_thread(void *user) {
+    Draw *d = (Draw *)user;
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = d->ww; bi.bmiHeader.biHeight = -d->wh;
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HDC mem = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (mem && bmp && bits) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        if (PrintWindow(d->w, mem, 2 /* PW_RENDERFULLCONTENT */)) {
+            GdiFlush();
+            memcpy(d->px, bits, (size_t)d->ww * (size_t)d->wh * 4);
+            d->ok = 1;
+        }
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+    draw_leave(d);
+    return 0;
+}
 
 // One window by its id, on its own: nothing in front of it is in the picture.
-// 0 ok, 3 capture failed, 4 buffer too small, 5 no such window (or one that is never shared).
+// 0 ok, 3 capture failed, 4 buffer too small, 5 no such window (or one that is never shared), 9 it does
+// not draw itself: its place on the screen is no answer, since what is in front of it would be in the picture.
 int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_w, uint32_t *out_h) {
     rd_init();
     HWND w = (HWND)(UINT_PTR)id;
     if (!window_listable(w)) return 5;
     wchar_t app[128], exe[MAX_PATH];
     window_app(w, app, 128, exe);
-    if (never_name(app, exe)) return 5;
+    if (g_never_lost || never_name(app, exe)) return 5;
     RECT wr, fr;
     if (!GetWindowRect(w, &wr) || !window_bounds(w, &fr)) return 3;
     int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
@@ -1294,43 +1360,28 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
     if (cw <= 0 || ch <= 0) return 3;
     if ((size_t)cw * (size_t)ch * 4 > len) return 4;
 
-    int ok = 0;
-    BITMAPINFO bi = {0};
-    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-    bi.bmiHeader.biWidth = ww; bi.bmiHeader.biHeight = -wh;
-    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-    void *bits = NULL;
-    HDC screen = GetDC(NULL);
-    HDC mem = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (mem && bmp && bits) {
-        HGDIOBJ old = SelectObject(mem, bmp);
-        // PrintWindow waits for the window to draw itself, for ever when its program is stuck.
-        DWORD_PTR answer = 0;
-        int alive = SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 1500, &answer) != 0;
-        if (alive && PrintWindow(w, mem, 2 /* PW_RENDERFULLCONTENT */)) {
-            GdiFlush();
-            const uint8_t *s = (const uint8_t *)bits;
-            int lit = 0;
-            for (int y = 0; y < ch; y++) {
-                const uint8_t *row = s + ((size_t)(y + cy) * (size_t)ww + (size_t)cx) * 4;
-                uint8_t *dst = buf + (size_t)y * (size_t)cw * 4;
-                for (int x = 0; x < cw; x++, row += 4, dst += 4) {
-                    dst[0] = row[2]; dst[1] = row[1]; dst[2] = row[0]; dst[3] = 255;
-                    lit |= row[0] | row[1] | row[2];
-                }
+    Draw *d = (Draw *)calloc(1, sizeof(Draw));
+    if (!d) return 3;
+    d->w = w; d->ww = ww; d->wh = wh; d->users = 2;
+    d->px = (uint8_t *)malloc((size_t)ww * (size_t)wh * 4);
+    HANDLE t = d->px ? CreateThread(NULL, 0, draw_thread, d, 0, NULL) : NULL;
+    if (!t) { free(d->px); free(d); return 3; }
+    int lit = 0;
+    if (WaitForSingleObject(t, 5000) == WAIT_OBJECT_0 && d->ok) {
+        for (int y = 0; y < ch; y++) {
+            const uint8_t *row = d->px + ((size_t)(y + cy) * (size_t)ww + (size_t)cx) * 4;
+            uint8_t *dst = buf + (size_t)y * (size_t)cw * 4;
+            for (int x = 0; x < cw; x++, row += 4, dst += 4) {
+                dst[0] = row[2]; dst[1] = row[1]; dst[2] = row[0]; dst[3] = 255;
+                lit |= row[0] | row[1] | row[2];
             }
-            ok = lit != 0;             // an all-black picture means the window did not draw itself
         }
-        SelectObject(mem, old);
     }
-    if (bmp) DeleteObject(bmp);
-    if (mem) DeleteDC(mem);
-    ReleaseDC(NULL, screen);
-    if (ok) { *out_w = (uint32_t)cw; *out_h = (uint32_t)ch; return 0; }
-    // The window would not draw itself: take its place on the screen instead (what is in front
-    // of it is then in the picture; never-listed apps are still blacked out).
-    return redeye_grab(buf, len, fr.left, fr.top, cw, ch, out_w, out_h);
+    CloseHandle(t);
+    draw_leave(d);
+    if (!lit) return 9;                // an all-black picture means the window did not draw itself
+    *out_w = (uint32_t)cw; *out_h = (uint32_t)ch;
+    return 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1339,14 +1390,46 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 
 // `redeye area`, `redeye capture` or `redeye scroll` with nothing else, while the tray app runs: the app does it
 // (its settings, its preview). A shot picked from the history or joined by scrolling is shown there
-// too. 1 when handed over, 0 when this process should do it.
+// too, and is not waited for. 1 done, 0 when this process should do it, 2 when it should and then show the
+// shot there, 3 canceled, 4 failed or the app is gone, 5 another capture is open.
 int32_t redeye_handoff(uint32_t action) {
     if (g_msg) return 0;                                   // we are the app
     HWND other = FindWindowW(L"RedeyeTray", NULL);
     if (!other) return 0;
-    UINT act = action == 1 ? ACT_AREA : action == 2 ? ACT_SCREEN : action == ACT_SHOW || action == ACT_SCROLL ? action : 0;
+    // The app takes no whole screen because a message says so (any program can send one): 2 has the command
+    // take it, with the person's settings, and then ask for the preview.
+    if (action == ACT_SCREEN) return 2;
+    UINT act = action == ACT_AREA || action == ACT_SHOW || action == ACT_SCROLL ? action : 0;
     if (!act) return 0;
-    return PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;
+    if (act == ACT_SHOW) return PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(other, &pid);
+    Hand h = { act, GetCurrentProcessId(), { 0 } };
+    HANDLE wait[4] = { 0 };                                // how it ended, then the app itself
+    int made = 0;
+    for (; made < 3; made++) {
+        wait[made] = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!wait[made]) break;
+        h.ended[made] = (uint64_t)(ULONG_PTR)wait[made];
+    }
+    wait[3] = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    COPYDATASTRUCT c = { HAND_MARK, sizeof(h), &h };
+    DWORD_PTR said = 0;
+    int32_t rc = -1;
+    if (made < 3) rc = 4;
+    else if (!SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 10000, &said)) rc = IsWindow(other) ? 4 : 0;
+    else if (said == HAND_BUSY) rc = 5;
+    else if (said == HAND_TAKEN_UNHEARD) rc = 1;
+    else if (said != HAND_TAKEN) rc = PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;      // it does not say how it ends
+    while (rc < 0) {
+        DWORD got = WaitForMultipleObjects(wait[3] ? 4 : 3, wait, FALSE, 500);
+        if (got == WAIT_OBJECT_0) rc = 1;
+        else if (got == WAIT_OBJECT_0 + 2) rc = 3;
+        else if (got != WAIT_TIMEOUT) rc = 4;              // failed, or the app is gone
+        else if (!IsWindow(other) || IsHungAppWindow(other)) rc = WaitForSingleObject(wait[0], 0) == WAIT_OBJECT_0 ? 1 : 4;
+    }
+    for (int i = 0; i < 4; i++) if (wait[i]) CloseHandle(wait[i]);
+    return rc;
 }
 
 // 1 when the tray app runs in another process.

@@ -43,6 +43,9 @@ function Set-UserPath([bool]$present) {
 }
 
 if ($Uninstall) {
+    # Only what Redeye put there, by name: -Dir can be any folder, or one that was mistyped.
+    $ours = "redeye.exe", "RedeyeApp.exe", "install.ps1", "redeye.exe.old", "RedeyeApp.exe.old" | ForEach-Object { "$Dir\$_" }
+    if (-not ($ours | Where-Object { Test-Path -LiteralPath $_ })) { throw "install.ps1: Redeye is not in $Dir, so nothing was removed" }
     Stop-Installed
     # Start at sign-in, when it points at this copy.
     $run = (Get-ItemProperty -Path $runKey -Name "Redeye" -ErrorAction SilentlyContinue).Redeye
@@ -53,11 +56,11 @@ if ($Uninstall) {
     Remove-Item $startMenu -ErrorAction SilentlyContinue
     Remove-Item $uninstallKey -Recurse -ErrorAction SilentlyContinue
     Set-UserPath $false
-    # This script may be running from the folder it removes: let a detached command finish the job.
-    if (Test-Path $Dir) {
-        Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -WindowStyle Hidden `
-            -ArgumentList "/c", "ping -n 3 127.0.0.1 >nul & rmdir /s /q `"$Dir`""
-    }
+    # This script may be running from the folder it removes: let a detached command finish the job. The
+    # folder goes too when nothing else is in it.
+    $files = ($ours | ForEach-Object { "`"$_`"" }) -join " "
+    Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -WindowStyle Hidden `
+        -ArgumentList "/c", "ping -n 3 127.0.0.1 >nul & del /f /q $files & rmdir /s /q `"$Dir\.update`" & rmdir `"$Dir`""
     Write-Output "Redeye is removed. Your settings in $env:USERPROFILE\.config\redeye were kept."
     exit 0
 }

@@ -171,7 +171,8 @@ fn grab_problem(rc: i32) -> str {
     else if rc == 7 { "this desktop does not tell Redeye which windows are open, so it cannot keep the apps on the never list out of the picture, and agents get nothing. Only the user should change that list (agents_never). On GNOME, the user can turn on Redeye's extension in its Settings" }
     else if rc == 8 { "Redeye could not take its own previews off the screen in time, and they show earlier shots. Try again" }
     else if rc == 10 { "this desktop did not hand over that window on its own, and a piece of the screen would show what is in front of it. Ask the person to pick instead (redeye agent pick)" }
-    else if rc == 9 { "windows were moving, or GNOME was showing its overview or its own screenshot screen, so Redeye could not tell where the apps on the never list are, and agents get nothing. Try again" }
+    else if rc == 11 { "windows were moving, or GNOME was showing its overview or its own screenshot screen, so Redeye could not tell where the apps on the never list are, and agents get nothing. Try again" }
+    else if rc == 9 { "that window does not draw itself for a capture, or its program does not answer. The user can pick a part of the screen instead: redeye agent pick" }
     else { "the system returned code ${rc}" }
 }
 
@@ -216,7 +217,12 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
     if png.is_empty() { fail CaptureFailed { why: "the image could not be encoded" } }
     // An agent asked: show the person exactly what was picked, and let them share it or not.
     if o.confirm {
-        if Host.thumb_confirm(png, 0) != 1 { log_request(o, "refused after picking"); fail Cancelled {} }
+        let said = Host.thumb_confirm(png, 0)
+        if said < 0 {
+            log_request(o, "refused: could not ask")
+            fail CaptureFailed { why: "Redeye could not show the question on this display, so nothing was shared" }
+        }
+        if said != 1 { log_request(o, "refused after picking"); fail Cancelled {} }
         log_request(o, "shared ${w}x${h}")
     }
 
@@ -462,14 +468,14 @@ fn doctor() -> str needs { Host } {
     out
 }
 
-/// Whether the running app did this for the command. It ends as the app's own capture did, so a script
-/// sees a cancelled pick as one.
-fn handed(action: u32) -> bool needs { Host } fails { CaptureFailed, Cancelled } {
+/// 1 when the running app did this for the command, 0 when it is this command's to do, 2 when it is and the
+/// app shows the preview. It ends as the app's own capture did, so a script sees a cancelled pick as one.
+fn handed(action: u32) -> i32 needs { Host } fails { CaptureFailed, Cancelled } {
     let rc = Host.handoff(action)
     if rc == 3 { fail Cancelled {} }
     if rc == 4 { fail CaptureFailed { why: "the running app could not take it, and says why there" } }
     if rc == 5 { fail CaptureFailed { why: "another capture is open" } }
-    rc == 1
+    rc
 }
 
 /// Applies the never list to every capture that follows, and refuses while the screen is locked.
@@ -497,18 +503,20 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     }
     // A bare `redeye area` or `redeye capture` (a compositor keybind) goes to the tray app when
     // one is running, so its settings apply and the corner preview shows. macOS takes only the
-    // first (see handoff in platform/mac/canvas_mac.m); Windows answers 0.
-    if args.len() == 1 && cmd == "area" && handed(1)? { return "" }
-    if args.len() == 1 && cmd == "capture" && handed(2)? { return "" }
+    // first (see handoff in platform/mac/canvas_mac.m); on Windows this command takes the whole screen (2)
+    // and the app only shows the preview.
+    if args.len() == 1 && cmd == "area" && handed(1)? == 1 { return "" }
+    let whole = if args.len() == 1 && cmd == "capture" { handed(2)? } else { 0 }
+    if whole == 1 { return "" }
     // macOS judges a command by the program that started it (a launcher, a terminal). When that one may
     // not record the screen, the app does it, as long as the choice stays with the person: a scrolling
     // capture starts with a pick, and a whole-screen shot becomes a pick where Space takes it all.
     // The app also keeps its previews out of a scrolling capture, so it does those whenever it runs.
     // Not when it is the app that started this copy (--from-app): that would go round for ever.
     let from_app = cmd == "scroll" && args.len() == 2 && args[1] == "--from-app"
-    if args.len() == 1 && cmd == "scroll" && handed(ACT_SCROLL)? { return "" }
+    if args.len() == 1 && cmd == "scroll" && handed(ACT_SCROLL)? == 1 { return "" }
     if args.len() == 1 && cmd == "capture" && Host.permission() == 0 {
-        if handed(ACT_ASK_SCREEN)? { return "" }
+        if handed(ACT_ASK_SCREEN)? == 1 { return "" }
     }
     if cmd == "capture" {
         let o = parse_capture(args)?
@@ -529,6 +537,8 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         o.keep = set.keep
         by_settings(mut o, args, set)
         let line = capture(o)?
+        let all = shots()
+        if whole == 2 && set.keep > 0 && all.len() > 0 { show_in_app(shot_path(all[0].name)) }
         return "${line}\n"
     }
     if cmd == "area" {
@@ -601,7 +611,7 @@ fn update_after(args: [str]) needs { Host, std.sys.Fs, std.sys.Env } {
     if args.len() == 0 || (args[0] != "area" && args[0] != "capture" && args[0] != "scroll") { return }
     for a in args { if a == "--agent" || a == "--want" || a == "--reason" || a == "--session" || a == "--from-app" { return } }
     if Host.app_running() == 1 || !load_settings().auto_update || !check_due() { return }
-    let _ = Host.spawn(std.bytes.of_str("update\n--quiet"))
+    if Host.spawn(std.bytes.of_str("update\n--quiet")) != 0 { check_again() }
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
