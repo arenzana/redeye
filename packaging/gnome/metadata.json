@@ -1,0 +1,8 @@
+{
+  "uuid": "redeye@arenzana.org",
+  "name": "Redeye",
+  "description": "Tells the Redeye screenshot tool which windows are open and where the pointer is, and puts Redeye's own windows where it asks. It answers no other program and takes no pictures.",
+  "url": "https://github.com/arenzana/redeye",
+  "version-name": "@VERSION@",
+  "shell-version": ["46", "48", "49", "50", "51"]
+}

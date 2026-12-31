@@ -298,7 +298,7 @@ int32_t redeye_canvas_open(uint32_t kind, const uint8_t *title, size_t n, uint32
     if (cv.bar && !rl_layer_shell) {
         // A window as wide as fits; the desktop puts it where it puts windows.
         cv.want_w = o->lw - 40;
-        rl_plain_open(&cv.plain, cv.surf, cv.title, cv.want_w, cv.want_h, NULL, plain_sized, plain_closed);
+        rl_plain_open(&cv.plain, cv.surf, cv.title, cv.want_w, cv.want_h, NULL, 0, plain_sized, plain_closed);
     } else if (cv.bar) {
         cv.want_w = o->lw;
         // When the compositor does not say where the pointer is, it picks the display in use.
@@ -778,7 +778,7 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
     pid_t pid = fork();
     if (pid < 0) { close(told[0]); close(told[1]); if (scroll) rl_thumb_scroll(0); return 1; }
     if (pid == 0) {
-        if (fork() != 0) _exit(0);
+        if (!scroll && fork() != 0) _exit(0);   // a scrolling capture stays a child: how it ends is waited for
         setsid();
         int nul = open("/dev/null", O_RDWR);
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); if (!rl_debug()) dup2(nul, 2); }
@@ -792,7 +792,7 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
         _exit(127);
     }
     close(told[1]);
-    waitpid(pid, NULL, 0);
+    if (!scroll) waitpid(pid, NULL, 0);
     // Its process number, and one byte more when it could not start.
     char got[sizeof(pid_t) + 1];
     size_t have = 0;
@@ -800,10 +800,9 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
     close(told[0]);
     int started = have == sizeof(pid_t);   // closed by the exec
     if (scroll) {
-        pid_t it = 0;
-        if (started) memcpy(&it, got, sizeof it);
-        int fd = started ? (int)syscall(SYS_pidfd_open, it, 0) : -1;
-        rl_thumb_scroll_until(fd);   // without one (it is over already) they come back at once
+        if (!started) waitpid(pid, NULL, 0);
+        int fd = started ? (int)syscall(SYS_pidfd_open, pid, 0) : -1;
+        rl_thumb_scroll_until(fd, pid);   // without one they come back at once
     }
     return started ? 0 : 1;
 }

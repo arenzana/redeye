@@ -25,7 +25,9 @@ fi
 xcrun stapler staple "$APP"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
-SUM=$(shasum -a 256 "$ZIP" | cut -d' ' -f1)
+SUM=$(shasum -a 256 "$ZIP")   # not through a pipe: a failure would go unnoticed
+SUM=${SUM%% *}
+echo "$SUM" | grep -Eqx '[0-9a-f]{64}' || { echo "update-zip-macos.sh: no checksum for $ZIP" >&2; exit 1; }
 PLAT="macos_$ARCH"
 echo "built $ZIP"
 echo "version = \"$VERSION\""
