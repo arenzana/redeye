@@ -460,6 +460,16 @@ fn doctor() -> str needs { Host } {
     out
 }
 
+/// Whether the running app did this for the command. It ends as the app's own capture did, so a script
+/// sees a cancelled pick as one.
+fn handed(action: u32) -> bool needs { Host } fails { CaptureFailed, Cancelled } {
+    let rc = Host.handoff(action)
+    if rc == 3 { fail Cancelled {} }
+    if rc == 4 { fail CaptureFailed { why: "the running app could not take it, and says why there" } }
+    if rc == 5 { fail CaptureFailed { why: "another capture is open" } }
+    rc == 1
+}
+
 /// Applies the never list to every capture that follows, and refuses while the screen is locked.
 fn guard_agent(o: Options, never: str) needs { Host, std.sys.Fs, std.sys.Env } fails { CaptureFailed } {
     Host.grab_exclude(std.bytes.of_str(never))
@@ -486,17 +496,17 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     // A bare `redeye area` or `redeye capture` (a compositor keybind) goes to the tray app when
     // one is running, so its settings apply and the corner preview shows. macOS takes only the
     // first (see handoff in platform/mac/canvas_mac.m); Windows answers 0.
-    if args.len() == 1 && cmd == "area" && Host.handoff(1) == 1 { return "" }
-    if args.len() == 1 && cmd == "capture" && Host.handoff(2) == 1 { return "" }
+    if args.len() == 1 && cmd == "area" && handed(1)? { return "" }
+    if args.len() == 1 && cmd == "capture" && handed(2)? { return "" }
     // macOS judges a command by the program that started it (a launcher, a terminal). When that one may
     // not record the screen, the app does it, as long as the choice stays with the person: a scrolling
     // capture starts with a pick, and a whole-screen shot becomes a pick where Space takes it all.
     // The app also keeps its previews out of a scrolling capture, so it does those whenever it runs.
     // Not when it is the app that started this copy (--from-app): that would go round for ever.
     let from_app = cmd == "scroll" && args.len() == 2 && args[1] == "--from-app"
-    if args.len() == 1 && cmd == "scroll" && Host.handoff(ACT_SCROLL) == 1 { return "" }
+    if args.len() == 1 && cmd == "scroll" && handed(ACT_SCROLL)? { return "" }
     if args.len() == 1 && cmd == "capture" && Host.permission() == 0 {
-        if Host.handoff(ACT_ASK_SCREEN) == 1 { return "" }
+        if handed(ACT_ASK_SCREEN)? { return "" }
     }
     if cmd == "capture" {
         let o = parse_capture(args)?

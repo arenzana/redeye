@@ -387,6 +387,9 @@ int64_t redeye_paste_png(uint8_t *out, size_t cap) {
 
 int64_t redeye_thumb_png(uint8_t *out, size_t cap) { return give(redeye_thumb_data(), out, cap); }
 
+NSArray<NSNumber *> *redeye_handoff_waiters(void);
+void redeye_handoff_answer(int pid, int code);
+
 // Starts another copy of this program. The arguments are separated by newlines. 0 when it started.
 int32_t redeye_spawn(const uint8_t *args, size_t n) {
     @autoreleasepool {
@@ -402,12 +405,21 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
         env[@"REDEYE_FROM_APP"] = @"1";
         t.environment = env;
         // The previews would be in the picture of a scrolling capture: away until it ends.
+        __block NSArray<NSNumber *> *waiting = nil;
         if ([[t.arguments firstObject] isEqualToString:@"scroll"]) {
             redeye_thumb_hide(1);
-            t.terminationHandler = ^(NSTask *done) { (void)done; dispatch_async(dispatch_get_main_queue(), ^{ redeye_thumb_hide(0); }); };
+            waiting = redeye_handoff_waiters();
+            t.terminationHandler = ^(NSTask *done) {
+                int code = done.terminationReason == NSTaskTerminationReasonExit ? done.terminationStatus : 1;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    redeye_thumb_hide(0);
+                    for (NSNumber *n in waiting) redeye_handoff_answer(n.intValue, code);
+                });
+            };
         }
         if ([t launchAndReturnError:nil]) return 0;
         redeye_thumb_hide(0);
+        for (NSNumber *n in waiting) redeye_handoff_answer(n.intValue, 1);
         return 1;
     }
 }
@@ -424,12 +436,36 @@ static CFStringRef port_name(void) {
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 enum { ACT_AREA = 1, ACT_SCROLL = 24, ACT_SHOW = 26, ACT_ASK_SCREEN = 27, MSG_TELL = 100 };
 void redeye_menu_flash(const uint8_t *text, size_t len);
+int redeye_handoff_take(uint32_t action, int pid);
+
+// Tells the command with this process id how its action ended (0 done, 1 failed, 3 cancelled).
+void redeye_handoff_answer(int pid, int code) {
+    @autoreleasepool {
+        CFMessagePortRef p = CFMessagePortCreateRemote(NULL, (__bridge CFStringRef)[NSString stringWithFormat:@"org.arenzana.redeye.done.%d", pid]);
+        if (!p) return;   // it is gone
+        CFMessagePortSendRequest(p, code, NULL, 1, 0, NULL, NULL);
+        CFRelease(p);
+    }
+}
+
+static int g_ended = -1;
+static CFDataRef on_ended(CFMessagePortRef port, SInt32 id, CFDataRef data, void *info) {
+    (void)port; (void)data; (void)info;
+    g_ended = id;
+    return NULL;
+}
 
 // Only what leaves the choice with the person, or shows them something. A whole-screen capture is not
 // accepted: it would let a program without the screen recording grant borrow Redeye's.
 static CFDataRef on_message(CFMessagePortRef port, SInt32 id, CFDataRef data, void *info) {
     (void)port; (void)info;
-    if (id == ACT_AREA || id == ACT_SCROLL || id == ACT_ASK_SCREEN || id == ACT_SHOW) redeye_post_action((uint32_t)id, 0);
+    if (id == ACT_AREA || id == ACT_SCROLL || id == ACT_ASK_SCREEN || id == ACT_SHOW) {
+        int pid = 0;
+        if (data && CFDataGetLength(data) == sizeof pid) memcpy(&pid, CFDataGetBytePtr(data), sizeof pid);
+        if (pid <= 0) { redeye_post_action((uint32_t)id, 0); return NULL; }   // a command that does not wait
+        uint8_t took = (uint8_t)redeye_handoff_take((uint32_t)id, pid);
+        return CFDataCreate(NULL, &took, 1);
+    }
     else if (id == MSG_TELL && data && CFDataGetLength(data) > 0 && CFDataGetLength(data) < 400)
         redeye_menu_flash(CFDataGetBytePtr(data), (size_t)CFDataGetLength(data));
     return NULL;
@@ -495,9 +531,30 @@ int32_t redeye_handoff(uint32_t action) {
         CFMessagePortRef p = app_port();
         if (!p && action != ACT_SHOW && !redeye_may_record()) p = start_app();
         if (!p) return 0;
-        SInt32 rc = CFMessagePortSendRequest(p, (SInt32)action, NULL, 2, 0, NULL, NULL);
+        if (action == ACT_SHOW) {
+            SInt32 rc = CFMessagePortSendRequest(p, (SInt32)action, NULL, 2, 0, NULL, NULL);
+            CFRelease(p);
+            return rc == kCFMessagePortSuccess ? 1 : 0;
+        }
+        // Where the app says how it ended; there before it is asked.
+        int me = getpid();
+        CFMessagePortRef ear = CFMessagePortCreateLocal(NULL, (__bridge CFStringRef)[NSString stringWithFormat:@"org.arenzana.redeye.done.%d", me], on_ended, NULL, NULL);
+        CFRunLoopSourceRef src = ear ? CFMessagePortCreateRunLoopSource(NULL, ear, 0) : NULL;
+        if (src) { CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopDefaultMode); CFRelease(src); }
+        CFDataRef said = NULL;
+        SInt32 rc = CFMessagePortSendRequest(p, (SInt32)action, src ? (__bridge CFDataRef)[NSData dataWithBytes:&me length:sizeof me] : NULL,
+                                             2, 2, kCFRunLoopDefaultMode, &said);
+        int took = said && CFDataGetLength(said) == 1 ? CFDataGetBytePtr(said)[0] : -1;   // -1: an app of before 1.0.0 does not say
+        if (said) CFRelease(said);
+        int answer = rc != kCFMessagePortSuccess ? 0 : took < 0 ? 1 : took == 0 ? 5 : -1;
+        while (answer < 0) {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, true);
+            if (g_ended >= 0) answer = g_ended == 0 ? 1 : g_ended == 3 ? 3 : 4;
+            else if (!CFMessagePortIsValid(p)) answer = 4;   // the app is gone
+        }
         CFRelease(p);
-        return rc == kCFMessagePortSuccess ? 1 : 0;
+        if (ear) { CFMessagePortInvalidate(ear); CFRelease(ear); }
+        return answer;
     }
 }
 
