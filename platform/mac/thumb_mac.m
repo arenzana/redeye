@@ -1,6 +1,9 @@
 // The preview that appears in the bottom-left corner after a capture on macOS: the shot, with
 // Save, Mark Up and Close. It can be dragged into another app as a file. It never takes focus,
 // and it stays until it is closed, used or dragged out. More shots stack up above it.
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 NSString *redeye_T(const char *english);
@@ -240,12 +243,22 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
     if (!NSThread.isMainThread) return;
     @autoreleasepool {
         NSFileManager *fm = NSFileManager.defaultManager;
-        NSURL *dir = temp_folder();
+        // Each copy of Redeye has its own folder, so none takes away or writes over another's files.
+        NSURL *dir = [temp_folder() URLByAppendingPathComponent:[NSString stringWithFormat:@"%d", getpid()] isDirectory:YES];
         if (!g_thumbs) {
             g_thumbs = [NSMutableArray array];
             // Left by a copy that did not get to clean up.
-            for (NSURL *u in [fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:0 error:nil])
-                if ([u.lastPathComponent hasPrefix:@"Shot "] && [u.pathExtension isEqualToString:@"png"]) [fm removeItemAtURL:u error:nil];
+            // Not at once: after an update, a drop target may still be reading a file of the copy before.
+            NSURL *all = temp_folder();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                for (NSURL *u in [fm contentsOfDirectoryAtURL:all includingPropertiesForKeys:nil options:0 error:nil]) {
+                    NSString *n = u.lastPathComponent;
+                    int pid = n.intValue;
+                    BOOL old = [n hasPrefix:@"Shot "] && [u.pathExtension isEqualToString:@"png"];   // up to 0.3.2
+                    BOOL gone = pid > 0 && [n isEqualToString:@(pid).stringValue] && kill(pid, 0) != 0 && errno == ESRCH;
+                    if (old || gone) [fm removeItemAtURL:u error:nil];
+                }
+            });
             [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
                 queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; screens_changed(); }];
         }

@@ -22,7 +22,7 @@ void redeye_clear_later(void);
 static int g_stopped;
 static int stopped(void) { return g_stopped = g_stopped || redeye_person_waits(); }
 
-static NSData *fetch(NSString *address, NSTimeInterval timeout) {
+static NSData *fetch(NSString *address, NSTimeInterval timeout, int64_t most) {
     NSURL *url = [NSURL URLWithString:address];
     if (!url) return nil;
     NSURLSessionConfiguration *cfg = NSURLSessionConfiguration.ephemeralSessionConfiguration;
@@ -40,9 +40,9 @@ static NSData *fetch(NSString *address, NSTimeInterval timeout) {
     [task resume];
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:timeout * 5];
     while (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC)) != 0) {
-        if (stopped() || end.timeIntervalSinceNow < 0) { [task cancel]; return nil; }
+        if (stopped() || end.timeIntervalSinceNow < 0 || task.countOfBytesReceived > most) { [task cancel]; return nil; }
     }
-    return got;
+    return got.length > (NSUInteger)most ? nil : got;
 }
 
 // The signing team and identifier of a bundle, or nil when it is not validly signed.
@@ -70,8 +70,9 @@ static int run(NSString *tool, NSArray<NSString *> *args) {
     t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
     t.standardError = NSFileHandle.fileHandleWithNullDevice;
     if (![t launchAndReturnError:nil]) return -1;
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:120];
     while (t.running) {
-        if (stopped()) { [t terminate]; [t waitUntilExit]; return -1; }
+        if (stopped() || end.timeIntervalSinceNow < 0) { [t terminate]; [t waitUntilExit]; return -1; }
         [NSThread sleepForTimeInterval:0.02];
     }
     return t.terminationStatus;
@@ -106,7 +107,7 @@ int64_t redeye_update_platform(uint8_t *out, size_t cap) {
 int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) {
     @autoreleasepool {
         g_stopped = 0;
-        NSData *d = fetch(text_of(url, url_n), 8);
+        NSData *d = fetch(text_of(url, url_n), 8, 4 << 20);
         if (g_stopped) { redeye_clear_later(); return -2; }
         if (!d.length) return 0;
         if (d.length > cap) return -1;
@@ -122,7 +123,7 @@ static int32_t install(const uint8_t *url, size_t url_n, const uint8_t *sha, siz
                               const uint8_t *version, size_t version_n) {
     @autoreleasepool {
         NSFileManager *fm = NSFileManager.defaultManager;
-        NSData *zip = fetch(text_of(url, url_n), 30);
+        NSData *zip = fetch(text_of(url, url_n), 30, 128 << 20);
         if (!zip.length) return 1;
 
         unsigned char digest[CC_SHA256_DIGEST_LENGTH];

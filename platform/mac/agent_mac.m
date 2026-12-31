@@ -54,6 +54,17 @@ static BOOL is_preview(NSString *title, pid_t pid) {
     return !owner || !mine || [owner isEqualToString:mine];
 }
 
+// The windows on screen that no picture may show: previews, and those of the apps on the never list.
+NSSet<NSNumber *> *redeye_kept_out(void) {
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
+    NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+    for (NSDictionary *i in all) {
+        pid_t pid = [i[(id)kCGWindowOwnerPID] intValue];
+        if (is_preview(i[(id)kCGWindowName], pid) || never_entry(i[(id)kCGWindowOwnerName], pid)) [ids addObject:i[(id)kCGWindowNumber]];
+    }
+    return ids;
+}
+
 // 1 when a preview is on screen inside this rect (points).
 int redeye_preview_in(int64_t x, int64_t y, int64_t w, int64_t h) {
     @autoreleasepool {
@@ -83,18 +94,19 @@ static SCShareableContent *shareable(void) API_AVAILABLE(macos(14.0)) {
 // 0 ok, 2 timed out, 3 capture failed, 4 buffer too small.
 static int32_t shoot(SCContentFilter *filter, SCStreamConfiguration *cfg, uint8_t *buf, size_t len,
                      uint32_t *out_w, uint32_t *out_h) API_AVAILABLE(macos(14.0)) {
-    __block CGImageRef img = NULL;
+    __block id got = nil;   // owned by the block, so that an answer after the time is up is let go
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     [SCScreenshotManager captureImageWithFilter:filter configuration:cfg
                               completionHandler:^(CGImageRef im, NSError *err) {
         (void)err;
-        if (im) img = CGImageRetain(im);
+        if (im) got = CFBridgingRelease(CGImageRetain(im));
         dispatch_semaphore_signal(done);
     }];
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) return 2;
+    CGImageRef img = (__bridge CGImageRef)got;
     if (!img) return 3;
     size_t pw = CGImageGetWidth(img), ph = CGImageGetHeight(img);
-    if (pw * ph * 4 > len) { CGImageRelease(img); return 4; }
+    if (pw * ph * 4 > len) return 4;
     memset(buf, 0, pw * ph * 4);
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(buf, pw, ph, 8, pw * 4, cs,
@@ -102,7 +114,6 @@ static int32_t shoot(SCContentFilter *filter, SCStreamConfiguration *cfg, uint8_
     CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), img);
     CGContextRelease(ctx);
     CGColorSpaceRelease(cs);
-    CGImageRelease(img);
     *out_w = (uint32_t)pw; *out_h = (uint32_t)ph;
     return 0;
 }

@@ -2,7 +2,9 @@
 // The mark-up editor uses it as a normal window, the history bar as a panel at the top of the screen.
 // What the input means is decided in src/markup.blood and src/history.blood.
 #include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#import <ImageIO/ImageIO.h>
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
@@ -367,8 +369,14 @@ int64_t redeye_paste_png(uint8_t *out, size_t cap) {
             if (!kept) {
                 NSData *raw = nil;
                 NSURL *u = [NSURL URLFromPasteboard:pb];
-                if (u.isFileURL) raw = [NSData dataWithContentsOfURL:u];
+                // Any program can put a file there: only a real file of a sensible size is read.
+                struct stat st;
+                if (u.isFileURL && stat(u.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= 256 << 20) raw = [NSData dataWithContentsOfURL:u];
                 if (!raw) raw = [pb dataForType:NSPasteboardTypeTIFF];
+                CGImageSourceRef src = raw ? CGImageSourceCreateWithData((__bridge CFDataRef)raw, NULL) : NULL;
+                NSDictionary *is = src ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
+                if (src) CFRelease(src);
+                if ([is[(id)kCGImagePropertyPixelWidth] doubleValue] * [is[(id)kCGImagePropertyPixelHeight] doubleValue] > 4e8) raw = nil;
                 NSBitmapImageRep *rep = raw ? [NSBitmapImageRep imageRepWithData:raw] : nil;
                 kept = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
             }
