@@ -17,6 +17,7 @@ enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3, FLAG_HIST
 enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TICK = 4, ONB_CHECK = 5 };
 
 #define WM_TRAY (WM_APP + 1)
+#define WM_SCROLL_ENDED (WM_APP + 6)
 #define C_BG RGB(0x17, 0x19, 0x1C)
 #define C_INK RGB(0x10, 0x11, 0x14)
 #define C_LINE RGB(0x3A, 0x3E, 0x46)
@@ -25,7 +26,9 @@ enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TI
 #define C_RED RGB(0xFF, 0x5A, 0x5F)
 #define C_REDFILL RGB(0xC7, 0x35, 0x3A)
 
-static uint32_t g_pending[16];     // actions the core has not taken yet, oldest first
+// Actions the core has not taken yet, oldest first. What a preview's buttons do carries the number of
+// the preview above the low byte.
+static uint32_t g_pending[64];
 static int g_pending_n;
 static HWND g_msg;                 // hidden window that owns the tray icon and the shortcut
 static NOTIFYICONDATAW g_nid;
@@ -34,8 +37,14 @@ static int g_icon_wanted = 1;     // the user can hide the tray icon in Settings
 static int g_loupe_on = 1, g_agents_free;   // shown in Settings; the core owns them
 static int g_auto_update = 1, g_history_on = 1;
 static HANDLE g_once;              // held while this is the one Redeye of the session
-enum { TIMER_UPDATE = 7, TIMER_TRAY = 8 };
+enum { TIMER_UPDATE = 7, TIMER_TRAY = 8, TIMER_FILES = 9, TIMER_LAYOUT = 10 };
+#ifndef THUMB_FILE_MS
+#define THUMB_FILE_MS 60000        // how long the file of a dragged preview outlives it
+#endif
 static void thumb_sweep(void);
+static void files_tick(void);
+static int thumb_current(uint32_t number);
+static void thumbs_displays_changed(void);
 static LRESULT tell_received(const COPYDATASTRUCT *c);
 void rd_update_cleanup(void);
 static wchar_t g_version[32];
@@ -141,8 +150,9 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
     int shot = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL || action == ACT_HISTORY;
     // The shortcut again while the screen is frozen for a pick: that pick is the answer to it.
     if (shot && rd_picking()) return;
-    for (int i = 0; shot && i < g_pending_n; i++) if (g_pending[i] == action) return;
-    if (g_pending_n == 16) return;
+    // Nor the same button of the same preview twice.
+    for (int i = 0; (shot || action >> 8) && i < g_pending_n; i++) if (g_pending[i] == action) return;
+    if (g_pending_n == (int)(sizeof(g_pending) / sizeof(g_pending[0]))) return;
     g_pending[g_pending_n++] = action;
     if (g_msg) PostMessageW(g_msg, WM_NULL, 0, 0);
 }
@@ -883,6 +893,33 @@ static void tray_menu(void) {
 
 int32_t redeye_login_enabled(void);
 
+// The previews stay off the screen until the scrolling capture ends, whichever way it does.
+typedef struct { HANDLE process, wait; } ScrollRun;
+
+static void CALLBACK scroll_over(void *user, BOOLEAN timed_out) {
+    (void)timed_out;
+    PostMessageW(g_msg, WM_SCROLL_ENDED, 0, (LPARAM)user);
+}
+
+static void scroll_ended(ScrollRun *run) {
+    UnregisterWait(run->wait);
+    CloseHandle(run->process);
+    free(run);
+    rd_scroll_running(0);
+}
+
+// Takes over the handle of a scrolling capture that was just started.
+void rd_scroll_watch(HANDLE process) {
+    ScrollRun *run = g_msg ? (ScrollRun *)calloc(1, sizeof(ScrollRun)) : NULL;
+    if (run) {
+        run->process = process;
+        if (RegisterWaitForSingleObject(&run->wait, process, scroll_over, run, INFINITE, WT_EXECUTEONLYONCE)) return;
+        free(run);
+    }
+    CloseHandle(process);
+    rd_scroll_running(0);
+}
+
 static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TRAY) {
         UINT ev = LOWORD(lp);
@@ -893,7 +930,7 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_HOTKEY && wp == 1) { redeye_post_action(ACT_AREA, 0); return 0; }
     // For scripted tests and other tools: post WM_APP + 2 with an action code to the "RedeyeTray"
     // window to do what the matching menu item does.
-    if (msg == WM_APP + 2 && ((wp >= ACT_AREA && wp <= ACT_ICON) || wp == ACT_UPDATE_NOW || wp == 26 /* ACT_SHOW */)) { redeye_post_action((uint32_t)wp, 0); return 0; }
+    if (msg == WM_APP + 2 && ((wp >= ACT_AREA && wp <= ACT_ICON) || wp == ACT_UPDATE_NOW || wp == ACT_SCROLL || wp == 26 /* ACT_SHOW */)) { redeye_post_action((uint32_t)wp, 0); return 0; }
     // Look for a new version shortly after starting, then every six hours. Only when idle: a
     // tick that arrives while something else is waiting is dropped and the next one tries again.
     if (msg == WM_TIMER && wp == TIMER_UPDATE) {
@@ -901,6 +938,11 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         redeye_post_action(ACT_UPDATE_TICK, 1);
         return 0;
     }
+    // Once things have settled: Windows says the same change several times.
+    if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) SetTimer(w, TIMER_LAYOUT, 300, NULL);
+    if (msg == WM_TIMER && wp == TIMER_LAYOUT) { KillTimer(w, TIMER_LAYOUT); thumbs_displays_changed(); return 0; }
+    if (msg == WM_TIMER && wp == TIMER_FILES) { files_tick(); return 0; }
+    if (msg == WM_SCROLL_ENDED) { scroll_ended((ScrollRun *)lp); return 0; }
     if (msg == WM_SETTINGCHANGE || (g_taskbar_created && msg == g_taskbar_created)) {
         // Explorer restarted or the theme changed: put the icon back in the right color.
         if (g_icon_wanted && (g_tray || msg == g_taskbar_created)) { if (g_tray) Shell_NotifyIconW(NIM_DELETE, &g_nid); tray_add(); }
@@ -1177,7 +1219,8 @@ uint32_t redeye_menu_event(void) {
         if (g_pending_n) {
             uint32_t a = g_pending[0];
             memmove(g_pending, g_pending + 1, (size_t)--g_pending_n * sizeof(g_pending[0]));
-            return a;
+            if (a >> 8 && !thumb_current(a >> 8)) continue;      // that preview went away meanwhile
+            return a & 0xFF;
         }
         MSG m;
         BOOL got = GetMessageW(&m, NULL, 0, 0);

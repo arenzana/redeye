@@ -565,11 +565,15 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
         cmd[at] = 0;
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi;
+        // The previews would be in the picture of a scrolling capture: away until it ends.
+        int scroll = wcscspn(a, L"\n") == 6 && !wcsncmp(a, L"scroll", 6);
+        if (scroll) rd_scroll_running(1);
         if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
             AllowSetForegroundWindow(pi.dwProcessId);      // its window may come to the front
-            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            if (scroll) rd_scroll_watch(pi.hProcess); else CloseHandle(pi.hProcess);
             rc = 0;
-        }
+        } else if (scroll) rd_scroll_running(0);
     }
     free(cmd);
     free(a);

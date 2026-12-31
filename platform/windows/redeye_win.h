@@ -31,6 +31,9 @@ int rd_open_clipboard(void);           // waits a little while another program h
 int32_t redeye_tell(const uint8_t *text, size_t n);  // says it where the person sees it; 0: print it
 void rd_show_quietly(HWND w);          // shows a window without taking the keyboard
 
+void rd_scroll_running(int on);        // keeps the previews off the screen while a scrolling capture runs
+void rd_scroll_watch(HANDLE process);  // brings them back when it ends; takes over the handle
+
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 
 // agent_win.c

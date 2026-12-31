@@ -12,6 +12,9 @@
 static HWND g_frame, g_side;
 static double g_scale = 2;
 static int g_fixed_w, g_fixed_h;
+static RECT g_work;                // the display without its taskbar
+static RECT g_grow;                // where the panel goes with its next picture; empty: it stays
+#define SP(v) ((int)((v) * g_scale + 0.5))
 static HBITMAP g_pic;
 static uint8_t *g_bits;
 static int g_pw, g_ph;
@@ -104,7 +107,6 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     if (!g_side) return 0;
     UINT dpi = GetDpiForWindow(g_side);
     g_scale = (dpi ? dpi : 96) / 96.0;
-#define SP(v) ((int)((v) * g_scale + 0.5))
 
     // The frame is only its edge, all of it outside the area; the middle is not part of the window.
     int e = SP(3) < 2 ? 2 : SP(3), ow = (int)w + 2 * e, oh = (int)h + 2 * e;
@@ -121,6 +123,8 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     // To the right of the area, else to its left, else over its right edge: it is not in the picture.
     MONITORINFO mi = { sizeof(mi) };
     GetMonitorInfoW(MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST), &mi);
+    g_work = mi.rcWork;
+    SetRectEmpty(&g_grow);
     int pw = SP(fw), ph = SP(fh), room = mi.rcWork.bottom - mi.rcWork.top - SP(16);
     if (ph > room) ph = room;
     int px = area.right + SP(14), py = area.top;
@@ -142,9 +146,28 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
     return 1;
 }
 
+// Makes the panel `h` points tall, at most what the display holds. The top stays where it is until the
+// bottom would pass the edge.
+void redeye_scroll_grow(uint32_t h) {
+    if (!g_side) {                                     // scripted: as on a display 1000 points high
+        int most = h > 1000 ? 1000 : (int)h;
+        if (most > g_fixed_h) g_fixed_h = most;
+        return;
+    }
+    RECT r;
+    GetWindowRect(g_side, &r);
+    int room = g_work.bottom - g_work.top - SP(16), ph = h * g_scale > room ? room : SP(h);
+    if (ph <= r.bottom - r.top) return;
+    int top = r.top;
+    if (top + ph + SP(8) > g_work.bottom) top = g_work.bottom - ph - SP(8);
+    // Neither moved nor painted yet: the next picture does both at once.
+    g_grow.left = r.left; g_grow.top = top; g_grow.right = r.right; g_grow.bottom = top + ph;
+}
+
 void redeye_scroll_size(uint32_t *w, uint32_t *h, double *scale) {
     if (g_side) {
         RECT c; GetClientRect(g_side, &c);
+        if (g_grow.bottom) c.bottom = g_grow.bottom - g_grow.top;
         *w = (uint32_t)c.right; *h = (uint32_t)c.bottom;
     } else { *w = (uint32_t)(g_fixed_w * g_scale); *h = (uint32_t)(g_fixed_h * g_scale); }
     *scale = g_scale;
@@ -170,6 +193,11 @@ void redeye_scroll_present(const uint8_t *px, size_t len, uint32_t w, uint32_t h
     GdiFlush();
     for (size_t i = 0, n = (size_t)w * h; i < n; i++) {
         g_bits[i * 4] = px[i * 4 + 2]; g_bits[i * 4 + 1] = px[i * 4 + 1]; g_bits[i * 4 + 2] = px[i * 4]; g_bits[i * 4 + 3] = 255;
+    }
+    if (g_grow.bottom) {
+        RECT to = g_grow;
+        SetRectEmpty(&g_grow);
+        SetWindowPos(g_side, NULL, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
     InvalidateRect(g_side, NULL, FALSE);
     UpdateWindow(g_side);
