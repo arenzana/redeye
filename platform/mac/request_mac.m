@@ -70,16 +70,27 @@ void redeye_overlay_request(const uint8_t *agent, size_t agent_n, const uint8_t 
 // An agent's request goes by the person's settings and by what the person does, not by what the agent put
 // in the environment of the command: another HOME would bring other settings (no asking, no never list),
 // and the variables for tests pick, answer or write out pictures. Runs before anything reads them.
+//
+// The same holds for a copy the system started (`open`, a login item): macOS lets such a copy record the
+// screen by Redeye's own permission, whoever asked for it. So a program without that permission could
+// borrow it: a command started like that counts as not allowed, which leaves the choice to the person.
+static int g_borrowed;
+int redeye_may_record(void) { return !g_borrowed && CGPreflightScreenCaptureAccess(); }
+
 __attribute__((constructor)) static void agent_environment(int argc, char **argv) {
+    int system = getppid() == 1;
+    g_borrowed = system && argc > 1 && strcmp(argv[1], "app") && strncmp(argv[1], "-psn", 4);
     int agent = argc > 1 && !strcmp(argv[1], "agent");
     for (int i = 1; i < argc && !agent; i++)
         agent = !strcmp(argv[i], "--agent") || !strcmp(argv[i], "--want") || !strcmp(argv[i], "--reason") || !strcmp(argv[i], "--session");
-    if (!agent) return;
+    if (!agent && !system) return;
     struct passwd *me = getpwuid(getuid());
     if (me && me->pw_dir && me->pw_dir[0] == '/') setenv("HOME", me->pw_dir, 1);
     unsetenv("CFFIXED_USER_HOME");
-    static const char *const tests[] = { "REDEYE_SELFTEST", "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG", "REDEYE_CANVAS_SCRIPT", "REDEYE_CANVAS_SNAPSHOT" };
+    static const char *const tests[] = { "REDEYE_SELFTEST", "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG", "REDEYE_CANVAS_SCRIPT", "REDEYE_CANVAS_SNAPSHOT",
+                                         "REDEYE_SETTINGS_SNAPSHOT", "REDEYE_UPDATE_URL" };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) unsetenv(tests[i]);
+    if (system) unsetenv("REDEYE_ONBOARD_HIDDEN");
 }
 
 int redeye_request_active(void) {

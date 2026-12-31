@@ -5,6 +5,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include "../common/canvas_script.h"
+int redeye_may_record(void);
 #include <stdint.h>
 #include <time.h>
 
@@ -23,14 +24,14 @@ static int screen_locked(void) {
 }
 int32_t redeye_permission(void) {
     if (redeye_agent_run && screen_locked()) return 2;
-    return CGPreflightScreenCaptureAccess() ? 1 : 0;
+    return redeye_may_record() ? 1 : 0;
 }
 
 // Asks for the grant and returns its current state. CGRequestScreenCaptureAccess alone does not
 // always add the app to the list in System Settings, so also make a real ScreenCaptureKit
 // request: that is what registers the app there and shows the system prompt.
 int32_t redeye_request_permission(void) {
-    if (CGPreflightScreenCaptureAccess()) return 1;
+    if (redeye_may_record()) return 1;
     bool ok = CGRequestScreenCaptureAccess();
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
                                                  completionHandler:^(SCShareableContent *c, NSError *e) { (void)c; (void)e; }];
