@@ -900,6 +900,7 @@ int32_t redeye_login_enabled(void);
 
 // The previews stay off the screen until the scrolling capture ends, whichever way it does.
 typedef struct { HANDLE process, wait; } ScrollRun;
+static ScrollRun *g_scroll_run;        // the message that it is over can come from anyone: only this one counts
 
 static void CALLBACK scroll_over(void *user, BOOLEAN timed_out) {
     (void)timed_out;
@@ -907,6 +908,8 @@ static void CALLBACK scroll_over(void *user, BOOLEAN timed_out) {
 }
 
 static void scroll_ended(ScrollRun *run) {
+    if (!run || run != g_scroll_run || WaitForSingleObject(run->process, 0) != WAIT_OBJECT_0) return;
+    g_scroll_run = NULL;
     UnregisterWait(run->wait);
     CloseHandle(run->process);
     free(run);
@@ -918,7 +921,9 @@ void rd_scroll_watch(HANDLE process) {
     ScrollRun *run = g_msg ? (ScrollRun *)calloc(1, sizeof(ScrollRun)) : NULL;
     if (run) {
         run->process = process;
+        g_scroll_run = run;
         if (RegisterWaitForSingleObject(&run->wait, process, scroll_over, run, INFINITE, WT_EXECUTEONLYONCE)) return;
+        g_scroll_run = NULL;
         free(run);
     }
     CloseHandle(process);
@@ -933,9 +938,12 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_HOTKEY && wp == 1) { redeye_post_action(ACT_AREA, 0); return 0; }
-    // For scripted tests and other tools: post WM_APP + 2 with an action code to the "RedeyeTray"
-    // window to do what the matching menu item does.
-    if (msg == WM_APP + 2 && ((wp >= ACT_AREA && wp <= ACT_ICON) || wp == ACT_UPDATE_NOW || wp == ACT_SCROLL || wp == 26 /* ACT_SHOW */)) { redeye_post_action((uint32_t)wp, 0); return 0; }
+    // From another Redeye: redeye_handoff, or a second start. Any program can post this, so it does only what
+    // leaves the choice with the person (a pick, a preview, Settings), never a whole screen.
+    if (msg == WM_APP + 2) {
+        if (wp == ACT_AREA || wp == ACT_SCROLL || wp == ACT_REOPEN || wp == 26 /* ACT_SHOW */) redeye_post_action((uint32_t)wp, 0);
+        return 0;
+    }
     // Look for a new version shortly after starting, then every six hours. Only when idle: a
     // tick that arrives while something else is waiting is dropped and the next one tries again.
     if (msg == WM_TIMER && wp == TIMER_UPDATE) {

@@ -50,6 +50,7 @@ pub extern service Host {
     fn thumb_close() = "redeye_thumb_close"
     /// `demo` is 1 only for a picture that comes from a file (request-shot, for the docs): the step may
     /// then be written to REDEYE_THUMB_SNAPSHOT. A real shot never is, or an agent could read it unasked.
+    /// 1 share, 0 cancel, below 0 when the question could not be shown.
     fn thumb_confirm(png: [u8], demo: i32) -> i32 = "redeye_thumb_confirm"
     fn grab_exclude(names: [u8]) = "redeye_grab_exclude"
     fn window_list(mut out: [u8]) -> i64 = "redeye_window_list"
