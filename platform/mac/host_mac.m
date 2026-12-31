@@ -5,6 +5,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include "../common/canvas_script.h"
+int redeye_may_record(void);
 #include <stdint.h>
 #include <time.h>
 
@@ -23,14 +24,14 @@ static int screen_locked(void) {
 }
 int32_t redeye_permission(void) {
     if (redeye_agent_run && screen_locked()) return 2;
-    return CGPreflightScreenCaptureAccess() ? 1 : 0;
+    return redeye_may_record() ? 1 : 0;
 }
 
 // Asks for the grant and returns its current state. CGRequestScreenCaptureAccess alone does not
 // always add the app to the list in System Settings, so also make a real ScreenCaptureKit
 // request: that is what registers the app there and shows the system prompt.
 int32_t redeye_request_permission(void) {
-    if (CGPreflightScreenCaptureAccess()) return 1;
+    if (redeye_may_record()) return 1;
     bool ok = CGRequestScreenCaptureAccess();
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
                                                  completionHandler:^(SCShareableContent *c, NSError *e) { (void)c; (void)e; }];
@@ -69,37 +70,57 @@ int redeye_preview_in(int64_t x, int64_t y, int64_t w, int64_t h);
 int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                              uint32_t *out_w, uint32_t *out_h);
 
-// Captures a rect given in points into straight RGBA, top row first, and reports the pixel size.
-// 0 ok, 1 unsupported system, 2 timed out, 3 capture failed (usually no permission), 4 buffer too small.
-int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
+static int32_t grab_once(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
     @autoreleasepool {
         // Apps on the never-capture list, and previews of earlier shots, are left out of the picture itself.
         if (redeye_grab_has_exclusions() || redeye_grab_is_without_self() || redeye_preview_in(x, y, w, h)) return redeye_grab_filtered(buf, len, x, y, w, h, out_w, out_h);
         if (@available(macOS 15.2, *)) {
-            __block CGImageRef img = NULL;
+            __block id got = nil;   // owned by the block, so that an answer after the time is up is let go
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
             [SCScreenshotManager captureImageInRect:CGRectMake((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h)
                                   completionHandler:^(CGImageRef im, NSError *err) {
                 (void)err;
-                if (im) img = CGImageRetain(im);
+                if (im) got = CFBridgingRelease(CGImageRetain(im));
                 dispatch_semaphore_signal(done);
             }];
             if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) return 2;
+            CGImageRef img = (__bridge CGImageRef)got;
             if (!img) return 3;
             size_t pw = CGImageGetWidth(img), ph = CGImageGetHeight(img);
-            if (pw * ph * 4 > len) { CGImageRelease(img); return 4; }
+            if (pw * ph * 4 > len) return 4;
             CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             CGContextRef ctx = CGBitmapContextCreate(buf, pw, ph, 8, pw * 4, cs,
                                                      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
             CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), img);
             CGContextRelease(ctx);
             CGColorSpaceRelease(cs);
-            CGImageRelease(img);
             *out_w = (uint32_t)pw; *out_h = (uint32_t)ph;
             return 0;
         }
         return 1;
+    }
+}
+
+NSSet<NSNumber *> *redeye_kept_out(void);
+
+// Captures a rect given in points into straight RGBA, top row first, and reports the pixel size.
+// 0 ok, 1 unsupported system, 2 timed out, 3 capture failed (usually no permission), 4 buffer too small,
+// 8 a window that must stay out kept appearing.
+int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
+                    uint32_t *out_w, uint32_t *out_h) {
+    if (redeye_grab_is_without_self()) return grab_once(buf, len, x, y, w, h, out_w, out_h);
+    @autoreleasepool {
+        // What stays out is looked up before the picture is taken: when a preview or an app on the never list
+        // turns up in between, the picture is taken again.
+        for (int i = 0; i < 4; i++) {
+            NSSet<NSNumber *> *before = redeye_kept_out();
+            int32_t rc = grab_once(buf, len, x, y, w, h, out_w, out_h);
+            if (rc != 0) return rc;
+            if ([redeye_kept_out() isSubsetOfSet:before]) return 0;
+        }
+        memset(buf, 0, len);
+        return 8;
     }
 }
 

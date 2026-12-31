@@ -22,8 +22,44 @@ NSString *g_redeye_version;
 static uint32_t g_waiting[16];
 static int g_waiting_n;
 int redeye_overlay_is_open(void);
+void redeye_post_action(uint32_t action, int32_t only_if_idle);
 void redeye_thumb_current(uint32_t which);
 static NSStatusItem *g_item;
+
+// Commands that wait to hear how the action they handed over ended (canvas_mac.m): by process id.
+static struct { uint32_t action; int pid; } g_waiters[32];
+static int g_waiters_n;
+void redeye_handoff_answer(int pid, int code);
+
+// Whether the app takes this action from a command; `pid` then hears how it ended.
+int redeye_handoff_take(uint32_t action, int pid) {
+    if (redeye_overlay_is_open() || g_waiters_n == 32) return 0;
+    redeye_post_action(action, 0);
+    for (int i = 0; i < g_waiting_n; i++) if (g_waiting[i] == action) {
+        g_waiters[g_waiters_n].action = action; g_waiters[g_waiters_n++].pid = pid;
+        return 1;
+    }
+    return 0;   // too much is waiting already
+}
+
+static NSArray<NSNumber *> *waiters_of(uint32_t action) {
+    NSMutableArray<NSNumber *> *a = [NSMutableArray array];
+    int n = 0;
+    for (int i = 0; i < g_waiters_n; i++) {
+        if (g_waiters[i].action == action) [a addObject:@(g_waiters[i].pid)];
+        else g_waiters[n++] = g_waiters[i];
+    }
+    g_waiters_n = n;
+    return a;
+}
+
+// The commands waiting for the action being done, taken over by whoever will answer them.
+static NSArray<NSNumber *> *g_ask;
+NSArray<NSNumber *> *redeye_handoff_waiters(void) { NSArray *a = g_ask; g_ask = nil; return a; }
+
+void redeye_handoff_done(int32_t code) {
+    @autoreleasepool { for (NSNumber *p in redeye_handoff_waiters()) redeye_handoff_answer(p.intValue, code); }
+}
 static NSMenuItem *g_perm;
 static NSImage *g_icon;
 
@@ -311,11 +347,13 @@ void redeye_menu_icon(int32_t show) {
 // Blocks until a menu item or the shortcut is used; returns its action.
 uint32_t redeye_menu_event(void) {
     malloc_zone_pressure_relief(NULL, 0);   // a capture's memory goes back to the system
+    redeye_handoff_done(1);                 // whoever has not been answered was not served
     for (;;) {
         if (g_waiting_n) {
             uint32_t a = g_waiting[0];
             memmove(g_waiting, g_waiting + 1, (size_t)--g_waiting_n * sizeof g_waiting[0]);
             redeye_thumb_current(a >> 8);
+            g_ask = waiters_of(a);
             return a & 0xFF;
         }
         @autoreleasepool {
