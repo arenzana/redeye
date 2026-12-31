@@ -12,14 +12,21 @@ These do not offer the wlroots capture protocol, so Redeye asks the desktop for 
 | | GNOME | KDE Plasma |
 |---|---|---|
 | Area and whole screen | yes | yes |
-| Click a window | no: GNOME tells no app which windows are open | yes |
+| Click a window | with the extension | yes |
 | Shortcut | Set Shortcut in Settings (Super+Shift+S suggested) | Set Shortcut in Settings (Ctrl+Alt+S suggested; Spectacle has Meta+Shift+S) |
-| Scrolling capture | no: an app cannot place its panel beside the area | yes, needs `libpipewire`; KDE asks once which screen to share |
-| Agent requests | refused while `agents_never` has any app on it, which it has by default: that app could not be kept out of the picture | yes; one window is taken from the screen, with whatever is in front of it |
+| Previews | bottom left with the extension, else where GNOME puts them | bottom left |
+| Scrolling capture | with the extension and `libpipewire`; GNOME asks once which screen to share | yes, needs `libpipewire`; KDE asks once which screen to share |
+| Agent requests | with the extension; without it refused while `agents_never` has any app on it, which it has by default: that app could not be kept out of the picture | yes; one window is taken from the screen, with whatever is in front of it |
 | Tray item | needs an extension such as AppIndicator; without one, open Redeye again for Settings | yes |
 
+GNOME tells no app which windows are open and lets none place its own, so Redeye brings a small GNOME
+Shell extension that does both, for Redeye only. It is off until you turn on "Use Redeye's GNOME
+extension" in Settings; after that, log out and back in if Settings says so. What it hands out, who gets
+it and what it cannot promise: [docs/GNOME-EXTENSION.md](../../docs/GNOME-EXTENSION.md).
+
 If you said no and changed your mind, the desktop's privacy settings have the switch. Tested on GNOME
-51.2 (without a real display) and Plasma 6.8.4 (in a virtual machine).
+46, 48, 49, 50 and 51 (without a real display; 50 also in a virtual machine) and Plasma 6.8.4 (in a
+virtual machine).
 
 ## Build
 
@@ -39,19 +46,20 @@ from `pkg-config --cflags pangocairo` there.
 
 | | |
 |---|---|
-| `redeye area` | Freeze the screen under the pointer; drag an area, click a window (not on GNOME), Space for the whole screen, Esc or a right click to cancel |
+| `redeye area` | Freeze the screen under the pointer; drag an area, click a window (on GNOME with the extension), Space for the whole screen, Esc or a right click to cancel |
 | `redeye capture` | A display or a rectangle, in logical points |
 | Clipboard | PNG, served by a small background process until something else is copied; falls back to `wl-copy` |
 | `--save`, `--out` | Same as the other systems (`~/Pictures/Redeye`) |
 | `redeye app` | The tray app: a tray item with a menu, Settings, the first-run walkthrough, and a corner preview after each shot (Save, Mark Up, Close, or drag it out as a file) |
 | `redeye agent pick` | The request card next to the pointer while you pick, then the corner preview with only Share with Agent and Cancel |
-| `redeye agent windows` | The windows on screen (not on GNOME), without the apps on the never list |
+| `redeye agent windows` | The windows on screen (on GNOME with the extension), without the apps on the never list |
 | `redeye agent capture` | One window by id or app. On Hyprland the compositor hands over the window on its own (`hyprland-toplevel-export`). On Sway and KDE, and on Hyprland while the session is locked, Redeye takes the window's rectangle from the display instead, so whatever is in front of the window is in the picture |
 | Never list | Windows of `agents_never` apps are blacked out of every agent capture and refused by name. An app goes by the name of its launcher entry, as people know it: `1Password` for the app id `1password`, `KeePassXC` for `org.keepassxc.KeePassXC`. An app with no launcher entry goes by its app id or window class. `redeye agent windows` shows the names |
 | Locked screen | While the session is locked (Hyprland says so; elsewhere swaylock, hyprlock, gtklock or waylock running on the display), every `redeye agent` command answers `session_locked` with exit code 1 and gets nothing |
 
 Which display the pointer is on and the list of windows come from Hyprland's or Sway's socket, or from
-KWin. On GNOME the display is the one the desktop puts a new window on.
+KWin, and on GNOME from Redeye's extension. Without it, the display there is the one GNOME puts a new
+window on.
 
 ## The tray app
 
