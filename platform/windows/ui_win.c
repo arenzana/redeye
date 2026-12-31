@@ -3,6 +3,11 @@
 // reports which control was used; what each choice does is decided in src/app.blood.
 #include "redeye_win.h"
 
+// A command hands a capture to the running app with WM_COPYDATA, and hears how it ended by one of its own events.
+#define HAND_MARK 0x68654452
+typedef struct { uint32_t action, pid; uint64_t ended[3]; } Hand;
+enum { HAND_TAKEN = 1, HAND_BUSY = 2, HAND_TAKEN_UNHEARD = 3 };     // 0: an app of before 1.0.0
+
 #include <math.h>
 #include <stdio.h>
 
@@ -11,7 +16,7 @@ enum {
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11,
     ACT_SHORTCUT = 12, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
     ACT_LOUPE = 17, ACT_AGENTS = 18, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
-    ACT_HISTORY_KEEP = 22, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_CLEAR = 28,
+    ACT_HISTORY_KEEP = 22, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_ASK_SCREEN = 27, ACT_CLEAR = 28,
 };
 enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3, FLAG_HISTORY = 4 };
 enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TICK = 4, ONB_CHECK = 5 };
@@ -152,7 +157,7 @@ static int taskbar_is_light(void) {
 // Queues an action for redeye_menu_event. With `only_if_idle`, drops it when one is waiting.
 void redeye_post_action(uint32_t action, int32_t only_if_idle) {
     if (only_if_idle && g_pending_n) return;
-    int shot = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL || action == ACT_HISTORY;
+    int shot = action == ACT_AREA || action == ACT_SCREEN || action == ACT_ASK_SCREEN || action == ACT_SCROLL || action == ACT_HISTORY;
     // The shortcut again while the screen is frozen for a pick: that pick is the answer to it.
     if (shot && rd_picking()) return;
     // Nor the same button of the same preview twice.
@@ -160,6 +165,48 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
     if (g_pending_n == (int)(sizeof(g_pending) / sizeof(g_pending[0]))) return;
     g_pending[g_pending_n++] = action;
     if (g_msg) PostMessageW(g_msg, WM_NULL, 0, 0);
+}
+
+// The command that handed a capture over and waits to hear how it ended: one at a time, as there is one
+// capture at a time. It gave three events of its own (done, failed, canceled), which no other program can set.
+enum { WAITER_NONE, WAITER_QUEUED, WAITER_DOING, WAITER_SCROLL };
+static struct { int state; uint32_t action; HANDLE ended[3]; } g_waiter;
+static int g_shooting;             // the core is at a capture, from menu_event to menu_event
+typedef struct ScrollRun { HANDLE process, wait; int asked; struct ScrollRun *next; } ScrollRun;
+static ScrollRun *g_scrolls;       // the scrolling captures the app started
+
+static void waiter_end(int code) {
+    if (g_waiter.state == WAITER_NONE) return;
+    SetEvent(g_waiter.ended[code == 0 ? 0 : code == 3 ? 2 : 1]);
+    for (int i = 0; i < 3; i++) CloseHandle(g_waiter.ended[i]);
+    memset(&g_waiter, 0, sizeof(g_waiter));
+}
+
+// How the action that menu_event gave last ended. A scrolling capture is answered when its process ends.
+void redeye_handoff_done(int32_t code) { if (g_waiter.state == WAITER_DOING) waiter_end(code); }
+
+// In the app: a command asks for a capture. HAND_BUSY when another one is open.
+static LRESULT hand_received(const COPYDATASTRUCT *c) {
+    Hand h;
+    if (c->cbData != sizeof(h) || !c->lpData) return 0;
+    memcpy(&h, c->lpData, sizeof(h));
+    if (h.action != ACT_AREA && h.action != ACT_SCROLL) return 0;
+    int busy = g_shooting || g_scrolls || rd_picking() || g_waiter.state != WAITER_NONE;
+    for (int i = 0; i < g_pending_n; i++)
+        busy |= g_pending[i] == ACT_AREA || g_pending[i] == ACT_SCREEN || g_pending[i] == ACT_ASK_SCREEN || g_pending[i] == ACT_SCROLL;
+    if (busy || g_pending_n == (int)(sizeof(g_pending) / sizeof(g_pending[0]))) return HAND_BUSY;
+    HANDLE from = OpenProcess(PROCESS_DUP_HANDLE, FALSE, h.pid);
+    int ok = from != NULL;
+    for (int i = 0; i < 3 && ok; i++)
+        ok = DuplicateHandle(from, (HANDLE)(ULONG_PTR)h.ended[i], GetCurrentProcess(), &g_waiter.ended[i], EVENT_MODIFY_STATE, FALSE, 0);
+    if (from) CloseHandle(from);
+    if (ok) { g_waiter.state = WAITER_QUEUED; g_waiter.action = h.action; }
+    else {
+        for (int i = 0; i < 3; i++) if (g_waiter.ended[i]) CloseHandle(g_waiter.ended[i]);
+        memset(&g_waiter, 0, sizeof(g_waiter));
+    }
+    redeye_post_action(h.action, 0);
+    return ok ? HAND_TAKEN : HAND_TAKEN_UNHEARD;       // a command run as administrator cannot be told
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -899,17 +946,20 @@ static void tray_menu(void) {
 int32_t redeye_login_enabled(void);
 
 // The previews stay off the screen until the scrolling capture ends, whichever way it does.
-typedef struct { HANDLE process, wait; } ScrollRun;
-static ScrollRun *g_scroll_run;        // the message that it is over can come from anyone: only this one counts
-
 static void CALLBACK scroll_over(void *user, BOOLEAN timed_out) {
     (void)timed_out;
     PostMessageW(g_msg, WM_SCROLL_ENDED, 0, (LPARAM)user);
 }
 
 static void scroll_ended(ScrollRun *run) {
-    if (!run || run != g_scroll_run || WaitForSingleObject(run->process, 0) != WAIT_OBJECT_0) return;
-    g_scroll_run = NULL;
+    // The message can come from anyone: only a run of ours that is over counts.
+    ScrollRun **at = &g_scrolls;
+    while (*at && *at != run) at = &(*at)->next;
+    if (!*at || WaitForSingleObject(run->process, 0) != WAIT_OBJECT_0) return;
+    *at = run->next;
+    DWORD code = 1;
+    GetExitCodeProcess(run->process, &code);
+    if (run->asked) waiter_end((int)code);
     UnregisterWait(run->wait);
     CloseHandle(run->process);
     free(run);
@@ -921,9 +971,12 @@ void rd_scroll_watch(HANDLE process) {
     ScrollRun *run = g_msg ? (ScrollRun *)calloc(1, sizeof(ScrollRun)) : NULL;
     if (run) {
         run->process = process;
-        g_scroll_run = run;
+        run->next = g_scrolls;
+        g_scrolls = run;
+        if (g_waiter.state == WAITER_DOING) { g_waiter.state = WAITER_SCROLL; run->asked = 1; }
         if (RegisterWaitForSingleObject(&run->wait, process, scroll_over, run, INFINITE, WT_EXECUTEONLYONCE)) return;
-        g_scroll_run = NULL;
+        g_scrolls = run->next;
+        if (run->asked) waiter_end(1);
         free(run);
     }
     CloseHandle(process);
@@ -941,6 +994,7 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     // From another Redeye: redeye_handoff, or a second start. Any program can post this, so it does only what
     // leaves the choice with the person (a pick, a preview, Settings), never a whole screen.
     if (msg == WM_APP + 2) {
+        if (wp == ACT_SCREEN) redeye_post_action(ACT_ASK_SCREEN, 0);     // a command of before 1.0.0: a pick, where Space takes it all
         if (wp == ACT_AREA || wp == ACT_SCROLL || wp == ACT_REOPEN || wp == 26 /* ACT_SHOW */) redeye_post_action((uint32_t)wp, 0);
         return 0;
     }
@@ -969,7 +1023,10 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_tray || !g_icon_wanted) KillTimer(w, TIMER_TRAY);
         return 0;
     }
-    if (msg == WM_COPYDATA) return tell_received((const COPYDATASTRUCT *)lp);
+    if (msg == WM_COPYDATA) {
+        const COPYDATASTRUCT *c = (const COPYDATASTRUCT *)lp;
+        return c && c->dwData == HAND_MARK ? hand_received(c) : tell_received(c);
+    }
     if (msg == WM_ENDSESSION) { if (wp) { tray_remove(); thumb_sweep(); } return 0; }      // 0: signing out was called off
     return DefWindowProcW(w, msg, wp, lp);
 }
@@ -1238,11 +1295,15 @@ static void handle_message(MSG *m) {
 
 // Blocks until a menu item, a window control or the shortcut is used; returns its action.
 uint32_t redeye_menu_event(void) {
+    redeye_handoff_done(1);                 // whoever has not been answered was not served
+    g_shooting = 0;
     for (;;) {
         if (g_pending_n) {
             uint32_t a = g_pending[0];
             memmove(g_pending, g_pending + 1, (size_t)--g_pending_n * sizeof(g_pending[0]));
             if (a >> 8 && !thumb_current(a >> 8)) continue;      // that preview went away meanwhile
+            g_shooting = a == ACT_AREA || a == ACT_SCREEN || a == ACT_ASK_SCREEN || a == ACT_SCROLL;
+            if (g_waiter.state == WAITER_QUEUED && g_waiter.action == a) g_waiter.state = WAITER_DOING;
             return a & 0xFF;
         }
         MSG m;

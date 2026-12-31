@@ -1390,7 +1390,8 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 
 // `redeye area`, `redeye capture` or `redeye scroll` with nothing else, while the tray app runs: the app does it
 // (its settings, its preview). A shot picked from the history or joined by scrolling is shown there
-// too. 1 when handed over, 0 when this process should do it, 2 when it should and then show the shot there.
+// too, and is not waited for. 1 done, 0 when this process should do it, 2 when it should and then show the
+// shot there, 3 canceled, 4 failed or the app is gone, 5 another capture is open.
 int32_t redeye_handoff(uint32_t action) {
     if (g_msg) return 0;                                   // we are the app
     HWND other = FindWindowW(L"RedeyeTray", NULL);
@@ -1400,7 +1401,35 @@ int32_t redeye_handoff(uint32_t action) {
     if (action == ACT_SCREEN) return 2;
     UINT act = action == ACT_AREA || action == ACT_SHOW || action == ACT_SCROLL ? action : 0;
     if (!act) return 0;
-    return PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;
+    if (act == ACT_SHOW) return PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(other, &pid);
+    Hand h = { act, GetCurrentProcessId(), { 0 } };
+    HANDLE wait[4] = { 0 };                                // how it ended, then the app itself
+    int made = 0;
+    for (; made < 3; made++) {
+        wait[made] = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!wait[made]) break;
+        h.ended[made] = (uint64_t)(ULONG_PTR)wait[made];
+    }
+    wait[3] = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    COPYDATASTRUCT c = { HAND_MARK, sizeof(h), &h };
+    DWORD_PTR said = 0;
+    int32_t rc = -1;
+    if (made < 3) rc = 4;
+    else if (!SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 10000, &said)) rc = IsWindow(other) ? 4 : 0;
+    else if (said == HAND_BUSY) rc = 5;
+    else if (said == HAND_TAKEN_UNHEARD) rc = 1;
+    else if (said != HAND_TAKEN) rc = PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;      // it does not say how it ends
+    while (rc < 0) {
+        DWORD got = WaitForMultipleObjects(wait[3] ? 4 : 3, wait, FALSE, 500);
+        if (got == WAIT_OBJECT_0) rc = 1;
+        else if (got == WAIT_OBJECT_0 + 2) rc = 3;
+        else if (got != WAIT_TIMEOUT) rc = 4;              // failed, or the app is gone
+        else if (!IsWindow(other) || IsHungAppWindow(other)) rc = WaitForSingleObject(wait[0], 0) == WAIT_OBJECT_0 ? 1 : 4;
+    }
+    for (int i = 0; i < 4; i++) if (wait[i]) CloseHandle(wait[i]);
+    return rc;
 }
 
 // 1 when the tray app runs in another process.
