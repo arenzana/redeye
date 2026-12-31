@@ -476,6 +476,8 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     // not record the screen, the app does it, as long as the choice stays with the person: a scrolling
     // capture starts with a pick, and a whole-screen shot becomes a pick where Space takes it all.
     // The app also keeps its previews out of a scrolling capture, so it does those whenever it runs.
+    // Not when it is the app that started this copy (--from-app): that would go round for ever.
+    let from_app = cmd == "scroll" && args.len() == 2 && args[1] == "--from-app"
     if args.len() == 1 && cmd == "scroll" && Host.handoff(ACT_SCROLL) == 1 { return "" }
     if args.len() == 1 && cmd == "capture" && Host.permission() == 0 {
         if Host.handoff(ACT_ASK_SCREEN) == 1 { return "" }
@@ -524,13 +526,14 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         return "${line}\n"
     }
     if cmd == "scroll" {
-        let o = parse_capture(args)?
+        let plain_args: Vec<str> = if from_app { ["scroll".clone()] } else { args.to_vec() }
+        let o = parse_capture(plain_args)?
         // Scrolling is the person's own tool: agents use `redeye agent`.
         if is_request(o) { fail BadUsage {} }
         let set = load_settings()
         o.loupe = set.magnifier
         o.keep = if set.keep > 0 { set.keep } else { 0 }
-        by_settings(mut o, args, set)
+        by_settings(mut o, plain_args, set)
         let line = scroll(o)?
         let all = shots()
         if set.keep > 0 && all.len() > 0 { show_in_app(shot_path(all[0].name)) }

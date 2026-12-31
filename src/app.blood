@@ -275,7 +275,7 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         // shortcut and the menu keep working while they are open.
         else if act == ACT_HISTORY { let _ = Host.spawn(std.bytes.of_str("history")) }
         else if act == ACT_SCROLL {
-            if Host.permission() == 1 { let _ = Host.spawn(std.bytes.of_str("scroll")) }
+            if Host.permission() == 1 { let _ = Host.spawn(std.bytes.of_str("scroll\n--from-app")) }
             else { ask_permission(); Host.menu_flash(std.bytes.of_str("Allow screen recording, then try again")) }
         }
         else if act == ACT_MARKUP {
