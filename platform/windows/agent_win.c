@@ -1196,14 +1196,25 @@ int64_t redeye_window_list(uint8_t *out, size_t cap) {
 
 typedef struct { uint8_t *rgba; int64_t x, y, w, h; } Blackout;
 
+// A preview of an earlier shot that Windows did not agree to leave out of captures.
+static int preview_in_captures(HWND w) {
+    wchar_t cls[32];
+    DWORD how = 0;
+    if (!GetClassNameW(w, cls, 32) || lstrcmpW(cls, L"RedeyeThumb")) return 0;
+    return !GetWindowDisplayAffinity(w, &how) || how != 0x11 /* WDA_EXCLUDEFROMCAPTURE */;
+}
+
 static BOOL CALLBACK black_window(HWND w, LPARAM user) {
     Blackout *b = (Blackout *)user;
     if (!IsWindowVisible(w) || IsIconic(w)) return TRUE;
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
-    wchar_t app[128], exe[MAX_PATH];
-    window_app(w, app, 128, exe);
-    if (!never_name(app, exe)) return TRUE;
+    if (!preview_in_captures(w)) {
+        if (!g_never_n) return TRUE;
+        wchar_t app[128], exe[MAX_PATH];
+        window_app(w, app, 128, exe);
+        if (!never_name(app, exe)) return TRUE;
+    }
     RECT r;
     if (!window_bounds(w, &r)) return TRUE;
     int64_t x0 = r.left - b->x, y0 = r.top - b->y, x1 = r.right - b->x, y1 = r.bottom - b->y;
@@ -1219,9 +1230,9 @@ static BOOL CALLBACK black_window(HWND w, LPARAM user) {
 }
 
 // Blacks out, in a capture of the screen rectangle (x, y, w, h), every window of an app on the
-// never list: its whole rectangle, even where another window covers it.
+// never list, and every preview that would be in the picture: its whole rectangle, even where another
+// window covers it.
 void rd_blackout(uint8_t *rgba, int64_t x, int64_t y, int64_t w, int64_t h) {
-    if (!g_never_n) return;
     Blackout b = { rgba, x, y, w, h };
     EnumWindows(black_window, (LPARAM)&b);
 }
