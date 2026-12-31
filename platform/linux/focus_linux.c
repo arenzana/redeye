@@ -4,7 +4,9 @@
 // display is in use, which is where the desktop puts a new window.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -220,6 +222,27 @@ static void c_send(void *d, struct wl_data_source *s, const char *m, int32_t fd)
 }
 static void c_cancelled(void *d, struct wl_data_source *s) { (void)s; ((struct RlFocus *)d)->cancelled = 1; }
 static const struct wl_data_source_listener src_l = { .target = c_target, .send = c_send, .cancelled = c_cancelled };
+// The clipboard, but no keyboard yet: GNOME gives it to no window while its overview is open. Nothing can
+// be pasted there either, so `ready` hears that it is done, and this process waits for the keyboard,
+// which comes when the overview closes. Of several that wait, only the newest is still wanted.
+#define LATER_MS 300000
+void rl_focus_later(RlFocus *f, int ready) {
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    char path[1024], mine[32], now[32] = "";
+    snprintf(path, sizeof path, "%s/redeye-copy", rt && *rt ? rt : "/tmp");
+    int n = snprintf(mine, sizeof mine, "%ld", (long)getpid());
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return;
+    int ok = write(fd, mine, (size_t)n) == n;
+    close(fd);
+    if (!ok) return;
+    (void)!write(ready, "k", 1);
+    until(f, &f->focused, LATER_MS);
+    fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd >= 0) { ssize_t got = read(fd, now, sizeof now - 1); if (got > 0) now[got] = 0; close(fd); }
+    if (!f->focused || strcmp(now, mine) != 0) _exit(0);
+    unlink(path);
+}
 // Puts data on the clipboard and serves it until something else is copied. Writes 'k' to `ready` once
 // it is there. Returns only when it could not (1), or when it is over (0).
 int rl_focus_serve(RlFocus *f, const char *const *mimes, int n, const uint8_t *data, size_t len, int ready) {
