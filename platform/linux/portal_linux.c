@@ -245,17 +245,17 @@ static int on_kwin(void) {
     return known;
 }
 
-// Front to back, what is showing now. `popup` marks menus and the like: not windows a person would
+// Front to back, what is showing now. `popup` marks menus, panels, windows fading out and the like: not windows a person would
 // name, but still something of an app that is never to be captured.
 static const char KWIN_SCRIPT[] =
     "var out = [], all = workspace.stackingOrder, act = workspace.currentActivity;\n"
     "for (var i = all.length - 1; i >= 0; i--) {\n"
     "  var w = all[i], here = w.onAllDesktops, g = w.frameGeometry;\n"
-    "  if (w.deleted || w.minimized || w.hidden || w.desktopWindow || w.dock) continue;\n"
+    "  if (w.minimized || w.hidden || w.desktopWindow) continue;\n"
     "  for (var k = 0; !here && k < w.desktops.length; k++) here = w.desktops[k] == workspace.currentDesktop;\n"
     "  if (!here || (w.activities.length > 0 && w.activities.indexOf(act) < 0)) continue;\n"
     "  out.push({ id: String(w.internalId), app: String(w.desktopFileName || w.resourceClass || ''), title: String(w.caption),\n"
-    "    popup: !!(w.popupWindow || w.tooltip || w.notification || w.onScreenDisplay), x: g.x, y: g.y, w: g.width, h: g.height });\n"
+    "    popup: !!(w.deleted || w.dock || w.popupWindow || w.tooltip || w.notification || w.onScreenDisplay), x: g.x, y: g.y, w: g.width, h: g.height });\n"
     "}\n"
     "callDBus('%s', '/org/arenzana/Redeye/Windows', 'org.arenzana.Redeye.Windows', 'Put',\n"
     "  JSON.stringify({ cursor: { x: workspace.cursorPos.x, y: workspace.cursorPos.y }, windows: out }));\n";
