@@ -108,6 +108,13 @@ int rl_portal_shot(struct _cairo_surface **out);
 void rl_tell(const char *english);     // says why something could not be done, in the person's language
 char *rl_kwin_state(void);
 int rl_desk_locked(void);
+// Redeye's GNOME Shell extension (shell_linux.c). Coordinates there are GNOME's: points, or pixels where
+// it lays the displays out in pixels; `rl_shell_unit` is how many of them make a point on a display.
+char *rl_shell_state(int titles);
+int rl_shell_here(void);
+const char *rl_shell_version(void);
+int rl_shell_place(const char *title, int output, int x, int y);
+double rl_shell_unit(int output);
 void rl_uri_path(const char *uri, char *out, size_t cap);
 
 // An ordinary window of a fixed size without a title bar, for desktops without layer-shell (GNOME):

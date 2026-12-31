@@ -19,7 +19,7 @@ Package {
             frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreText", "Foundation", "ImageIO", "QuartzCore", "ScreenCaptureKit", "Security", "ServiceManagement"]
         }
         linux: Link {
-            c_sources: ["platform/linux/host_linux.c", "platform/linux/ui_linux.c", "platform/linux/canvas_linux.c", "platform/linux/scroll_linux.c", "platform/linux/portal_linux.c", "platform/linux/focus_linux.c", "platform/linux/keys_linux.c", "platform/linux/cast_linux.c", "platform/linux/protocols_linux.c", "platform/common/strings.c", "platform/common/canvas_script.c"]
+            c_sources: ["platform/linux/host_linux.c", "platform/linux/ui_linux.c", "platform/linux/canvas_linux.c", "platform/linux/scroll_linux.c", "platform/linux/portal_linux.c", "platform/linux/shell_linux.c", "platform/linux/focus_linux.c", "platform/linux/keys_linux.c", "platform/linux/cast_linux.c", "platform/linux/protocols_linux.c", "platform/common/strings.c", "platform/common/canvas_script.c"]
             include_dirs: ["platform/linux"]
             c_flags: ["-std=gnu17", "-I/usr/include/cairo", "-I/usr/include/pango-1.0", "-I/usr/include/glib-2.0", "-I/usr/lib/glib-2.0/include", "-I/usr/include/harfbuzz", "-I/usr/include/freetype2", "-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2"]
             libs: ["wayland-client", "wayland-cursor", "xkbcommon", "cairo", "pangocairo-1.0", "pango-1.0", "gobject-2.0", "glib-2.0", "systemd", "m"]
