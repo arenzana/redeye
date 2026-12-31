@@ -23,6 +23,7 @@ static uint32_t g_waiting[16];
 static int g_waiting_n;
 int redeye_overlay_is_open(void);
 void redeye_command_install(void);
+int redeye_is_app(void);
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 void redeye_thumb_current(uint32_t which);
 static NSStatusItem *g_item;
@@ -270,10 +271,7 @@ int64_t redeye_shortcut_take(uint8_t *out, size_t cap) {
 
 // 1 when running from inside an .app bundle (as opposed to a bare binary in a terminal).
 int32_t redeye_in_bundle(void) {
-    @autoreleasepool {
-        NSString *p = NSBundle.mainBundle.bundlePath;
-        return [p.pathExtension isEqualToString:@"app"] ? 1 : 0;
-    }
+    return redeye_is_app();
 }
 
 // Creates the menu bar item and registers the global shortcut (Cmd+Shift+2).

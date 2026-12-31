@@ -6,6 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 #import <AppKit/AppKit.h>
+#import <Security/Security.h>
 NSString *redeye_T(const char *english);
 #define T(s) redeye_T(s)
 
@@ -80,27 +81,46 @@ static int g_borrowed;
 int redeye_borrowed(void) { return g_borrowed; }
 int redeye_may_record(void) { return !g_borrowed && CGPreflightScreenCaptureAccess(); }
 
-// A build for tests (REDEYE_TEST_BUILD in scripts/bundle-macos.sh) listens to the test variables. It has
-// another identifier, so it never has Redeye's permission; the signature covers this mark.
-int redeye_test_build(void) {
+// What this program is goes by its own signature, as the permission does: the path says nothing, since a
+// link to the app or a copy under another name runs just as well. Signed by a developer, only what is
+// signed as the command is one; everything else counts as the app, also when the signature cannot be read.
+// A build without a developer's signature is the app when it runs from a bundle.
+static NSString *g_ident;
+static int g_app = -1, g_agent_command;
+static void who_am_i(void) {
+    if (g_app >= 0) return;
     @autoreleasepool {
-        NSDictionary *i = NSBundle.mainBundle.infoDictionary;
-        return [i[@"RedeyeTestBuild"] isEqual:@YES] && [i[@"CFBundleIdentifier"] hasSuffix:@".test"];
+        SecCodeRef me = NULL;
+        CFDictionaryRef info = NULL;
+        SecStaticCodeRef code = NULL;
+        g_app = 1;
+        if (SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess && SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &code) == errSecSuccess &&
+            SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) == errSecSuccess && info) {
+            NSDictionary *d = CFBridgingRelease(info);
+            g_ident = [d[(__bridge NSString *)kSecCodeInfoIdentifier] copy];
+            if ([d[(__bridge NSString *)kSecCodeInfoTeamIdentifier] length]) g_app = ![g_ident hasSuffix:@".command"];
+            else g_app = NSBundle.mainBundle.bundleIdentifier.length > 0;
+        }
+        if (code) CFRelease(code);
+        if (me) CFRelease(me);
     }
 }
+int redeye_is_app(void) { who_am_i(); return g_app; }
+int redeye_agent_command(void) { return g_agent_command; }
 
-static int in_app(void) {
-    @autoreleasepool { return [NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"]; }
-}
+// A build for tests (REDEYE_TEST_BUILD in scripts/bundle-macos.sh) listens to the test variables. It is
+// signed with another identifier, so it never has Redeye's permission.
+int redeye_test_build(void) { who_am_i(); return [g_ident hasSuffix:@".test"]; }
 
 __attribute__((constructor)) static void agent_environment(int argc, char **argv) {
-    int app = in_app(), system = app ? !redeye_test_build() : getppid() == 1;
+    int app = redeye_is_app(), system = app ? !redeye_test_build() : getppid() == 1;
     int own = argc < 2 || (argc == 2 && !strcmp(argv[1], "app")) || !strncmp(argv[1], "-psn", 4) ||
               (app && argc == 3 && !strcmp(argv[1], "scroll") && !strcmp(argv[2], "--from-app"));
     g_borrowed = (app || system) && !own;
     int agent = argc > 1 && !strcmp(argv[1], "agent");
     for (int i = 1; i < argc && !agent; i++)
         agent = !strcmp(argv[i], "--agent") || !strcmp(argv[i], "--want") || !strcmp(argv[i], "--reason") || !strcmp(argv[i], "--session");
+    g_agent_command = agent;
     if (!agent && !system) return;
     struct passwd *me = getpwuid(getuid());
     if (me && me->pw_dir && me->pw_dir[0] == '/') setenv("HOME", me->pw_dir, 1);

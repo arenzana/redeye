@@ -19,8 +19,7 @@ cp redeye "$APP/Contents/MacOS/redeye"
 mkdir -p "$APP/Contents/Resources"
 ID="${REDEYE_SIGN_ID:--}"
 BUNDLE_ID="${REDEYE_BUNDLE_ID:-org.arenzana.redeye.mac}"
-TEST=
-if [ "${REDEYE_TEST_BUILD:-}" = 1 ]; then BUNDLE_ID="$BUNDLE_ID.test"; TEST="    <key>RedeyeTestBuild</key><true/>"; fi
+if [ "${REDEYE_TEST_BUILD:-}" = 1 ]; then BUNDLE_ID="$BUNDLE_ID.test"; fi
 sign() { if [ "$ID" = "-" ]; then codesign --force --sign - "$@"; else codesign --force --options runtime --timestamp --sign "$ID" "$@"; fi; }
 
 # The command, for outside the app (platform/mac/command_mac.m). Zipped: a program inside the bundle
@@ -31,7 +30,7 @@ cp redeye "$CMD/redeye"
 sign --identifier "$BUNDLE_ID.command" "$CMD/redeye"
 ditto -c -k "$CMD" "$APP/Contents/Resources/command.zip"
 cp packaging/macos/Redeye.icns "$APP/Contents/Resources/Redeye.icns"
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" -e "s|@TEST@|$TEST|" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
 
 sign "$APP"
 codesign --verify --strict "$APP"

@@ -44,7 +44,8 @@ static NSString *never_entry(NSString *shown, pid_t pid) {
     return nil;
 }
 
-int redeye_request_active(void);
+int redeye_agent_command(void);
+NSBundle *redeye_app(void);
 int redeye_borrowed(void);   // request_mac.m: no picture for a command that would use the app's permission
 
 int redeye_grab_has_exclusions(void) { return g_excluded.count > 0; }
@@ -53,11 +54,11 @@ int redeye_grab_has_exclusions(void) { return g_excluded.count > 0; }
 // with options and an agent's request run outside the app that shows them.
 // The history and the mark-up editor show earlier shots too: an agent gets none of Redeye's windows.
 static BOOL is_preview(NSString *title, pid_t pid) {
-    BOOL agent = redeye_request_active();
+    BOOL agent = redeye_agent_command();
     if (!agent && ![title isEqualToString:@"Redeye Preview"]) return NO;
     NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    NSString *owner = a.bundleIdentifier;
-    if (owner) return [owner hasPrefix:@"org.arenzana.redeye"] || [owner isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+    NSString *owner = a.bundleIdentifier, *mine = redeye_app().bundleIdentifier;
+    if (owner) return [owner hasPrefix:@"org.arenzana.redeye"] || (mine ? [owner isEqualToString:mine] : !agent);
     return !agent || [a.executableURL.lastPathComponent isEqualToString:@"redeye"];   // the command has no identifier
 }
 

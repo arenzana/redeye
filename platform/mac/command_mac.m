@@ -14,6 +14,7 @@
 #import <AppKit/AppKit.h>
 
 int redeye_test_build(void);   // request_mac.m
+int redeye_is_app(void);
 
 static NSString *home_file(NSString *name) { return [@(getenv("HOME") ?: "/nonexistent") stringByAppendingPathComponent:name]; }
 static NSString *command_path(void) { return home_file(@".local/bin/redeye"); }
@@ -23,7 +24,7 @@ static NSString *command_note(void) { return home_file(@".local/state/redeye/com
 // The app this process belongs to: its own bundle, or for the installed command the app that put it there.
 NSBundle *redeye_app(void) {
     NSBundle *b = NSBundle.mainBundle;
-    if ([b.bundlePath.pathExtension isEqualToString:@"app"]) return b;
+    if (redeye_is_app()) return b;
     char at[4096];
     uint32_t n = sizeof at;
     struct stat me, command;   // the same file, whatever links lead to it
@@ -63,8 +64,10 @@ static int put_command(NSBundle *app) {
         [t waitUntilExit];
         NSString *from = [@(tmp) stringByAppendingPathComponent:@"redeye"];
         if (t.terminationStatus == 0 && chmod(from.fileSystemRepresentation, 0755) == 0 &&
-            [sum writeToFile:command_note() atomically:YES encoding:NSUTF8StringEncoding error:nil] &&
-            rename(from.fileSystemRepresentation, to.fileSystemRepresentation) == 0) rc = 0;
+            // The note says that the file is ours before it is there, and which one only once it is.
+            [@"-" writeToFile:command_note() atomically:YES encoding:NSUTF8StringEncoding error:nil] &&
+            rename(from.fileSystemRepresentation, to.fileSystemRepresentation) == 0 &&
+            [sum writeToFile:command_note() atomically:YES encoding:NSUTF8StringEncoding error:nil]) rc = 0;
     }
     [fm removeItemAtPath:@(tmp) error:nil];
     return rc;
@@ -73,7 +76,7 @@ static int put_command(NSBundle *app) {
 // Puts the command of this app in place, or brings it up to date. Off the main thread, at every start.
 void redeye_command_install(void) {
     NSBundle *b = NSBundle.mainBundle;
-    if (![b.bundlePath.pathExtension isEqualToString:@"app"]) return;
+    if (!redeye_is_app()) return;
     // A build for tests leaves the account's own command alone.
     struct passwd *me = getpwuid(getuid());
     if (redeye_test_build() && me && !strcmp(me->pw_dir, getenv("HOME") ?: "")) return;
@@ -89,7 +92,7 @@ void redeye_command_refresh(void) {
 __attribute__((constructor)) static void update_by_app(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "update")) return;
     @autoreleasepool {
-        if ([NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"]) return;
+        if (redeye_is_app()) return;
         const char *exe = redeye_app().executablePath.fileSystemRepresentation;
         if (exe) execv(exe, argv);
     }

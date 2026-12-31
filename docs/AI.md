@@ -144,7 +144,8 @@ with `redeye area` (the person picks) and will grow with the agent interface.
   `Redeye.app` record by Redeye's permission, whichever program started it. So the program in there is
   only the app: it takes no command that records, and what others can ask of it is a pick, which the
   person makes. The `redeye` command is a separate file outside the app, `~/.local/bin/redeye`, that
-  records by the permission of the terminal or agent running it. **Up to 0.3.2 this was not so**, and
+  records by the permission of the terminal or agent running it. Do not add that command itself to the
+  Screen Recording list: other programs could then use it the way described here. **Up to 0.3.2 this was not so**, and
   those copies stay usable by any program for as long as macOS lists their permission: when you move to
   1.0.0, remove the old Redeye under System Settings, Privacy & Security, Screen & System Audio Recording.
 - **Leaving windows out of the image** is a system feature on macOS (ScreenCaptureKit content
