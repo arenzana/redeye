@@ -250,6 +250,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
 
         const CGFloat W = width_for(@[saved ? T("Show in Folder") : T("Save"), T("Mark Up"), T("Close")]);
         t.panel = corner_panel(W);
+        t.panel.title = @"Redeye Preview";   // how a capture by any copy of Redeye knows to leave it out (agent_mac.m)
         t.room = pointer_room();
         RedeyeThumbView *root = [[RedeyeThumbView alloc] initWithFrame:NSMakeRect(0, 0, W, kH)];
         root.thumb = t;

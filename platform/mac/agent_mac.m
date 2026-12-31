@@ -46,6 +46,27 @@ static NSString *never_entry(NSString *shown, pid_t pid) {
 
 int redeye_grab_has_exclusions(void) { return g_excluded.count > 0; }
 
+// The corner previews hold earlier shots, so they are never in a new one, whoever takes it: a command
+// with options and an agent's request run outside the app that shows them.
+static BOOL is_preview(NSString *title, pid_t pid) {
+    if (![title isEqualToString:@"Redeye Preview"]) return NO;
+    NSString *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier, *mine = NSBundle.mainBundle.bundleIdentifier;
+    return !owner || !mine || [owner isEqualToString:mine];
+}
+
+// 1 when a preview is on screen inside this rect (points).
+int redeye_preview_in(int64_t x, int64_t y, int64_t w, int64_t h) {
+    @autoreleasepool {
+        CGRect want = CGRectMake((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h), r;
+        NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+        for (NSDictionary *i in all) {
+            if (!is_preview(i[(id)kCGWindowName], [i[(id)kCGWindowOwnerPID] intValue])) continue;
+            if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)i[(id)kCGWindowBounds], &r) && CGRectIntersectsRect(r, want)) return 1;
+        }
+        return 0;
+    }
+}
+
 static SCShareableContent *shareable(void) API_AVAILABLE(macos(14.0)) {
     __block SCShareableContent *found = nil;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -114,7 +135,7 @@ int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int
                 if (g_without_self) {
                     NSMutableArray<SCWindow *> *own = [NSMutableArray array];
                     for (SCWindow *win in c.windows)
-                        if (win.owningApplication.processID == getpid()) [own addObject:win];
+                        if (win.owningApplication.processID == getpid() || is_preview(win.title, win.owningApplication.processID)) [own addObject:win];
                     filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:own];
                     g_self_filter = filter;
                     g_self_display = on;
@@ -122,7 +143,19 @@ int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int
                     NSMutableArray<SCRunningApplication *> *out = [NSMutableArray array];
                     for (SCRunningApplication *a in c.applications)
                         if (never_entry(a.applicationName, a.processID)) [out addObject:a];
-                    filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:out exceptingWindows:@[]];
+                    // A copy of Redeye with previews is left out too, except for its other windows.
+                    NSMutableArray<SCWindow *> *keep = [NSMutableArray array];
+                    NSMutableSet<NSNumber *> *showing = [NSMutableSet set];
+                    for (SCWindow *win in c.windows) {
+                        SCRunningApplication *a = win.owningApplication;
+                        if (!a || [out containsObject:a] || !is_preview(win.title, a.processID)) continue;
+                        [showing addObject:@(a.processID)];
+                    }
+                    for (SCWindow *win in c.windows)
+                        if ([showing containsObject:@(win.owningApplication.processID)] && !is_preview(win.title, win.owningApplication.processID)) [keep addObject:win];
+                    for (SCRunningApplication *a in c.applications)
+                        if ([showing containsObject:@(a.processID)]) [out addObject:a];
+                    filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:out exceptingWindows:keep];
                 }
             }
             CGFloat k = filter.pointPixelScale > 0 ? filter.pointPixelScale : 1;

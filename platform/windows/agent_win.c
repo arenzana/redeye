@@ -880,6 +880,8 @@ static Thumb *thumb_make(const uint8_t *png, size_t len, int confirm, int saved)
     t->wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"RedeyeThumb", L"Redeye Preview",
                              WS_POPUP, t->x, t->y, t->w, t->h, NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!t->wnd) { thumb_free(t); return NULL; }
+    // An earlier shot is never in a new one, whoever takes it: agents' requests run outside this process.
+    SetWindowDisplayAffinity(t->wnd, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
     SetWindowLongPtrW(t->wnd, GWLP_USERDATA, (LONG_PTR)t);
     round_corners(t->wnd);
     BOOL still = TRUE;                                    // gone at once, not faded into the next shot

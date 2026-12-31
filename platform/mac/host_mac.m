@@ -65,6 +65,7 @@ int32_t redeye_display_info(uint32_t index, int64_t *x, int64_t *y, int64_t *w, 
 
 int redeye_grab_has_exclusions(void);
 int redeye_grab_is_without_self(void);
+int redeye_preview_in(int64_t x, int64_t y, int64_t w, int64_t h);
 int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                              uint32_t *out_w, uint32_t *out_h);
 
@@ -73,8 +74,8 @@ int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int
 int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
     @autoreleasepool {
-        // Apps on the never-capture list are left out of the picture itself.
-        if (redeye_grab_has_exclusions() || redeye_grab_is_without_self()) return redeye_grab_filtered(buf, len, x, y, w, h, out_w, out_h);
+        // Apps on the never-capture list, and previews of earlier shots, are left out of the picture itself.
+        if (redeye_grab_has_exclusions() || redeye_grab_is_without_self() || redeye_preview_in(x, y, w, h)) return redeye_grab_filtered(buf, len, x, y, w, h, out_w, out_h);
         if (@available(macOS 15.2, *)) {
             __block CGImageRef img = NULL;
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
