@@ -683,6 +683,17 @@ static int thumb_drag(Thumb *t) {
     return taken;
 }
 
+// Whether the message being handled came from the person's own mouse, pen or finger. A posted message has no
+// source, and one made with SendInput is marked as injected unless the program is an accessibility tool.
+static int by_hand(void) {
+    typedef struct { int device, origin; } Source;              // INPUT_MESSAGE_SOURCE, Windows 8 and later
+    typedef BOOL (WINAPI *Ask)(Source *);
+    static Ask ask;
+    if (!ask) ask = (Ask)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetCurrentInputMessageSource");
+    Source s = {0};
+    return ask && ask(&s) && (s.origin == 1 /* IMO_HARDWARE */ || s.origin == 4 /* IMO_SYSTEM */);
+}
+
 static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     Thumb *t = (Thumb *)GetWindowLongPtrW(w, GWLP_USERDATA);
     if (!t) return DefWindowProcW(w, msg, wp, lp);
@@ -705,6 +716,8 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
         t->pressed = t->hover = thumb_hit(t, p.x, p.y);
+        // Sharing with an agent is the person's to say, so no program can press it for them.
+        if (t->confirm && t->pressed && t->b[t->pressed - 1].id == TB_SHARE && !by_hand()) t->pressed = 0;
         RECT well = thumb_well(t);
         t->img_down = !t->pressed && !t->confirm && PtInRect(&well, p);
         t->down_at = p;
@@ -731,6 +744,7 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         t->pressed = 0; t->img_down = 0;
         if (GetCapture() == w) ReleaseCapture();
         InvalidateRect(w, NULL, FALSE);
+        if (pressed && t->confirm && t->b[pressed - 1].id == TB_SHARE && !by_hand()) return 0;
         if (pressed && thumb_hit(t, x, y) == pressed) thumb_act(t, t->b[pressed - 1].id);
         return 0;
     }
@@ -741,9 +755,9 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED:
         if (g_msg && !t->confirm) SetTimer(g_msg, TIMER_LAYOUT, 300, NULL);
         return 0;
-    // For scripted tests: WM_APP + 3 with a button number (1 = the first) presses it.
+    // For scripted tests: WM_APP + 3 with a button number (1 = the first) presses it, but never Share.
     case WM_APP + 3:
-        if (wp >= 1 && (int)wp <= t->nb) thumb_act(t, t->b[wp - 1].id);
+        if (wp >= 1 && (int)wp <= t->nb && t->b[wp - 1].id != TB_SHARE) thumb_act(t, t->b[wp - 1].id);
         return 0;
     case WM_CLOSE:
         if (t->confirm) g_answer = 0; else thumb_drop(t->number);

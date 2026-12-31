@@ -670,6 +670,7 @@ static int ov_scripted(RedeyeEvent *ev) {
     char mode[16];
     DWORD n = GetEnvironmentVariableA("REDEYE_SELFTEST", mode, sizeof(mode));
     if (n == 0 || n >= sizeof(mode)) return 0;
+    if (rd_request_active()) return 0;           // what an agent asks for is picked by the person
     rd_pump(150);
     int i = g_ov.script_step++;
     ev->kind = EV_NONE; ev->key = 0; ev->x = 0; ev->y = 0;
