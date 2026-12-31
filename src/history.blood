@@ -74,6 +74,14 @@ fn small_png(src: Surface) -> Vec<u8> {
     image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move s.px }) ?? Vec.new()
 }
 
+/// A name in `dir` that no full-size kept shot already uses.
+fn fresh_shot_name(dir: str, t: Stamp, w: u64, h: u64) -> str needs { std.sys.Fs } {
+    let n: u64 = 0
+    let name = shot_name(t, n, w, h)
+    while std.sys.Fs.exists("${dir}/${name}.png") ?? false { n += 1; name = shot_name(t, n, w, h) }
+    name
+}
+
 /// Keeps a shot, and drops the oldest beyond `keep`. Returns its path, "" when it was not kept.
 pub fn remember(png: Vec<u8>, src: Surface, keep: u64) -> str needs { Host, std.sys.Fs, std.sys.Env } {
     if keep == 0 || png.is_empty() { return "" }
@@ -82,9 +90,7 @@ pub fn remember(png: Vec<u8>, src: Surface, keep: u64) -> str needs { Host, std.
     let _ = try { std.sys.Fs.create_dir_mode(history_dir(), 0o700)?; true } catch { std.sys.IoError { .. } => false }
     let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
     Host.local_time(mut t)
-    let n: u64 = 0
-    let name = shot_name(t, n, src.w, src.h)
-    while n < 9 && (std.sys.Fs.exists(shot_path(name)) ?? false) { n += 1; name = shot_name(t, n, src.w, src.h) }
+    let name = fresh_shot_name(history_dir(), t, src.w, src.h)
     if !write_file(shot_path(name), png) { return "" }
     let _ = write_file(small_path(name), small_png(src))
     trim_history(keep)
@@ -109,10 +115,13 @@ fn is_kept(path: str) -> bool needs { std.sys.Fs, std.sys.Env } {
 /// Replaces a kept shot with its marked-up version. The original is gone afterwards: whatever was
 /// pixelated must not live on in a file.
 fn replace_kept(path: str, png: Vec<u8>, src: Surface, keep: u64) needs { Host, std.sys.Fs, std.sys.Env } {
+    // Keep the original if the replacement cannot be written. Deleting it first loses the shot on
+    // a full disk or another write error, after the editor has already reported the copy made.
+    // With the history off nothing is kept, the original included.
+    if remember(png, src, keep).is_empty() && keep > 0 { return }
     let parts = path.split("/")
     let file = parts[parts.len() - 1].clone()
     forget(read_name(file).name)
-    let _ = remember(png, src, keep)
 }
 
 pub const BAR_CLOSED: u32 = 0
@@ -311,4 +320,19 @@ test "the bar scrolls just enough and finds the card under the pointer" {
     assert card_at(30.0, 40.0, 214.0, 3, 1000.0) == 1
     assert card_at(20.0 + 205.0, 40.0, 0.0, 3, 1000.0) == -1
     assert card_at(900.0, 40.0, 0.0, 3, 1000.0) == -1
+}
+
+test "a kept shot never reuses a name that already exists" {
+    provide { std.sys.Host } {
+        let d = std.test.TempDir.new_in(std.os.env("TMPDIR") ?? "/tmp", "history-names")?
+        errdefer d.close_quiet()
+        let t = Stamp { year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59 }
+        for n in 0..12u64 {
+            let name = shot_name(t, n, 640, 400)
+            std.sys.Fs.write("${d.path()}/${name}.png", [n.to_u8()])?
+        }
+        let name = fresh_shot_name(d.path(), t, 640, 400)
+        assert name == shot_name(t, 12, 640, 400)
+        d.close_quiet()
+    }
 }

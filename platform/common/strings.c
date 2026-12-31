@@ -166,7 +166,7 @@ static const char *const TABLE[][L_COUNT] = {
 };
 
 static int lang_of(const char *code) {
-    if (!code) return -1;
+    if (!code || !code[0]) return -1;
     for (int i = 0; i < L_COUNT; i++)
         if ((code[0] | 32) == CODES[i][0] && (code[1] | 32) == CODES[i][1]) return i;
     return -1;

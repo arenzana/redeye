@@ -311,7 +311,7 @@ static NSPanel *g_card;
 
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
 // else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel.
-int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
+int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
     if (!NSThread.isMainThread) return 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -352,7 +352,7 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
             [g_card setFrameOrigin:NSMakePoint(NSMinX(vf) + kEdge, NSMinY(vf) + kEdge + kH + kGap)];
         }
 
-        const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
+        const char *shot = demo ? getenv("REDEYE_THUMB_SNAPSHOT") : NULL;
         if (shot) {
             [root layoutSubtreeIfNeeded];
             NSBitmapImageRep *r = redeye_snapshot_rep(root);

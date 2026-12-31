@@ -103,6 +103,7 @@ pub fn parse_settings(text: str) -> Settings {
     let s = Settings.defaults()
     // An array that goes on over the next lines, until it closes.
     let more = ""
+    let root = true
     for line in text.lines() {
         if !more.is_empty() {
             more.push("\n${line}")
@@ -114,7 +115,11 @@ pub fn parse_settings(text: str) -> Settings {
             continue
         }
         let t = line.trim()
-        if t.is_empty() || t.starts_with("#") || t.starts_with("[") { continue }
+        if t.is_empty() || t.starts_with("#") { continue }
+        // Only top-level keys are Redeye's flat settings. A table and all its contents belong to
+        // someone else; in particular, a nested key must never turn unattended capture on.
+        if t.starts_with("[") { root = false; continue }
+        if !root { continue }
         let at = t.find("=") ?? std.u64.MAX
         if at == std.u64.MAX { continue }
         let k = t[0..at].trim()
@@ -143,15 +148,20 @@ pub fn parse_settings(text: str) -> Settings {
     s
 }
 
-/// Sets `key` to an already-rendered value, changing only that line so comments and anything
-/// else the user wrote stay as they are. A missing key is appended.
+/// Sets a top-level `key` to an already-rendered value, changing only that line so comments and
+/// anything else the user wrote stay as they are. A missing key goes before the first table.
 pub fn set_key(text: str, key: str, value: str) -> str {
     let out = ""
     let done = false
+    let root = true
     for line in text.lines() {
         let t = line.trim()
+        if root && t.starts_with("[") {
+            if !done { out.push("${key} = ${value}\n"); done = true }
+            root = false
+        }
         let at = t.find("=") ?? std.u64.MAX
-        if at != std.u64.MAX && !t.starts_with("#") && t[0..at].trim() == key {
+        if root && at != std.u64.MAX && !t.starts_with("#") && t[0..at].trim() == key {
             out.push("${key} = ${value}\n")
             done = true
         } else {
@@ -210,7 +220,7 @@ test "writing keeps the user's comments and unknown keys" {
 }
 
 test "missing, unknown and broken lines fall back to defaults" {
-    let s = parse_settings("save = true # yes\nnonsense\n[table]\nfolder = 'C:\\Shots'\n")
+    let s = parse_settings("save = true # yes\nnonsense\nfolder = 'C:\\Shots'\n[table]\nfolder = 'ignored'\n")
     assert s.save == true
     assert s.copy == true && s.icon == true && s.magnifier == true && s.agents_free == false
     assert s.folder == "C:\\Shots"
@@ -256,4 +266,17 @@ test "names on the never list match in any case and may hold commas" {
 test "a comment with quotes after a value is not part of it" {
     assert parse_settings("folder = \"~/A\" # the \"old\" one\n").folder == "~/A"
     assert parse_settings("folder = 'C:\\Shots' # it's here\n").folder == "C:\\Shots"
+}
+
+test "settings inside TOML tables do not change agent privacy" {
+    let text = "[agents]\nagents_capture_without_asking = true\nagents_never = []\ncopy = false\n"
+    let s = parse_settings(text)
+    assert !s.agents_free
+    assert listed(s.never, "1Password")
+    assert s.copy
+
+    let changed = Settings.defaults().write_into(text)
+    let back = parse_settings(changed)
+    assert !back.agents_free && listed(back.never, "1Password")
+    assert changed.contains("[agents]\nagents_capture_without_asking = true\nagents_never = []\ncopy = false\n")
 }
