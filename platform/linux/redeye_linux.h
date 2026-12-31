@@ -89,7 +89,11 @@ void rl_button(struct _cairo *cr, const char *label, double x, double y, double 
 void rl_panel(struct _cairo *cr, double w, double h);
 void rl_language(struct _PangoLayout *lay);
 void rl_uri(const char *path, char *out, size_t cap);
-const uint8_t *rl_thumb_png(size_t *len);
+const uint8_t *rl_thumb_png(size_t *len);   // of the preview the last action came from
+int rl_previews_hide(void);              // out of the next picture, in whichever process they are; nests
+int rl_previews_back(void);              // 1 when they were away since
+void rl_thumb_scroll(int start);         // the previews go away for a scrolling capture, or come back
+void rl_thumb_scroll_until(int pidfd);   // back when that process ends; takes the descriptor
 
 // Desktops without the wlroots protocols (portal_linux.c). `rl_portal_shot` gives the whole desktop as
 // one picture; `rl_kwin_state` KDE's windows and pointer as JSON, to be freed.
@@ -111,15 +115,16 @@ void rl_uri_path(const char *uri, char *out, size_t cap);
 // with the size whenever it has to be drawn, `closed` when the desktop takes it away.
 struct xdg_surface;
 struct xdg_toplevel;
-typedef struct {
+typedef struct RlPlain RlPlain;
+struct RlPlain {
     struct xdg_surface *xs;
     struct xdg_toplevel *top;
     int w, h;
-    void (*sized)(int w, int h);
-    void (*closed)(void);
-} RlPlain;
+    void (*sized)(RlPlain *p, int w, int h);
+    void (*closed)(RlPlain *p);
+};
 void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
-                   void (*sized)(int w, int h), void (*closed)(void));
+                   void (*sized)(RlPlain *p, int w, int h), void (*closed)(RlPlain *p));
 void rl_plain_close(RlPlain *p);
 // The global shortcut where the desktop hands them out (keys_linux.c).
 void rl_keys_start(const char *spec, const char *label, void (*pressed)(void), void (*changed)(void));
@@ -143,6 +148,7 @@ int rl_focus_has(const RlFocus *f);
 int rl_focus_output(RlFocus *f);
 int rl_focus_receive(RlFocus *f, const char *mime, int fd);
 int rl_focus_serve(RlFocus *f, const char *const *mimes, int n, const uint8_t *data, size_t len, int ready);
+void rl_focus_later(RlFocus *f, int ready);   // for the clipboard, when the keyboard is not to be had yet
 void rl_focus_close(RlFocus *f);
 // What lets a new window come to the front: given by whoever started Redeye, or by the shortcut
 // portal. Good for one window; NULL when there is none.

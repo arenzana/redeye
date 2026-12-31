@@ -559,8 +559,9 @@ static int grab_portal(RlOutput *u, Upright *out) {
 
 // Captures a rectangle given in global logical points into straight RGBA.
 // 0 ok, 1 unsupported here, 2 timeout, 3 failed, 4 buffer too small, 6 the person or the desktop's
-// settings do not allow it, 7 the never list cannot be kept because the windows are not known.
-int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
+// settings do not allow it, 7 the never list cannot be kept because the windows are not known, 8 the
+// app's previews could not be kept out of a picture for an agent.
+static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
     if (ensure()) return 1;
     rl_scroll_adjust(&y, &h);
@@ -628,6 +629,23 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
     return rc;
 }
 
+int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
+                    uint32_t *out_w, uint32_t *out_h) {
+    int32_t rc = 3;
+    // Again when they came back meanwhile, as when the desktop asked the person for a permission first.
+    for (int i = 0; i < 2; i++) {
+        int away = rl_previews_hide();
+        if (!away && g_agent_run) { rl_previews_back(); return 8; }
+        // A stream still has the frames from before: let new ones come.
+        if (away == 2 && rl_cast_on()) for (uint64_t end = rl_now() + 400, now; (now = rl_now()) < end;) if (rl_pump((int)(end - now)) < 0) break;
+        rc = grab_now(buf, len, x, y, w, h, out_w, out_h);
+        if (rl_previews_back() || !away || rc != 0) return rc;
+    }
+    if (!g_agent_run) return rc;
+    memset(buf, 0, len);
+    return 8;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Clipboard (data-control), served by a background process until something else is copied
 
@@ -692,6 +710,7 @@ static void clip_serve(const char *mime, const uint8_t *png, size_t len, int rea
         wl_display_disconnect(dpy);
         RlFocus *f = rl_focus_open();
         const char *names[3] = { mime, "text/plain", "UTF8_STRING" };
+        if (f && !rl_focus_has(f)) rl_focus_later(f, ready_fd);
         if (!f || rl_focus_serve(f, names, !strncmp(mime, "text/plain", 10) ? 3 : 1, png, len, ready_fd) != 0) { (void)!write(ready_fd, "n", 1); _exit(1); }
         _exit(0);
     }
@@ -711,10 +730,13 @@ static void clip_serve(const char *mime, const uint8_t *png, size_t len, int rea
     _exit(0);
 }
 
+// With a time limit: where only the window with the keyboard may set the clipboard, wl-copy waits for
+// the keyboard for ever.
 static int clip_wl_copy(const char *mime, const uint8_t *png, size_t len) {
+    signal(SIGPIPE, SIG_IGN);
     if (access("/usr/bin/wl-copy", X_OK) != 0 && access("/usr/local/bin/wl-copy", X_OK) != 0) return 1;
     char cmd[128];
-    snprintf(cmd, sizeof cmd, "wl-copy --type '%s'", mime);
+    snprintf(cmd, sizeof cmd, "timeout 3 wl-copy --type '%s'", mime);
     FILE *p = popen(cmd, "w");
     if (!p) return 1;
     size_t n = fwrite(png, 1, len, p);
@@ -1508,7 +1530,7 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 static void plain_configure(void *d, struct xdg_surface *xs, uint32_t serial) {
     RlPlain *p = d;
     xdg_surface_ack_configure(xs, serial);
-    p->sized(p->w, p->h);
+    p->sized(p, p->w, p->h);
 }
 static const struct xdg_surface_listener plain_xs_listener = { plain_configure };
 static void plain_size(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *states) {
@@ -1516,13 +1538,13 @@ static void plain_size(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, st
     RlPlain *p = d;
     if (w > 0 && h > 0) { p->w = w; p->h = h; }
 }
-static void plain_closed(void *d, struct xdg_toplevel *t) { (void)t; ((RlPlain *)d)->closed(); }
+static void plain_closed(void *d, struct xdg_toplevel *t) { (void)t; ((RlPlain *)d)->closed(d); }
 static void plain_bounds(void *d, struct xdg_toplevel *t, int32_t w, int32_t h) { (void)d; (void)t; (void)w; (void)h; }
 static void plain_caps(void *d, struct xdg_toplevel *t, struct wl_array *caps) { (void)d; (void)t; (void)caps; }
 static const struct xdg_toplevel_listener plain_top_listener = { plain_size, plain_closed, plain_bounds, plain_caps };
 
 void rl_plain_open(RlPlain *p, struct wl_surface *surf, const char *title, int w, int h, struct wl_output *full,
-                   void (*sized)(int w, int h), void (*closed)(void)) {
+                   void (*sized)(RlPlain *p, int w, int h), void (*closed)(RlPlain *p)) {
     *p = (RlPlain){ .w = w, .h = h, .sized = sized, .closed = closed };
     p->xs = xdg_wm_base_get_xdg_surface(rl_wm_base, surf);
     xdg_surface_add_listener(p->xs, &plain_xs_listener, p);
@@ -2015,7 +2037,8 @@ static void layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t s
     ov.configured = 1;
 }
 static void layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; ov.closed = 1; }
-static void ov_sized(int w, int h) {
+static void ov_sized(RlPlain *p, int w, int h) {
+    (void)p;
     if (ov.configured && w == ov.lw && h == ov.lh) return;
     ov.lw = w; ov.lh = h;
     if (ov.viewport) wp_viewport_set_destination(ov.viewport, w, h);
@@ -2023,19 +2046,19 @@ static void ov_sized(int w, int h) {
     ov.configured = 1;
     if (ov.surf && ov.frame_cb) ov.dirty = 1;
 }
-static void ov_closed(void) { ov.closed = 1; }
+static void ov_closed(RlPlain *p) { (void)p; ov.closed = 1; }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { layer_configure, layer_closed };
 
 // ---------------------------------------------------------------------------------------------
 // Input: one pointer and one keyboard for the process, routed to whichever of our surfaces has
 // the focus (the capture overlay here; Settings, the walkthrough and the preview in ui_linux.c).
 
-typedef struct {
+typedef struct Target {
+    struct Target *next;
     struct wl_surface *surf; RlPointerFn ptr; RlKeyFn key; void *ud; const char *cursor;
     RlTypedFn typed; void (*focus)(int on);
 } Target;
-#define MAX_TARGETS 24
-static Target g_targets[MAX_TARGETS];
+static Target *g_targets;   // no limit: there can be any number of previews
 static uint32_t g_enter_serial;
 static Target *g_ptr_focus, *g_kb_focus;
 static struct wl_pointer *g_pointer;
@@ -2045,20 +2068,22 @@ static struct wl_cursor_theme *g_cursor_theme;
 static struct wl_surface *g_cursor_surf;
 
 static Target *target_for(struct wl_surface *s) {
-    for (int i = 0; i < MAX_TARGETS; i++) if (g_targets[i].surf && g_targets[i].surf == s) return &g_targets[i];
+    for (Target *t = g_targets; t && s; t = t->next) if (t->surf == s) return t;
     return NULL;
 }
 void rl_input_add(struct wl_surface *surf, RlPointerFn ptr, RlKeyFn key, void *ud, const char *cursor) {
-    for (int i = 0; i < MAX_TARGETS; i++) {
-        if (!g_targets[i].surf) { g_targets[i] = (Target){ surf, ptr, key, ud, cursor, NULL, NULL }; return; }
-    }
+    Target *t = malloc(sizeof *t);
+    if (!t) return;
+    *t = (Target){ g_targets, surf, ptr, key, ud, cursor, NULL, NULL };
+    g_targets = t;
 }
 void rl_input_remove(struct wl_surface *surf) {
     Target *t = target_for(surf);
     if (!t) return;
     if (g_ptr_focus == t) g_ptr_focus = NULL;
     if (g_kb_focus == t) g_kb_focus = NULL;
-    memset(t, 0, sizeof *t);
+    for (Target **at = &g_targets; *at; at = &(*at)->next) if (*at == t) { *at = t->next; break; }
+    free(t);
 }
 
 static void set_cursor(uint32_t serial, const char *name) {

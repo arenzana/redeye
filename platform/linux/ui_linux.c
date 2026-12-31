@@ -21,6 +21,7 @@
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,17 +78,19 @@ static int g_hidden(void) { return getenv("REDEYE_ONBOARD_HIDDEN") != NULL; }
 // ---------------------------------------------------------------------------------------------
 // Actions waiting for the core
 
-static uint32_t g_queue[64];
+static struct { uint32_t action, thumb; } g_queue[64];   // thumb: the preview it is about, 0 for none
 static int g_qhead, g_qtail;
 int64_t redeye_update_platform(uint8_t *out, size_t cap);
 static uint64_t g_update_at;   // when to ask the core for the next update check; 0 before the app runs
 
-void redeye_post_action(uint32_t action, int32_t only_if_idle) {
-    if (only_if_idle && g_qhead != g_qtail) return;
+static void post(uint32_t action, uint32_t thumb) {
     int next = (g_qtail + 1) % 64;
     if (next == g_qhead) return;
-    g_queue[g_qtail] = action;
+    g_queue[g_qtail].action = action; g_queue[g_qtail].thumb = thumb;
     g_qtail = next;
+}
+void redeye_post_action(uint32_t action, int32_t only_if_idle) {
+    if (!only_if_idle || g_qhead == g_qtail) post(action, 0);
 }
 static void local_action(uint32_t action);
 static void act(uint32_t action) {
@@ -198,6 +201,8 @@ static void bus_drain(sd_bus **b) {
 
 // Waits up to `ms` (-1: until something happens) for Wayland or D-Bus traffic and handles it.
 // Returns -1 when the Wayland connection is gone.
+static int g_scrolls[4];
+static int holds_sweep(void);
 static int ui_wait(int ms) {
     if (!rl_dpy) {   // no display (drawing to files only): just serve the bus
         bus_drain(&g_bus); bus_drain(&g_tray); bus_drain(rl_keys_bus());
@@ -205,11 +210,12 @@ static int ui_wait(int ms) {
     }
     if (rl_prepare(rl_dpy) < 0) return -1;
     if (wl_display_flush(rl_dpy) < 0 && errno != EAGAIN) { wl_display_cancel_read(rl_dpy); return -1; }
-    struct pollfd f[4];
+    struct pollfd f[8];
     int n = 0;
     f[n++] = (struct pollfd){ wl_display_get_fd(rl_dpy), POLLIN, 0 };
     sd_bus *buses[3] = { g_bus, g_tray, *rl_keys_bus() };
-    int timeout = ms;
+    int timeout = ms, hold = holds_sweep();
+    if (hold >= 0 && (timeout < 0 || hold < timeout)) timeout = hold;
     for (int i = 0; i < 3; i++) {
         if (!buses[i]) continue;
         int ev = sd_bus_get_events(buses[i]);
@@ -222,10 +228,17 @@ static int ui_wait(int ms) {
             if (timeout < 0 || left < timeout) timeout = left;
         }
     }
+    int first = n;
+    for (int i = 0; i < 4; i++) f[n++] = (struct pollfd){ g_scrolls[i], POLLIN, 0 };   // -1 is skipped
     int pr = poll(f, (nfds_t)n, timeout);
     if (pr > 0 && (f[0].revents & POLLIN)) wl_display_read_events(rl_dpy); else wl_display_cancel_read(rl_dpy);
     if (pr > 0 && (f[0].revents & (POLLHUP | POLLERR))) return -1;
     if (wl_display_dispatch_pending(rl_dpy) < 0) return -1;
+    for (int i = 0; pr > 0 && i < 4; i++) {
+        if (g_scrolls[i] < 0 || !f[first + i].revents) continue;
+        close(g_scrolls[i]); g_scrolls[i] = -1;
+        rl_thumb_scroll(0);   // that scrolling capture is over
+    }
     bus_drain(&g_bus); bus_drain(&g_tray);
     return 0;
 }
@@ -977,34 +990,57 @@ int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) {
 void redeye_open_privacy_settings(void) {}
 static void tray_stop(void);
 void redeye_relaunch(void);   // with the updater, at the end of this file
+int32_t redeye_display_count(void);   // reads the displays again
 
 // ---------------------------------------------------------------------------------------------
-// The corner preview: a small layer-shell surface at the bottom left of the display the shot came
-// from. It never takes the keyboard, and it stays until it is closed, used or dragged out. Without
-// layer-shell (GNOME) it is an ordinary small window, wherever the desktop puts it.
+// The corner previews: small layer-shell surfaces at the bottom left of the display their shot came
+// from, a new one above the ones already there. They never take the keyboard, and each stays until it
+// is closed, used or dragged out. Without layer-shell (GNOME) they are ordinary small windows,
+// wherever the desktop puts them.
 
-#define TH_W (th.w)   // 272, or wider when the buttons need it in this language
 #define TH_H 216
-static struct {
-    int open, configured, dirty, saved, output;
-    int w;
-    int confirm, answer;         // the agent confirm step: answer -1 waiting, 1 share, 0 cancel
+#define TH_LEAST 272
+typedef struct {
+    uint32_t number;             // never 0; what an action in the queue goes by
+    uint32_t out_id;             // the display, by the compositor's number: places in rl_out move
+    int open, configured, dirty;
+    int w;                       // TH_LEAST, or wider when the buttons need it in this language
+    int mx, my;                  // from the left and the bottom of what panels leave free
+    int lost, moves;             // the compositor took the surface away: it gets a new one
+    uint64_t moved_at;
     struct wl_surface *surf;
     struct zwlr_layer_surface_v1 *layer;
     RlPlain plain;
     struct wl_callback *frame_cb;
     uint8_t *png; size_t png_len;
-    cairo_surface_t *image;
+    cairo_surface_t *image;      // small, for drawing
     char file[1100];
     Ctl ctl[3];
     int hover, down;
     double down_x, down_y;
     int pressed_image;
     uint32_t press_serial;
-    struct wl_data_device *device;
-    struct wl_data_source *source;
-    struct wl_surface *icon;
-} th;
+} Thumb;
+static Thumb **g_th;             // the oldest first
+static int g_nth;
+static uint32_t g_acted;         // the preview the last action given to the core came from, 0 for none
+static int g_worked;             // memory was freed that the system can have back
+static int g_away_shot, g_away_scroll;   // why the previews are out of sight
+// The confirm step of an agent request: a preview of its own, in the process of the command.
+static Thumb *g_ask;
+static int g_answer;             // -1 waiting, 1 share, 0 cancel
+static struct { struct wl_data_device *device; struct wl_data_source *source; struct wl_surface *icon; Thumb *t; } g_drag;
+
+static int g_nhold;
+static int thumbs_away(void) { return g_away_shot || g_away_scroll || g_nhold; }
+static int thumb_place(const Thumb *t) {
+    for (int i = 0; i < rl_nout; i++) if (rl_out[i].id == t->out_id && !rl_out[i].gone) return i;
+    return -1;
+}
+static Thumb *thumb_by(uint32_t number) {
+    for (int i = 0; number && i < g_nth; i++) if (g_th[i]->number == number) return g_th[i];
+    return NULL;
+}
 
 typedef struct { const uint8_t *p; size_t n, at; } Reader;
 static cairo_status_t png_read(void *closure, unsigned char *data, unsigned int length) {
@@ -1014,88 +1050,160 @@ static cairo_status_t png_read(void *closure, unsigned char *data, unsigned int 
     r->at += length;
     return CAIRO_STATUS_SUCCESS;
 }
-static void thumb_image_rect(double *x, double *y, double *w, double *h) { *x = 12; *y = 12; *w = TH_W - 24; *h = TH_H - 24 - 44; }
-static void thumb_render(cairo_t *cr) {
+static void thumb_image_rect(const Thumb *t, double *x, double *y, double *w, double *h) { *x = 12; *y = 12; *w = t->w - 24; *h = TH_H - 24 - 44; }
+static void thumb_render(const Thumb *t, cairo_t *cr) {
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_rgba(cr, 0, 0, 0, 0);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-    rounded(cr, 0.5, 0.5, TH_W - 1, TH_H - 1, 12);
+    rounded(cr, 0.5, 0.5, t->w - 1, TH_H - 1, 12);
     rgb(cr, C_BG); cairo_fill_preserve(cr);
     rgb(cr, C_EDGE); cairo_set_line_width(cr, 1); cairo_stroke(cr);
     double bx, by, bw, bh;
-    thumb_image_rect(&bx, &by, &bw, &bh);
+    thumb_image_rect(t, &bx, &by, &bw, &bh);
     rounded(cr, bx, by, bw, bh, 6);
     rgb(cr, C_WELL); cairo_fill(cr);
-    if (th.image) {
-        double iw = cairo_image_surface_get_width(th.image), ih = cairo_image_surface_get_height(th.image);
-        double k = fmin(bw / iw, bh / ih);
-        if (k > 1) k = 1;
+    if (t->image) {
+        double iw = 1, ih = 1, dx = 1, dy = 1;
+        cairo_surface_get_device_scale(t->image, &dx, &dy);
+        iw = cairo_image_surface_get_width(t->image) / dx; ih = cairo_image_surface_get_height(t->image) / dy;
+        double k = fmin(1, fmin(bw / iw, bh / ih));
         cairo_save(cr);
         rounded(cr, bx, by, bw, bh, 6);
         cairo_clip(cr);
         cairo_translate(cr, bx + (bw - iw * k) / 2, by + (bh - ih * k) / 2);
         cairo_scale(cr, k, k);
-        cairo_set_source_surface(cr, th.image, 0, 0);
+        cairo_set_source_surface(cr, t->image, 0, 0);
         cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
         cairo_paint(cr);
         cairo_restore(cr);
     }
-    for (int i = 0; i < 3; i++) draw_ctl(cr, &th.ctl[i], th.hover == i, th.down == i, 0);
+    for (int i = 0; i < 3; i++) draw_ctl(cr, &t->ctl[i], t->hover == i, t->down == i, 0);
 }
 static void thumb_frame_done(void *d, struct wl_callback *cb, uint32_t t);
 static const struct wl_callback_listener thumb_frame_listener = { thumb_frame_done };
-static void thumb_draw(void) {
-    if (!th.open || !th.configured || !th.surf) return;
-    if (th.frame_cb) { th.dirty = 1; return; }
-    int scale = draw_scale(th.output);
+static void thumb_draw(Thumb *t) {
+    if (!t->open || !t->configured || !t->surf) return;
+    if (t->frame_cb) { t->dirty = 1; return; }
+    // Out of sight is a clear picture on the same surface: its place, its order among the others and,
+    // on GNOME, where the person moved it all stay.
+    int away = thumbs_away() && t != g_ask;
+    int scale = draw_scale(thumb_place(t));
+    if (away) scale = 1;
+    int bw = t->w * scale, bh = TH_H * scale;   // clear too: Hyprland loses what grows out of a smaller buffer
     cairo_surface_t *cs = NULL;
-    Buf *b = buf_new(TH_W * scale, TH_H * scale, &cs);
+    Buf *b = buf_new(bw, bh, &cs);
     if (!b) return;
-    cairo_t *cr = cairo_create(cs);
-    cairo_scale(cr, scale, scale);
-    thumb_render(cr);
-    cairo_destroy(cr);
+    if (!away) {
+        cairo_t *cr = cairo_create(cs);
+        cairo_scale(cr, scale, scale);
+        thumb_render(t, cr);
+        cairo_destroy(cr);
+    }
     cairo_surface_flush(cs);
     cairo_surface_destroy(cs);
-    th.dirty = 0;
-    wl_surface_set_buffer_scale(th.surf, scale);
-    wl_surface_attach(th.surf, b->b, 0, 0);
-    wl_surface_damage_buffer(th.surf, 0, 0, TH_W * scale, TH_H * scale);
-    th.frame_cb = wl_surface_frame(th.surf);
-    wl_callback_add_listener(th.frame_cb, &thumb_frame_listener, NULL);
-    wl_surface_commit(th.surf);
+    t->dirty = 0;
+    struct wl_region *none = away ? wl_compositor_create_region(rl_comp) : NULL;
+    wl_surface_set_input_region(t->surf, none);   // no region: all of it
+    if (none) wl_region_destroy(none);
+    wl_surface_set_buffer_scale(t->surf, scale);
+    wl_surface_attach(t->surf, b->b, 0, 0);
+    wl_surface_damage_buffer(t->surf, 0, 0, bw, bh);
+    t->frame_cb = wl_surface_frame(t->surf);
+    wl_callback_add_listener(t->frame_cb, &thumb_frame_listener, t);
+    wl_surface_commit(t->surf);
     wl_display_flush(rl_dpy);
 }
-static void thumb_frame_done(void *d, struct wl_callback *cb, uint32_t t) {
-    (void)d; (void)t;
+static void thumb_frame_done(void *d, struct wl_callback *cb, uint32_t at) {
+    (void)at;
+    Thumb *t = d;
     wl_callback_destroy(cb);
-    th.frame_cb = NULL;
-    if (th.dirty) thumb_draw();
+    t->frame_cb = NULL;
+    if (t->dirty) thumb_draw(t);
+}
+static void thumb_ready(Thumb *t) {
+    t->configured = 1;
+    t->dirty = 1;
+    if (!t->frame_cb) thumb_draw(t);
 }
 static void thumb_layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
-    (void)d; (void)w; (void)h;
-    zwlr_layer_surface_v1_ack_configure(l, serial);
-    th.configured = 1;
-    th.dirty = 1;
-    if (!th.frame_cb) thumb_draw();
-}
-void redeye_thumb_close(void);
-static void thumb_layer_closed(void *d, struct zwlr_layer_surface_v1 *l) {
-    (void)d; (void)l;
-    if (th.confirm && th.answer < 0) th.answer = 0;   // taken away by the compositor: not a yes
-    redeye_thumb_close();
-}
-static void thumb_sized(int w, int h) {
     (void)w; (void)h;
-    th.configured = 1;
-    th.dirty = 1;
-    if (!th.frame_cb) thumb_draw();
+    zwlr_layer_surface_v1_ack_configure(l, serial);
+    thumb_ready(d);
 }
-static void thumb_closed(void) { thumb_layer_closed(NULL, NULL); }
+static void thumb_drop(Thumb *t);
+static void thumb_layer_closed(void *d, struct zwlr_layer_surface_v1 *l) {
+    (void)l;
+    Thumb *t = d;
+    t->configured = 0;
+    if (t == g_ask) { if (g_answer < 0) g_answer = 0; }   // taken away by the compositor: not a yes
+    else t->lost = 1;                                     // its display went: thumbs_settle finds another
+}
+static void thumb_sized(RlPlain *p, int w, int h) { (void)w; (void)h; thumb_ready((Thumb *)((char *)p - offsetof(Thumb, plain))); }
+static void thumb_closed(RlPlain *p) {
+    Thumb *t = (Thumb *)((char *)p - offsetof(Thumb, plain));
+    if (t == g_ask) { if (g_answer < 0) g_answer = 0; }
+    else thumb_drop(t);          // an ordinary window: the person closed it
+}
 static const struct zwlr_layer_surface_v1_listener thumb_layer_listener = { thumb_layer_configure, thumb_layer_closed };
 
-// Dragging the preview out hands the shot to another app, as a file and as PNG data.
+// The surface goes; the preview itself can get another.
+static void thumb_unmap(Thumb *t) {
+    if (t->surf) rl_input_remove(t->surf);
+    if (t->layer && t->configured) { t->configured = 0; rl_vanish(t->surf, NULL); }
+    t->configured = 0;
+    if (t->frame_cb) { wl_callback_destroy(t->frame_cb); t->frame_cb = NULL; }
+    if (t->layer) { zwlr_layer_surface_v1_destroy(t->layer); t->layer = NULL; }
+    rl_plain_close(&t->plain);
+    if (t->surf) { wl_surface_destroy(t->surf); t->surf = NULL; }
+    if (rl_dpy) wl_display_flush(rl_dpy);
+    t->hover = t->down = -1; t->pressed_image = 0;
+}
+
+// Temporary copies whose preview is gone. A drop target may still be reading one: they stay a minute.
+#define OLD_MS 60000
+static struct { char *path; uint64_t at; } g_old[128];
+static int g_nold;
+static void old_add(const char *path) {
+    if (!path[0]) return;
+    if (g_nold == 128) { unlink(g_old[0].path); free(g_old[0].path); memmove(g_old, g_old + 1, sizeof g_old[0] * (size_t)--g_nold); }
+    char *p = strdup(path);
+    if (!p) { unlink(path); return; }
+    g_old[g_nold].path = p; g_old[g_nold++].at = now_ms();
+}
+// Removes those whose time is up. Milliseconds until the next one, -1 when there is none.
+static int old_sweep(void) {
+    uint64_t now = now_ms();
+    while (g_nold && now - g_old[0].at >= OLD_MS) {
+        unlink(g_old[0].path); free(g_old[0].path);
+        memmove(g_old, g_old + 1, sizeof g_old[0] * (size_t)--g_nold);
+    }
+    return g_nold ? (int)(OLD_MS - (now - g_old[0].at)) + 20 : -1;
+}
+// Removes the temporary copies when Redeye quits.
+static void thumb_forget(void) {
+    for (int i = 0; i < g_nth; i++) if (g_th[i]->file[0]) { unlink(g_th[i]->file); g_th[i]->file[0] = 0; }
+    for (int i = 0; i < g_nold; i++) unlink(g_old[i].path);
+    g_nold = 0;
+}
+static void thumb_free(Thumb *t) {
+    old_add(t->file);
+    free(t->png);
+    if (t->image) cairo_surface_destroy(t->image);
+    free(t);
+}
+static void thumbs_lay_out(void);
+static void thumb_drop(Thumb *t) {
+    if (!t->open) return;
+    t->open = 0;
+    for (int i = 0; i < g_nth; i++) if (g_th[i] == t) { memmove(g_th + i, g_th + i + 1, sizeof *g_th * (size_t)(--g_nth - i)); break; }
+    thumb_unmap(t);
+    g_worked = 1;
+    if (g_drag.t != t) thumb_free(t);   // a drag in flight keeps the picture
+    thumbs_lay_out();
+}
+
+// Dragging a preview out hands the shot to another app, as a file and as PNG data.
 // 0 when all of it is written.
 static int write_all(int fd, const void *data, size_t len) {
     const uint8_t *p = data;
@@ -1120,23 +1228,28 @@ static void src_target(void *d, struct wl_data_source *s, const char *mime) { (v
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd) {
     (void)d; (void)s;
     signal(SIGPIPE, SIG_IGN);
-    if (!strcmp(mime, "image/png")) rl_send_all(fd, th.png, th.png_len);
+    Thumb *t = g_drag.t;
+    if (!t) { close(fd); return; }
+    if (!strcmp(mime, "image/png")) rl_send_all(fd, t->png, t->png_len);
     else {
         char uri[3400];
-        uri_for(th.file, uri, sizeof uri - 3);
+        uri_for(t->file, uri, sizeof uri - 3);
         if (!strcmp(mime, "text/uri-list")) strcat(uri, "\r\n");
         rl_send_all(fd, uri, strlen(uri));
     }
     close(fd);
 }
-static void drag_end(void) {
-    if (th.source) { wl_data_source_destroy(th.source); th.source = NULL; }
-    if (th.icon) { wl_surface_destroy(th.icon); th.icon = NULL; }
+static Thumb *drag_end(void) {
+    if (g_drag.source) { wl_data_source_destroy(g_drag.source); g_drag.source = NULL; }
+    if (g_drag.icon) { wl_surface_destroy(g_drag.icon); g_drag.icon = NULL; }
+    Thumb *t = g_drag.t;
+    g_drag.t = NULL;
+    if (t && !t->open) { thumb_free(t); t = NULL; }   // closed meanwhile
+    return t;
 }
-static void thumb_empty(void);
-static void src_cancelled(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); if (!th.open) thumb_empty(); }
+static void src_cancelled(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); }
 static void src_drop(void *d, struct wl_data_source *s) { (void)d; (void)s; }
-static void src_finished(void *d, struct wl_data_source *s) { (void)d; (void)s; drag_end(); redeye_thumb_close(); }
+static void src_finished(void *d, struct wl_data_source *s) { (void)d; (void)s; Thumb *t = drag_end(); if (t) thumb_drop(t); }
 static void src_action(void *d, struct wl_data_source *s, uint32_t a) { (void)d; (void)s; (void)a; }
 static const struct wl_data_source_listener src_listener = { src_target, src_send, src_cancelled, src_drop, src_finished, src_action };
 
@@ -1163,23 +1276,24 @@ static void dev_selection(void *d, struct wl_data_device *dev, struct wl_data_of
 }
 static const struct wl_data_device_listener dev_listener = { dev_offer, dev_enter, dev_leave, dev_motion, dev_drop, dev_selection };
 
-static void thumb_start_drag(void) {
-    if (!rl_data_mgr || !rl_seat || th.source || !th.file[0]) return;
-    if (!th.device) {
-        th.device = wl_data_device_manager_get_data_device(rl_data_mgr, rl_seat);
-        wl_data_device_add_listener(th.device, &dev_listener, NULL);
+static void thumb_start_drag(Thumb *t) {
+    if (!rl_data_mgr || !rl_seat || g_drag.source || !t->file[0]) return;
+    if (!g_drag.device) {
+        g_drag.device = wl_data_device_manager_get_data_device(rl_data_mgr, rl_seat);
+        wl_data_device_add_listener(g_drag.device, &dev_listener, NULL);
     }
-    th.source = wl_data_device_manager_create_data_source(rl_data_mgr);
-    wl_data_source_add_listener(th.source, &src_listener, NULL);
-    wl_data_source_offer(th.source, "text/uri-list");
-    wl_data_source_offer(th.source, "image/png");
-    wl_data_source_offer(th.source, "text/plain;charset=utf-8");
-    if (wl_data_device_manager_get_version(rl_data_mgr) >= 3) wl_data_source_set_actions(th.source, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+    g_drag.t = t;
+    g_drag.source = wl_data_device_manager_create_data_source(rl_data_mgr);
+    wl_data_source_add_listener(g_drag.source, &src_listener, NULL);
+    wl_data_source_offer(g_drag.source, "text/uri-list");
+    wl_data_source_offer(g_drag.source, "image/png");
+    wl_data_source_offer(g_drag.source, "text/plain;charset=utf-8");
+    if (wl_data_device_manager_get_version(rl_data_mgr) >= 3) wl_data_source_set_actions(g_drag.source, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
     // What follows the pointer: the shot at half the preview's size.
-    th.icon = wl_compositor_create_surface(rl_comp);
-    wl_data_device_start_drag(th.device, th.source, th.surf, th.icon, th.press_serial);
-    if (th.image) {
-        int iw = 124, ih = 80, scale = draw_scale(th.output);
+    g_drag.icon = wl_compositor_create_surface(rl_comp);
+    wl_data_device_start_drag(g_drag.device, g_drag.source, t->surf, g_drag.icon, t->press_serial);
+    if (t->image) {
+        int iw = 124, ih = 80, scale = draw_scale(thumb_place(t));
         cairo_surface_t *cs = NULL;
         Buf *b = buf_new(iw * scale, ih * scale, &cs);
         if (b) {
@@ -1187,145 +1301,411 @@ static void thumb_start_drag(void) {
             cairo_scale(cr, scale, scale);
             cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE); cairo_set_source_rgba(cr, 0, 0, 0, 0); cairo_paint(cr);
             cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-            double w0 = cairo_image_surface_get_width(th.image), h0 = cairo_image_surface_get_height(th.image);
+            double w0 = cairo_image_surface_get_width(t->image), h0 = cairo_image_surface_get_height(t->image);
             double k = fmin(iw / w0, ih / h0);
             cairo_translate(cr, (iw - w0 * k) / 2, (ih - h0 * k) / 2);
             cairo_scale(cr, k, k);
-            cairo_set_source_surface(cr, th.image, 0, 0);
+            cairo_set_source_surface(cr, t->image, 0, 0);
             cairo_paint_with_alpha(cr, 0.9);
             cairo_destroy(cr);
             cairo_surface_flush(cs); cairo_surface_destroy(cs);
-            wl_surface_set_buffer_scale(th.icon, scale);
-            wl_surface_attach(th.icon, b->b, 0, 0);
-            wl_surface_damage_buffer(th.icon, 0, 0, iw * scale, ih * scale);
-            wl_surface_commit(th.icon);
+            wl_surface_set_buffer_scale(g_drag.icon, scale);
+            wl_surface_attach(g_drag.icon, b->b, 0, 0);
+            wl_surface_damage_buffer(g_drag.icon, 0, 0, iw * scale, ih * scale);
+            wl_surface_commit(g_drag.icon);
         }
     }
     wl_display_flush(rl_dpy);
-    th.pressed_image = 0; th.down = -1;
+    t->pressed_image = 0; t->down = -1;
 }
+static void thumb_act(Thumb *t, uint32_t action);
 static void thumb_pointer(void *ud, int kind, double x, double y, uint32_t button, uint32_t serial) {
-    (void)ud;
-    int at = ctl_at(th.ctl, 3, x, y);
-    int before_hover = th.hover, before_down = th.down;
-    if (kind == RL_LEAVE) { th.hover = -1; th.down = -1; th.pressed_image = 0; }
-    else if (kind == RL_ENTER) th.hover = at;
+    Thumb *t = ud;
+    int at = ctl_at(t->ctl, 3, x, y);
+    int before_hover = t->hover, before_down = t->down;
+    if (kind == RL_LEAVE) { t->hover = -1; t->down = -1; t->pressed_image = 0; }
+    else if (kind == RL_ENTER) t->hover = at;
     else if (kind == RL_MOTION) {
-        th.hover = at;
-        if (th.pressed_image && hypot(x - th.down_x, y - th.down_y) >= 4) { thumb_start_drag(); return; }
+        t->hover = at;
+        if (t->pressed_image && hypot(x - t->down_x, y - t->down_y) >= 4) { thumb_start_drag(t); return; }
     } else if (kind == RL_DOWN && button == 0x110) {
-        th.down = at; th.down_x = x; th.down_y = y; th.press_serial = serial;
+        t->down = at; t->down_x = x; t->down_y = y; t->press_serial = serial;
         double bx, by, bw, bh;
-        thumb_image_rect(&bx, &by, &bw, &bh);
-        th.pressed_image = !th.confirm && at < 0 && x >= bx && x < bx + bw && y >= by && y < by + bh;
+        thumb_image_rect(t, &bx, &by, &bw, &bh);
+        t->pressed_image = t != g_ask && at < 0 && x >= bx && x < bx + bw && y >= by && y < by + bh;
         // An ordinary window can be moved out of the way by what is not a button or the picture.
-        if (th.plain.top && at < 0 && !th.pressed_image) xdg_toplevel_move(th.plain.top, rl_seat, serial);
+        if (t->plain.top && at < 0 && !t->pressed_image) xdg_toplevel_move(t->plain.top, rl_seat, serial);
     } else if (kind == RL_UP && button == 0x110) {
-        int was = th.down;
-        th.down = -1; th.pressed_image = 0;
-        if (was >= 0 && was == at) { act(th.ctl[at].action); return; }
+        int was = t->down;
+        t->down = -1; t->pressed_image = 0;
+        if (was >= 0 && was == at) { thumb_act(t, t->ctl[at].action); return; }
     }
-    if (th.open && (th.hover != before_hover || th.down != before_down)) thumb_draw();
+    if (t->open && (t->hover != before_hover || t->down != before_down)) thumb_draw(t);
 }
 
-static void thumb_forget(void);
-static void thumb_empty(void) {
-    free(th.png); th.png = NULL; th.png_len = 0;
-    if (th.image) cairo_surface_destroy(th.image);
-    th.image = NULL;
+// A new preview with a copy of the PNG and a small picture of it for drawing. NULL when it cannot be read.
+static Thumb *thumb_new(const uint8_t *png, size_t len) {
+    Reader r = { png, len, 0 };
+    cairo_surface_t *full = cairo_image_surface_create_from_png_stream(png_read, &r);
+    Thumb *t = cairo_surface_status(full) == CAIRO_STATUS_SUCCESS ? calloc(1, sizeof *t) : NULL;
+    if (t) t->png = malloc(len ? len : 1);
+    if (!t || !t->png) { cairo_surface_destroy(full); free(t); return NULL; }
+    memcpy(t->png, png, len);
+    t->png_len = len;
+    int on = rl_last_output >= 0 && rl_last_output < rl_nout ? rl_last_output : 0;
+    if (rl_nout > 0) t->out_id = rl_out[on].id;
+    t->hover = t->down = -1;
+    // Never larger than it is shown, at the density of the densest display (two for the picture of a test).
+    double iw = cairo_image_surface_get_width(full), ih = cairo_image_surface_get_height(full);
+    double dense = fmax(2, draw_scale(-1)), k = fmin(1, fmin(400 / iw, (TH_H - 68) / ih));
+    int w = (int)fmax(1, ceil(iw * k * dense)), h = (int)fmax(1, ceil(ih * k * dense));
+    if (w >= iw && h >= ih) { t->image = full; return t; }
+    t->image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t *cr = cairo_create(t->image);
+    cairo_scale(cr, w / iw, h / ih);
+    cairo_set_source_surface(cr, full, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_destroy(full);
+    cairo_surface_set_device_scale(t->image, dense, dense);
+    return t;
 }
-// Takes a copy of the PNG and decodes it for drawing. 0 ok.
-static int thumb_load(const uint8_t *png, size_t len) {
-    free(th.png);
-    th.png = malloc(len ? len : 1);
-    if (!th.png) return 1;
-    memcpy(th.png, png, len);
-    th.png_len = len;
-    if (th.image) { cairo_surface_destroy(th.image); th.image = NULL; }
-    Reader r = { th.png, th.png_len, 0 };
-    th.image = cairo_image_surface_create_from_png_stream(png_read, &r);
-    if (cairo_surface_status(th.image) != CAIRO_STATUS_SUCCESS) { cairo_surface_destroy(th.image); th.image = NULL; return 1; }
-    th.output = rl_last_output >= 0 && rl_last_output < rl_nout ? rl_last_output : 0;
-    th.hover = -1; th.down = -1;
-    return 0;
+static void thumb_button(Thumb *t, int i, double x, double w, const char *label, uint32_t action, int main) {
+    t->ctl[i] = (Ctl){ CTL_BUTTON, x, TH_H - 12 - 28, w, 28, "", action, 0, main, 0 };
+    snprintf(t->ctl[i].label, sizeof t->ctl[i].label, "%s", label);
 }
-static void thumb_button(int i, double x, double w, const char *label, uint32_t action, int main) {
-    th.ctl[i] = (Ctl){ CTL_BUTTON, x, TH_H - 12 - 28, w, 28, "", action, 0, main, 0 };
-    snprintf(th.ctl[i].label, sizeof th.ctl[i].label, "%s", label);
-}
-static void thumb_write_snapshot(const char *path) {
-    cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, TH_W * 2, TH_H * 2);
+static void thumb_write_snapshot(const Thumb *t, const char *path) {
+    cairo_surface_t *cs = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, t->w * 2, TH_H * 2);
     cairo_t *cr = cairo_create(cs);
     cairo_scale(cr, 2, 2);
-    thumb_render(cr);
+    thumb_render(t, cr);
     cairo_destroy(cr);
     cairo_surface_write_to_png(cs, path);
     cairo_surface_destroy(cs);
 }
 // KDE puts a full-screen window over the top layer; the preview and the request have to be seen.
 static uint32_t corner_layer(void) { return rl_wlroots() ? ZWLR_LAYER_SHELL_V1_LAYER_TOP : ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY; }
-// Puts the preview on screen: bottom left of the display the shot came from.
-static void thumb_map(void) {
-    th.surf = wl_compositor_create_surface(rl_comp);
-    rl_input_add(th.surf, thumb_pointer, NULL, NULL, "default");
-    th.configured = 0; th.dirty = 0; th.frame_cb = NULL;
-    th.open = 1;
+// Puts a preview on screen, at the place thumbs_lay_out gave it.
+static void thumb_map(Thumb *t) {
+    int on = thumb_place(t);
+    if (on < 0) on = 0;
+    t->surf = wl_compositor_create_surface(rl_comp);
+    rl_input_add(t->surf, thumb_pointer, NULL, t, "default");
+    t->configured = 0; t->dirty = 0; t->lost = 0;
+    t->open = 1;
     if (!rl_layer_shell) {
-        rl_plain_open(&th.plain, th.surf, "Redeye", TH_W, TH_H, NULL, thumb_sized, thumb_closed);
+        rl_plain_open(&t->plain, t->surf, "Redeye", t->w, TH_H, NULL, thumb_sized, thumb_closed);
         wl_display_flush(rl_dpy);
         return;
     }
-    th.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, th.surf, rl_out[th.output].out,
-                                                     corner_layer(), "redeye-preview");
-    zwlr_layer_surface_v1_add_listener(th.layer, &thumb_layer_listener, NULL);
-    zwlr_layer_surface_v1_set_size(th.layer, TH_W, TH_H);
-    zwlr_layer_surface_v1_set_anchor(th.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-    zwlr_layer_surface_v1_set_margin(th.layer, 0, 0, 20, 20);
-    zwlr_layer_surface_v1_set_keyboard_interactivity(th.layer, 0);   // never takes the keyboard
-    wl_surface_commit(th.surf);
+    t->layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, t->surf, rl_out[on].out, corner_layer(), "redeye-preview");
+    zwlr_layer_surface_v1_add_listener(t->layer, &thumb_layer_listener, t);
+    zwlr_layer_surface_v1_set_size(t->layer, (uint32_t)t->w, TH_H);
+    zwlr_layer_surface_v1_set_anchor(t->layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+    zwlr_layer_surface_v1_set_margin(t->layer, 0, 0, t->my, t->mx);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(t->layer, 0);   // never takes the keyboard
+    wl_surface_commit(t->surf);
     wl_display_flush(rl_dpy);
 }
 
-// Shows the preview for a new shot (replacing any earlier one). `saved` says a file was already
-// written, so the first button offers the folder instead of saving again.
-void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
-    redeye_thumb_close();
-    th.confirm = 0;
-    if (thumb_load(png, len) != 0) return;
-    th.saved = saved != 0;
-    const char *first = th.saved ? T("Show in Folder") : T("Save");
-    memset(th.ctl, 0, sizeof th.ctl);
-    double fw = button_width(first) - 8, mw = button_width(T("Mark Up")) - 8, cw = button_width(T("Close")) - 8;
-    th.w = (int)fmax(272, ceil(12 + fw + 8 + mw + 16 + cw + 12));
-    thumb_button(0, 12, fw, first, th.saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 1);
-    thumb_button(1, 12 + fw + 8, mw, T("Mark Up"), ACT_MARKUP, 0);
-    thumb_button(2, TH_W - 12 - cw, cw, T("Close"), LOCAL_THUMB_CLOSE, 0);
+// What the panels leave free of each display: a surface over all of it is told its size, and goes
+// before anything is shown.
+static struct { uint32_t id; int w, h; } g_room[RL_MAX_OUTPUTS];
+static void room_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
+    (void)l; (void)serial;
+    int i = *(int *)d;
+    if (w > 0 && h > 0) { g_room[i].w = (int)w; g_room[i].h = (int)h; }
+}
+static void room_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; }
+static const struct zwlr_layer_surface_v1_listener room_listener = { room_configure, room_closed };
+static void thumbs_measure(void) {
+    if (!rl_layer_shell) return;
+    struct wl_surface *surf[RL_MAX_OUTPUTS];
+    struct zwlr_layer_surface_v1 *layer[RL_MAX_OUTPUTS];
+    static int at[RL_MAX_OUTPUTS];
+    for (int i = 0; i < rl_nout; i++) {
+        at[i] = i;
+        g_room[i].id = rl_out[i].id; g_room[i].w = (int)rl_out[i].lw; g_room[i].h = (int)rl_out[i].lh - 40;
+        surf[i] = wl_compositor_create_surface(rl_comp);
+        layer[i] = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, surf[i], rl_out[i].out, corner_layer(), "redeye-room");
+        zwlr_layer_surface_v1_add_listener(layer[i], &room_listener, &at[i]);
+        zwlr_layer_surface_v1_set_anchor(layer[i], 15);
+        wl_surface_commit(surf[i]);
+    }
+    int n = rl_nout;
+    // Some compositors answer a little after the request.
+    wl_display_roundtrip(rl_dpy);
+    wl_display_roundtrip(rl_dpy);
+    for (int i = 0; i < n; i++) { zwlr_layer_surface_v1_destroy(layer[i]); wl_surface_destroy(surf[i]); }
+}
 
-    const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
-    if (shot) thumb_write_snapshot(shot);
-    if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) return;
+// From the bottom left upwards, then in columns to the right. When the display is full the last place
+// is shared, the newest in front. The rest close up when one goes.
+#define TH_EDGE 20
+#define TH_GAP 10
+static void thumbs_lay_out(void) {
+    if (!rl_layer_shell) return;
+    for (int o = 0; o < rl_nout; o++) {
+        int rw = (int)rl_out[o].lw, rh = (int)rl_out[o].lh - 40;
+        for (int i = 0; i < RL_MAX_OUTPUTS; i++) if (g_room[i].id == rl_out[o].id && g_room[i].w > 0) { rw = g_room[i].w; rh = g_room[i].h; }
+        int x = TH_EDGE, y = TH_EDGE, widest = 0, first = 1, px = x, py = y;
+        for (int i = 0; i < g_nth; i++) {
+            Thumb *t = g_th[i];
+            if (t->out_id != rl_out[o].id) continue;
+            if (!first && y + TH_H + TH_GAP > rh) { x += widest + TH_GAP; y = TH_EDGE; widest = 0; }
+            if (first || x + t->w + TH_GAP <= rw) {
+                px = x; py = y;
+                y += TH_H + TH_GAP;
+                if (t->w > widest) widest = t->w;
+            }
+            first = 0;
+            if (t->mx == px && t->my == py) continue;
+            t->mx = px; t->my = py;
+            if (!t->layer) continue;
+            zwlr_layer_surface_v1_set_margin(t->layer, 0, 0, py, px);
+            wl_surface_commit(t->surf);
+        }
+    }
+    if (rl_dpy) wl_display_flush(rl_dpy);
+}
 
-    // A private temporary copy, for dragging out as a file.
+// A display that is unplugged takes its previews' surfaces along; they move to one that is left. Also
+// after a display changed its size.
+static uint64_t outputs_look(void) {
+    uint64_t v = 1469598103934665603ull;
+    for (int i = 0; i < rl_nout; i++) {
+        const RlOutput *u = &rl_out[i];
+        int64_t of[] = { u->id, u->gone, u->now_w, u->now_h, u->mode_w, u->mode_h, u->int_scale };
+        for (size_t k = 0; k < sizeof of / sizeof *of; k++) v = (v ^ (uint64_t)of[k]) * 1099511628211ull;
+    }
+    return v;
+}
+static uint64_t g_looked;
+static void thumbs_settle(void) {
+    if (!g_nth) return;
+    int lost = 0;
+    for (int i = 0; i < g_nth; i++) lost += g_th[i]->lost;
+    if (!lost && outputs_look() == g_looked) return;
+    if (redeye_display_count() <= 0) return;   // none left: they come back with the next display
+    g_looked = outputs_look();
+    thumbs_measure();
+    int moved = 0;
+    for (int i = 0; i < g_nth; i++) {
+        Thumb *t = g_th[i];
+        if (thumb_place(t) < 0) { t->out_id = rl_out[0].id; moved = 1; }
+        moved |= t->lost;
+    }
+    // A compositor that takes them away again and again gets a pause, not a fight.
+    static uint64_t since; static int tries;
+    uint64_t now = now_ms();
+    if (now - since > 10000) { since = now; tries = 0; }
+    if (moved && ++tries > 20) { for (int i = 0; i < g_nth; i++) g_th[i]->lost = 0; moved = 0; }
+    thumbs_lay_out();
+    if (!moved || !rl_layer_shell) return;
+    // All of them again, in order, so that the newest is in front where a place is shared.
+    for (int i = 0; i < g_nth; i++) if (g_th[i]->surf) { g_th[i]->configured = 0; thumb_unmap(g_th[i]); }
+    for (int i = 0; i < g_nth; i++) thumb_map(g_th[i]);
+}
+
+// Out of sight for as long as a capture is made, or back. Waits until they are gone from the screen.
+static void thumbs_apply(int was_away) {
+    int away = thumbs_away();
+    if (away == (was_away != 0)) return;
+    for (int i = 0; i < g_nth; i++) {
+        // Not after the frame before: a compositor sends none for what is covered or clear.
+        if (g_th[i]->frame_cb) { wl_callback_destroy(g_th[i]->frame_cb); g_th[i]->frame_cb = NULL; }
+        thumb_draw(g_th[i]);
+    }
+    for (uint64_t end = now_ms() + 100, now; away && (now = now_ms()) < end;) {
+        int waiting = 0;
+        for (int i = 0; i < g_nth; i++) waiting += g_th[i]->frame_cb != NULL;
+        if (!waiting || rl_pump((int)(end - now)) < 0) break;
+    }
+}
+void redeye_thumb_hide(int32_t on) {
+    int was = thumbs_away();
+    g_away_shot = on != 0;
+    thumbs_apply(was);
+}
+int32_t redeye_thumb_count(void) { return g_nth; }
+// The same while a scrolling capture runs in its own process: `pidfd` tells when it is over, whatever
+// ended it.
+static int g_scrolls[4] = { -1, -1, -1, -1 };
+void rl_thumb_scroll(int start) {
+    int was = thumbs_away();
+    g_away_scroll += start ? 1 : -1;
+    thumbs_apply(was);
+}
+void rl_thumb_scroll_until(int pidfd) {
+    for (int i = 0; i < 4; i++) if (pidfd >= 0 && g_scrolls[i] < 0) { g_scrolls[i] = pidfd; return; }
+    if (pidfd >= 0) close(pidfd);
+    rl_thumb_scroll(0);
+}
+
+// Another redeye process is about to take a picture and asks for the previews to be out of it. Wayland has
+// no way to leave a window out, and they may show what that picture is not to show. Each process holds
+// them on its own; a hold ends with the connection it came over (so also when the process is killed), or
+// when it was not renewed for a while (the process hangs).
+#define HOLD_MS 10000
+static struct { char who[64]; sd_bus_track *track; uint64_t until; } g_hold[16];
+static void hold_end(int i) {
+    int was = thumbs_away();
+    sd_bus_track_unref(g_hold[i].track);
+    memmove(g_hold + i, g_hold + i + 1, sizeof g_hold[0] * (size_t)(--g_nhold - i));
+    thumbs_apply(was);
+}
+static int hold_gone(sd_bus_track *track, void *ud) {
+    (void)ud;
+    for (int i = 0; i < g_nhold; i++) if (g_hold[i].track == track) { hold_end(i); break; }
+    return 0;
+}
+// Ends the holds whose time is up. Milliseconds until the next one, -1 when there is none.
+static int holds_sweep(void) {
+    int next = -1;
+    uint64_t now = now_ms();
+    for (int i = g_nhold - 1; i >= 0; i--) {
+        if (now >= g_hold[i].until) { hold_end(i); continue; }
+        int left = (int)(g_hold[i].until - now) + 5;
+        if (next < 0 || left < next) next = left;
+    }
+    return next;
+}
+static int app_hide(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    const char *who = sd_bus_message_get_sender(m);
+    int i = 0, ok = 0;
+    while (who && i < g_nhold && strcmp(g_hold[i].who, who) != 0) i++;
+    if (who && i == g_nhold && i < 16) {
+        sd_bus_track *track = NULL;
+        if (sd_bus_track_new(g_bus, &track, hold_gone, NULL) >= 0 && sd_bus_track_add_name(track, who) >= 0) {
+            int was = thumbs_away();
+            snprintf(g_hold[i].who, sizeof g_hold[i].who, "%s", who);
+            g_hold[i].track = track;
+            g_hold[i].until = now_ms() + HOLD_MS;
+            g_nhold++;
+            thumbs_apply(was);
+            ok = 1;
+        } else sd_bus_track_unref(track);
+    } else if (who && i < g_nhold) { g_hold[i].until = now_ms() + HOLD_MS; ok = 1; }
+    // What was sent before this is what the next picture shows.
+    if (ok && g_nth && wl_display_roundtrip(rl_dpy) < 0) ok = 0;
+    return sd_bus_reply_method_return(m, "b", ok);
+}
+
+// The other end, in the process that takes the picture. The hold is good for less than HOLD_MS after it
+// was asked for, and asked for again well before that.
+static sd_bus *g_keep;
+static int g_keeps, g_kept;
+static uint64_t g_keep_at;
+static int old_app_preview(void) {   // an app from before this can have one, and has its file here then
     const char *rt = getenv("XDG_RUNTIME_DIR");
     char dir[1024];
     snprintf(dir, sizeof dir, "%s/redeye", (rt && *rt) ? rt : "/tmp");
+    DIR *d = opendir(dir);
+    int there = 0;
+    for (struct dirent *e; d && (e = readdir(d));) there |= !strncmp(e->d_name, "Shot ", 5);
+    if (d) closedir(d);
+    return there;
+}
+static int keep_ask(void) {
+    if (!g_keep && sd_bus_open_user(&g_keep) < 0) { g_keep = NULL; return 1; }   // no bus: no app to reach
+    sd_bus_message *m = NULL, *reply = NULL;
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    int ok = 0;
+    if (sd_bus_message_new_method_call(g_keep, &m, BUS_NAME, BUS_PATH, BUS_NAME, "Hide") >= 0) {
+        sd_bus_message_set_auto_start(m, 0);
+        if (sd_bus_call(g_keep, m, 1000000, &err, &reply) >= 0) sd_bus_message_read(reply, "b", &ok);
+        else if (sd_bus_error_has_name(&err, SD_BUS_ERROR_SERVICE_UNKNOWN) || sd_bus_error_has_name(&err, SD_BUS_ERROR_NAME_HAS_NO_OWNER)) ok = 1;   // no app runs
+        else if (sd_bus_error_has_name(&err, SD_BUS_ERROR_UNKNOWN_METHOD)) ok = !old_app_preview();
+        if (!ok && rl_debug()) fprintf(stderr, "redeye: the previews could not be hidden: %s\n", err.name ? err.name : "refused");
+    }
+    sd_bus_error_free(&err);
+    sd_bus_message_unref(reply);
+    sd_bus_message_unref(m);
+    return ok;
+}
+// Asks the app to take its previews off the screen. Calls nest. 1 when none can be in a picture taken now,
+// 2 when that is so, but they were back in the meantime (a picture made earlier may have them).
+int rl_previews_hide(void) {
+    if (g_bus) return 1;   // this is the app: it has done so itself
+    uint64_t now = now_ms();
+    if (g_keeps++ && now - g_keep_at < 2000) return g_kept;
+    int lapsed = g_keeps > 1 && now - g_keep_at >= HOLD_MS;
+    g_keep_at = now;       // before asking: the app counts from later
+    g_kept = keep_ask();
+    return g_kept && lapsed ? 2 : g_kept;
+}
+// They may come back. 1 when they were away all the time.
+int rl_previews_back(void) {
+    if (g_bus) return 1;
+    int all = g_kept && now_ms() - g_keep_at < HOLD_MS;
+    if (--g_keeps == 0 && g_keep) g_keep = sd_bus_flush_close_unref(g_keep);
+    return all;
+}
+
+// The private folder for temporary copies. What an app that was killed left there goes first.
+static const char *thumb_dir(void) {
+    static char dir[1024];
+    if (dir[0]) return dir;
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    snprintf(dir, sizeof dir, "%s/redeye", (rt && *rt) ? rt : "/tmp");
     mkdir(dir, 0700);
-    static int cleanup;
-    if (!cleanup) { atexit(thumb_forget); cleanup = 1; }
-    if (th.file[0]) unlink(th.file);
+    atexit(thumb_forget);
+    DIR *d = g_bus ? opendir(dir) : NULL;   // only the one running app may clean up
+    for (struct dirent *e; d && (e = readdir(d));) {
+        size_t n = strlen(e->d_name);
+        if (!strncmp(e->d_name, "Shot ", 5) && n > 4 && !strcmp(e->d_name + n - 4, ".png")) unlinkat(dirfd(d), e->d_name, 0);
+    }
+    if (d) closedir(d);
+    return dir;
+}
+static void thumb_keep_file(Thumb *t) {
+    const char *dir = thumb_dir();
     time_t now = time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    snprintf(th.file, sizeof th.file, "%s/Shot %04d-%02d-%02d at %02d.%02d.%02d.png", dir, tm.tm_year + 1900, tm.tm_mon + 1,
-             tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-    int fd = open(th.file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0) th.file[0] = 0;
-    else {
-        int short_of = write_all(fd, th.png, th.png_len);
-        close(fd);
-        if (short_of) { unlink(th.file); th.file[0] = 0; }   // no room: nothing to drag out
+    int fd = -1;
+    for (int k = 1; fd < 0 && k < 100; k++) {
+        char again[16] = "";
+        if (k > 1) snprintf(again, sizeof again, " (%d)", k);
+        snprintf(t->file, sizeof t->file, "%s/Shot %04d-%02d-%02d at %02d.%02d.%02d%s.png", dir, tm.tm_year + 1900, tm.tm_mon + 1,
+                 tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, again);
+        fd = open(t->file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 && errno != EEXIST) break;
     }
-    thumb_map();
+    if (fd < 0) { t->file[0] = 0; return; }
+    int short_of = write_all(fd, t->png, t->png_len);
+    close(fd);
+    if (short_of) { unlink(t->file); t->file[0] = 0; }   // no room: nothing to drag out
+}
+
+// Shows a preview for a new shot, above the earlier ones. `saved` says a file was already written, so
+// the first button offers the folder instead of saving again.
+void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
+    int hidden = g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base);
+    Thumb *t = thumb_new(png, len);
+    if (!t) return;
+    const char *first = saved ? T("Show in Folder") : T("Save");
+    double fw = button_width(first) - 8, mw = button_width(T("Mark Up")) - 8, cw = button_width(T("Close")) - 8;
+    t->w = (int)fmax(TH_LEAST, ceil(12 + fw + 8 + mw + 16 + cw + 12));
+    thumb_button(t, 0, 12, fw, first, saved ? (uint32_t)LOCAL_THUMB_REVEAL : (uint32_t)ACT_THUMB_SAVE, 1);
+    thumb_button(t, 1, 12 + fw + 8, mw, T("Mark Up"), ACT_MARKUP, 0);
+    thumb_button(t, 2, t->w - 12 - cw, cw, T("Close"), LOCAL_THUMB_CLOSE, 0);
+
+    const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
+    if (shot) thumb_write_snapshot(t, shot);
+    Thumb **more = hidden ? NULL : realloc(g_th, sizeof *g_th * (size_t)(g_nth + 1));
+    if (!more) { thumb_free(t); return; }
+    g_th = more;
+    static uint32_t number;
+    t->number = ++number ? number : ++number;
+    thumb_keep_file(t);
+    thumbs_measure();
+    if (!g_nth) g_looked = outputs_look();
+    g_th[g_nth++] = t;
+    thumbs_lay_out();
+    thumb_map(t);
 }
 
 // The request card as its own surface above the preview, for a request that had no picker.
@@ -1341,7 +1721,7 @@ static void card_paint(cairo_t *cr) {
 static void card_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t serial, uint32_t w, uint32_t h) {
     (void)d; (void)w; (void)h;
     zwlr_layer_surface_v1_ack_configure(l, serial);
-    int scale = draw_scale(th.output);
+    int scale = draw_scale(g_ask ? thumb_place(g_ask) : -1);
     cairo_surface_t *cs = NULL;
     Buf *b = buf_new(card.w * scale, card.h * scale, &cs);
     if (!b) return;
@@ -1374,17 +1754,24 @@ static void card_size(void) {
 // The last step of an agent request: the shot in the corner with two choices and nothing else
 // (no dragging out, no other buttons). Blocks until the person chooses. 1 = share with the
 // agent, 0 = cancel. Runs in the command's own process, not in the tray app.
+static int32_t ask(Thumb *t);
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
-    redeye_thumb_close();
-    if (thumb_load(png, len) != 0) return 0;
-    th.confirm = 1; th.answer = -1; th.saved = 0;
-    th.file[0] = 0;   // nothing to drag out
-    memset(th.ctl, 0, sizeof th.ctl);
+    rl_ensure();
+    Thumb *t = thumb_new(png, len);
+    if (!t) return 0;
+    g_ask = t; g_answer = -1;
+    int32_t answer = ask(t);
+    g_ask = NULL;
+    thumb_free(t);
+    return answer;
+}
+static int32_t ask(Thumb *t) {
     double sw = button_width(T("Share with Agent")) - 8, cw = button_width(T("Cancel")) - 8;
-    th.w = (int)fmax(272, ceil(12 + sw + 16 + cw + 12));
-    thumb_button(0, 12, sw, T("Share with Agent"), LOCAL_CONFIRM_SHARE, 1);
-    thumb_button(1, TH_W - 12 - cw, cw, T("Cancel"), LOCAL_CONFIRM_CANCEL, 0);
-    th.ctl[2].hidden = 1;
+    t->w = (int)fmax(TH_LEAST, ceil(12 + sw + 16 + cw + 12));
+    t->mx = t->my = TH_EDGE;
+    thumb_button(t, 0, 12, sw, T("Share with Agent"), LOCAL_CONFIRM_SHARE, 1);
+    thumb_button(t, 1, t->w - 12 - cw, cw, T("Cancel"), LOCAL_CONFIRM_CANCEL, 0);
+    t->ctl[2].hidden = 1;
     // No picker came first (a window was asked for by name): the request card goes above the
     // preview, so who is asking and why is on screen with the two choices.
     int with_card = rl_request_active() && !rl_request_seen();
@@ -1392,7 +1779,7 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
 
     const char *shot = getenv("REDEYE_THUMB_SNAPSHOT");
     if (shot) {
-        thumb_write_snapshot(shot);
+        thumb_write_snapshot(t, shot);
         if (with_card) {
             char path[4200];
             snprintf(path, sizeof path, "%s.card.png", shot);
@@ -1406,20 +1793,20 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         }
     }
     // Nobody can answer what is not shown: that is a no.
-    if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) { th.confirm = 0; return 0; }
+    if (g_hidden() || rl_ensure() || !rl_nout || !(rl_layer_shell || rl_wm_base)) return 0;
     // Without layer-shell the card could end up anywhere, behind the preview too. It is not needed there
     // today: GNOME lists no windows to ask for by name, so the picker always comes first.
-    if (with_card && !rl_layer_shell) { th.confirm = 0; return 0; }
+    if (with_card && !rl_layer_shell) return 0;
 
-    thumb_map();
+    thumb_map(t);
     if (with_card) {
         card.surf = wl_compositor_create_surface(rl_comp);
-        card.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, card.surf, rl_out[th.output].out,
+        card.layer = zwlr_layer_shell_v1_get_layer_surface(rl_layer_shell, card.surf, rl_out[thumb_place(t) < 0 ? 0 : thumb_place(t)].out,
                                                            corner_layer(), "redeye-request");
         zwlr_layer_surface_v1_add_listener(card.layer, &card_listener, NULL);
         zwlr_layer_surface_v1_set_size(card.layer, (uint32_t)card.w, (uint32_t)card.h);
         zwlr_layer_surface_v1_set_anchor(card.layer, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
-        zwlr_layer_surface_v1_set_margin(card.layer, 0, 0, 20 + TH_H + 10, 20);
+        zwlr_layer_surface_v1_set_margin(card.layer, 0, 0, TH_EDGE + TH_H + TH_GAP, TH_EDGE);
         zwlr_layer_surface_v1_set_keyboard_interactivity(card.layer, 0);
         // The card is only to be read: clicks go through it.
         struct wl_region *none = wl_compositor_create_region(rl_comp);
@@ -1428,58 +1815,56 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
         wl_surface_commit(card.surf);
     }
     wl_display_flush(rl_dpy);
-    while (th.answer < 0) {
-        if (ui_wait(-1) < 0) { th.answer = 0; break; }
+    while (g_answer < 0) {
+        if (ui_wait(-1) < 0) { g_answer = 0; break; }
     }
-    int answer = th.answer == 1;
+    int answer = g_answer == 1;
     card_close();
-    redeye_thumb_close();
-    th.confirm = 0;
+    t->open = 0;
+    thumb_unmap(t);
     if (rl_dpy) wl_display_roundtrip(rl_dpy);
     return answer;
 }
 
-// Writes the previewed shot to `path`. 0 on success.
+// The preview the last action came from: writes its shot to `path`. 0 on success.
 int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
-    if (!th.png || len == 0 || len >= 4096) return 1;
+    Thumb *t = thumb_by(g_acted);
+    if (!t || len == 0 || len >= 4096) return 1;
     char p[4096];
     memcpy(p, path, len); p[len] = 0;
     int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return 1;
-    int bad = write_all(fd, th.png, th.png_len);
+    int bad = write_all(fd, t->png, t->png_len);
     if (close(fd) != 0) bad = 1;
     if (bad) unlink(p);   // a full disk: no half picture
     return bad;
 }
-
 void redeye_thumb_close(void) {
-    if (!th.open) return;
-    th.open = 0;
-    if (th.surf) rl_input_remove(th.surf);
-    if (th.layer && th.configured) { th.configured = 0; rl_vanish(th.surf, NULL); }
-    if (th.frame_cb) { wl_callback_destroy(th.frame_cb); th.frame_cb = NULL; }
-    // A drag in flight keeps its data source; only the window goes.
-    if (th.layer) { zwlr_layer_surface_v1_destroy(th.layer); th.layer = NULL; }
-    rl_plain_close(&th.plain);
-    if (th.surf) { wl_surface_destroy(th.surf); th.surf = NULL; }
-    if (rl_dpy) wl_display_flush(rl_dpy);
-    if (!th.source) thumb_empty();
-    // The temporary file stays until the next shot or quit: a drop target may still be
-    // reading it.
+    Thumb *t = thumb_by(g_acted);
+    if (t) thumb_drop(t);
+}
+const uint8_t *rl_thumb_png(size_t *len) {
+    Thumb *t = thumb_by(g_acted);
+    *len = t ? t->png_len : 0;
+    return t ? t->png : NULL;
 }
 
-// Removes the temporary copy when Redeye quits.
-static void thumb_forget(void) { if (th.file[0]) { unlink(th.file); th.file[0] = 0; } }
+// A button of a preview. What the core does goes in the queue with the preview's number, so that
+// clicks on two previews are each about their own.
+static void thumb_act(Thumb *t, uint32_t action) {
+    if (action == LOCAL_CONFIRM_SHARE) g_answer = 1;
+    else if (action == LOCAL_CONFIRM_CANCEL) g_answer = 0;
+    else if (action == LOCAL_THUMB_CLOSE) thumb_drop(t);
+    else if (action == LOCAL_THUMB_REVEAL) { post(ACT_OPEN, 0); thumb_drop(t); }
+    else { post(action, t->number); thumb_draw(t); }
+}
 
 static void local_action(uint32_t action) {
     if (action == LOCAL_KEYS) rl_keys_change();
     else if (action == LOCAL_COPY_BIND) {
         if (rl_copy("text/plain;charset=utf-8", (const uint8_t *)st.line, strlen(st.line)) == 0) st.copied_at = now_ms();
         settings_refresh();
-    } else if (action == LOCAL_THUMB_REVEAL) { redeye_post_action(ACT_OPEN, 0); redeye_thumb_close(); }
-    else if (action == LOCAL_THUMB_CLOSE) redeye_thumb_close();
-    else if (action == LOCAL_CONFIRM_SHARE) th.answer = 1;
-    else if (action == LOCAL_CONFIRM_CANCEL) th.answer = 0;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1503,7 +1888,6 @@ void rl_panel(cairo_t *cr, double w, double h) {
 }
 void rl_language(PangoLayout *lay) { lay_language(lay); }
 void rl_uri(const char *path, char *out, size_t cap) { uri_for(path, out, cap); }
-const uint8_t *rl_thumb_png(size_t *len) { *len = th.png ? th.png_len : 0; return th.png; }
 
 // ---------------------------------------------------------------------------------------------
 // The tray item: org.kde.StatusNotifierItem with a com.canonical.dbusmenu menu
@@ -1819,7 +2203,7 @@ static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
     (void)ud; (void)err;
     uint32_t action = 0;
     if (sd_bus_message_read(m, "u", &action) < 0) return -EINVAL;
-    int shot = action == ACT_AREA || action == ACT_SCREEN;
+    int shot = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL;
     int ok = shot || action == ACT_SETTINGS || action == ACT_REOPEN || action == ACT_SHOW || action == ACT_QUIT;
     // Whoever asked may have waited in vain (Redeye was busy with an update) and done it alone.
     sd_bus_message *reply = NULL;
@@ -1834,10 +2218,11 @@ static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
 static const sd_bus_vtable app_vtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("Do", "u", "b", app_do, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("Hide", "", "b", app_hide, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END,
 };
 
-// Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings,
+// Asks the running Redeye to do `action` (1 capture area, 2 capture screen, 13 show Settings, 24 scroll,
 // 26 show the shot another redeye left for it).
 // 1 when it took the request, 0 when no Redeye is running.
 int32_t redeye_handoff(uint32_t action) {
@@ -1889,32 +2274,34 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
 
 // Blocks until a menu item, a window control or another Redeye asks for something.
 uint32_t redeye_menu_event(void) {
-    static int worked;
     rl_keys_quiet(1); bus_drain(rl_keys_bus()); rl_keys_quiet(0);
     for (;;) {
         if (g_signal) { tray_stop(); return ACT_QUIT; }
         if (g_qhead != g_qtail) {
-            uint32_t a = g_queue[g_qhead];
+            uint32_t a = g_queue[g_qhead].action, about = g_queue[g_qhead].thumb;
             g_qhead = (g_qhead + 1) % 64;
+            if (about && !thumb_by(about)) continue;   // a second click on one that is done
+            g_acted = about;
             if (a == ACT_QUIT) tray_stop();
-            worked = 1;
+            g_worked = 1;
             return a;
         }
         if (rl_dpy) wl_display_dispatch_pending(rl_dpy);
         bus_drain(&g_bus); bus_drain(&g_tray); bus_drain(rl_keys_bus());
         if (g_qhead != g_qtail) continue;
+        thumbs_settle();
         // What a capture used goes back to the system before a long wait.
-        if (worked) { worked = 0; malloc_trim(0); }
+        if (g_worked) { g_worked = 0; malloc_trim(0); }
         // "Copied" on the bind line's button goes back to "Copy" after a moment.
-        int wait = -1;
+        int wait = old_sweep();
         // The update check: only from here, where nothing else is going on, and not while a
         // preview is waiting to be used (a relaunch would take it away).
         uint64_t now = now_ms();
         if (g_update_at && now >= g_update_at) {
-            if (th.open) g_update_at = now + 60000;
+            if (g_nth) g_update_at = now + 60000;
             else { g_update_at = now + 6ull * 3600 * 1000; redeye_post_action(ACT_UPDATE_TICK, 1); continue; }
         }
-        if (g_update_at) wait = (int)(g_update_at - now) + 20;
+        if (g_update_at && (wait < 0 || (int)(g_update_at - now) + 20 < wait)) wait = (int)(g_update_at - now) + 20;
         if (st.copied_at && st.win.open) {
             uint64_t age = now_ms() - st.copied_at;
             if (age >= 4000) { st.copied_at = 0; settings_refresh(); }

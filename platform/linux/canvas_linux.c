@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -210,8 +211,8 @@ static void layer_configure(void *d, struct zwlr_layer_surface_v1 *l, uint32_t s
     sized((int32_t)w, (int32_t)h);
 }
 static void layer_closed(void *d, struct zwlr_layer_surface_v1 *l) { (void)d; (void)l; push_kind(IN_CLOSE); }
-static void plain_sized(int w, int h) { sized(w, h); }
-static void plain_closed(void) { push_kind(IN_CLOSE); }
+static void plain_sized(RlPlain *p, int w, int h) { (void)p; sized(w, h); }
+static void plain_closed(RlPlain *p) { (void)p; push_kind(IN_CLOSE); }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { layer_configure, layer_closed };
 
 static void frame_done(void *d, struct wl_callback *cb, uint32_t t) {
@@ -769,10 +770,13 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
     char self[4096];
     ssize_t sn = readlink("/proc/self/exe", self, sizeof self - 1);
     self[sn > 0 ? sn : 0] = 0;
+    // The previews would be in the pictures of a scrolling capture: away until it ends.
+    int scroll = argc > 1 && !strcmp(argv[1], "scroll");
     int told[2];
     if (pipe2(told, O_CLOEXEC) != 0) return 1;
+    if (scroll) rl_thumb_scroll(1);
     pid_t pid = fork();
-    if (pid < 0) { close(told[0]); close(told[1]); return 1; }
+    if (pid < 0) { close(told[0]); close(told[1]); if (scroll) rl_thumb_scroll(0); return 1; }
     if (pid == 0) {
         if (fork() != 0) _exit(0);
         setsid();
@@ -780,6 +784,8 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
         if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); if (!rl_debug()) dup2(nul, 2); }
         for (int fd = 3; fd < 256; fd++) if (fd != told[1]) close(fd);
         signal(SIGPIPE, SIG_DFL);
+        pid_t me = getpid();
+        (void)!write(told[1], &me, sizeof me);
         if (self[0]) execv(self, argv);
         execv("/proc/self/exe", argv);
         (void)!write(told[1], "n", 1);
@@ -787,9 +793,17 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
     }
     close(told[1]);
     waitpid(pid, NULL, 0);
-    char c;
-    ssize_t r;
-    while ((r = read(told[0], &c, 1)) < 0 && errno == EINTR) {}
+    // Its process number, and one byte more when it could not start.
+    char got[sizeof(pid_t) + 1];
+    size_t have = 0;
+    for (ssize_t r; have < sizeof got && ((r = read(told[0], got + have, sizeof got - have)) > 0 || (r < 0 && errno == EINTR));) if (r > 0) have += (size_t)r;
     close(told[0]);
-    return r == 0 ? 0 : 1;   // closed by the exec: it started
+    int started = have == sizeof(pid_t);   // closed by the exec
+    if (scroll) {
+        pid_t it = 0;
+        if (started) memcpy(&it, got, sizeof it);
+        int fd = started ? (int)syscall(SYS_pidfd_open, it, 0) : -1;
+        rl_thumb_scroll_until(fd);   // without one (it is over already) they come back at once
+    }
+    return started ? 0 : 1;
 }
