@@ -1447,16 +1447,13 @@ int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]) {
     for (int u = 0; u < rl_nout; u++) {
         out[u] = (RlRoom){ 0, 0, (int)rl_out[u].lw, (int)rl_out[u].lh };
         const char *list = js_get(j, "monitors"), *c;
-        int said = 0;
         for (int i = 0; list && (c = js_at(list, i)); i++) {
             double x = js_num(js_get(c, "x"), -1e9), y = js_num(js_get(c, "y"), -1e9), s = rl_shell_unit(u);
             if (fabs(x - rl_out[u].lx) > 1 || fabs(y - rl_out[u].ly) > 1) continue;
             const char *k = js_get(c, "work");
             double w = js_num(js_get(k, "w"), 0), h = js_num(js_get(k, "h"), 0);
-            if (w > 0 && h > 0) said = 1;
-            if (said) out[u] = (RlRoom){ (int)((js_num(js_get(k, "x"), x) - x) / s), (int)((js_num(js_get(k, "y"), y) - y) / s), (int)(w / s), (int)(h / s) };
+            if (w > 0 && h > 0) out[u] = (RlRoom){ (int)((js_num(js_get(k, "x"), x) - x) / s), (int)((js_num(js_get(k, "y"), y) - y) / s), (int)(w / s), (int)(h / s) };
         }
-        if (!said) { free(j); return 0; }   // not what GNOME has: nothing is placed by it
     }
     free(j);
     return 1;
