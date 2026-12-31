@@ -1,6 +1,6 @@
 pkgbase = redeye-bin
 	pkgdesc = Screenshots, without accounts. For Wayland: Hyprland, Sway, GNOME and KDE Plasma; AI agents see only what you pick
-	pkgver = 0.2.0
+	pkgver = 0.3.1
 	pkgrel = 1
 	url = https://arenzana.github.io/redeye/
 	arch = x86_64
@@ -22,7 +22,7 @@ pkgbase = redeye-bin
 	conflicts = redeye
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/arenzana/redeye/releases/download/v0.2.0/redeye-0.2.0-linux-x86_64.tar.gz
-	sha256sums_x86_64 = 1d3747a1bbdc1a2e95c3f699ba203af3f0c324fbbd547b6071460ab5ab3338e6
+	source_x86_64 = https://github.com/arenzana/redeye/releases/download/v0.3.1/redeye-0.3.1-linux-x86_64.tar.gz
+	sha256sums_x86_64 = fc05a0e8341a6fb7a64bfe285dcf15935d31180fe4d80181ebfaa967c1ffe97a
 
 pkgname = redeye-bin

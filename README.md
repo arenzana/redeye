@@ -7,14 +7,13 @@ shot already on your clipboard, a preview in the corner for everything else. Whe
 you pick what it gets ([skill](integrations/skill/redeye/SKILL.md), [design](docs/AI.md)). For
 macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 
-**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.2.0](https://github.com/arenzana/redeye/releases/tag/v0.2.0)
+**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.3.1](https://github.com/arenzana/redeye/releases/tag/v0.3.1)
 
 > **Status: early.** On macOS, Windows and Linux (Hyprland, sway, GNOME and KDE Plasma on Wayland),
 > Redeye is a menu bar (tray) app: it freezes the screen and lets you drag an area, click a window
 > or take the whole display, then copies or saves the shot and leaves a preview in the corner. On
-> Hyprland and sway the shortcut is a line in the compositor's config. The mark-up editor, the
-> screenshot history, scrolling capture and support for GNOME and KDE Plasma are in the source and
-> not yet in a release. Not on GNOME: scrolling capture, and agent requests while the never list has
+> Hyprland and sway the shortcut is a line in the compositor's config. There is a mark-up editor,
+> a screenshot history and scrolling capture. Not on GNOME: scrolling capture, and agent requests while the never list has
 > any app on it. [Why](packaging/linux/README.md#gnome-and-kde-plasma).
 
 ## Why
@@ -88,6 +87,7 @@ back to the same step after the restart macOS asks for. "Welcome Guide…" in th
 
 After a shot, a preview sits in the bottom-left corner: Save, Mark Up, Close, or drag it straight
 into another app. It never takes focus, and it stays until you close it, use it or drag it out.
+More shots stack up above it.
 
 <img src="docs/assets/preview.png" alt="Preview" width="272">
 
