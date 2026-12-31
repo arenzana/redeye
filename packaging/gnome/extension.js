@@ -16,6 +16,7 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
+import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -61,6 +62,7 @@ export default class RedeyeExtension extends Extension {
         this._on = {};             // this run of the extension: what outlives it does nothing
         this._places = new Map();  // sender -> {pid, watch, spots: Map(title -> {x, y})}
         this._placed = new Set();  // Redeye's own windows that were put somewhere
+        this._coming = new Map();  // GNOME 46: new window -> timeout (_yield)
         // Counts everything that can change what is where on the screen. Redeye asks before and after it
         // takes a picture: the same number means that this list belongs to that picture.
         this._serial = GLib.get_monotonic_time();
@@ -69,7 +71,7 @@ export default class RedeyeExtension extends Extension {
 
         const bump = () => this._bump();
         global.display.connectObject(
-            'window-created', (_d, w) => { this._watch(w); this._bump(); },
+            'window-created', (_d, w) => { this._yield(w); this._watch(w); this._bump(); },
             'restacked', bump,
             'in-fullscreen-changed', bump,
             'notify::focus-window', () => this._keepFocus(), this);
@@ -77,8 +79,6 @@ export default class RedeyeExtension extends Extension {
         Main.layoutManager.connectObject('monitors-changed', bump, this);
         Main.overview.connectObject('showing', bump, 'hiding', bump, 'hidden', bump, this);
         this._windows().forEach(w => this._watch(w));
-        this._lastFocus = null;
-        this._keepFocus();
 
         // Which file Redeye is: written beside this one when it was installed.
         this._program = null;
@@ -104,7 +104,9 @@ export default class RedeyeExtension extends Extension {
         Main.overview.disconnectObject(this);
         this._windows().forEach(w => w.disconnectObject(this));
         this._placed = null;
-        this._lastFocus = null;
+        for (const t of this._coming.values())
+            GLib.source_remove(t);
+        this._coming = null;
         this._impl?.unexport();
         this._impl = null;
         if (this._owner)
@@ -211,13 +213,13 @@ export default class RedeyeExtension extends Extension {
     _watch(w) {
         const bump = () => this._bump();
         w.connectObject(
-            'position-changed', bump, 'size-changed', bump, 'shown', bump, 'workspace-changed', bump,
+            'position-changed', bump, 'size-changed', bump, 'workspace-changed', bump,
+            'shown', () => { this._came(w); bump(); },
             'notify::minimized', bump, 'notify::wm-class', bump, 'notify::gtk-application-id', bump,
             'notify::title', () => this._settle(w),
             'unmanaging', () => {
                 this._placed.delete(w);
-                if (this._lastFocus === w)
-                    this._lastFocus = null;
+                this._came(w);
                 w.disconnectObject(this);
                 this._bump();
             }, this);
@@ -346,12 +348,13 @@ export default class RedeyeExtension extends Extension {
             if (!this._placed.has(w)) {
                 this._placed.add(w);
                 // A dock is never given the keyboard, not even by a click. GNOME before 49 lets nobody
-                // say so: there the keyboard goes straight back (_keepFocus).
+                // say so: there it goes straight back (_keepFocus).
                 w.set_type?.(Meta.WindowType.DOCK);
                 w.make_above();
                 w.stick();
                 // It has no size yet, and GNOME picks a place of its own as it comes up.
-                w.connectObject('shown', () => this._settle(w), this);
+                // In front of those that were there: an agent's request comes over older previews.
+                w.connectObject('shown', () => { this._settle(w); w.raise(); }, this);
             }
             const r = w.get_frame_rect();
             if (r.x !== spot.x || r.y !== spot.y)
@@ -360,14 +363,39 @@ export default class RedeyeExtension extends Extension {
         }
     }
 
+    /**
+     * GNOME 46 gives a new window no keyboard when one that is kept above covers a part of it: for as long
+     * as one is coming up, ours are ordinary windows.
+     */
+    _yield(w) {
+        if (parseInt(Config.PACKAGE_VERSION) > 47 || this._placed.size === 0)
+            return;
+        this._placed.forEach(p => p.unmake_above());
+        this._coming.set(w, GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
+            this._coming.set(w, 0);
+            this._came(w);
+            return GLib.SOURCE_REMOVE;
+        }));
+    }
+
+    _came(w) {
+        if (!this._coming.has(w))
+            return;
+        const t = this._coming.get(w);
+        if (t)
+            GLib.source_remove(t);
+        this._coming.delete(w);
+        if (this._coming.size === 0)
+            this._placed.forEach(p => p.make_above());
+    }
+
+    /** GNOME before 49 gives a placed window the keyboard: back to the window that had it last. */
     _keepFocus() {
         const now = global.display.focus_window;
-        if (now && this._placed.has(now)) {
-            const back = this._lastFocus;
-            if (back && back !== now)
-                back.focus(global.get_current_time());
-        } else if (now) {
-            this._lastFocus = now;
-        }
+        if (!now || !this._placed.has(now))
+            return;
+        const back = global.display.get_tab_list(Meta.TabList.NORMAL_ALL, global.workspace_manager.get_active_workspace())
+            .find(w => !this._placed.has(w) && !w.minimized);
+        back?.focus(global.get_current_time());
     }
 }

@@ -2501,6 +2501,14 @@ int rl_only_one(const char *what) {
     return taken ? -1 : -2;
 }
 static int g_pick_lock = -1;
+// On GNOME the extension keeps the app's previews above everything, the picker too: they are away for as
+// long as it is open.
+static int g_pick_held;
+static void pick_hold(int on) {
+    if (on == g_pick_held) return;
+    g_pick_held = on;
+    if (on) rl_previews_hide(); else rl_previews_back();
+}
 
 // Opens the overlay on display `index`, showing the given RGBA frame. 0 ok, 1 no such display,
 // 2 the compositor never showed it, 3 bad frame or no memory, 4 another pick is already open.
@@ -2511,6 +2519,7 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
     memset(&ov, 0, sizeof ov);
     g_pick_lock = rl_only_one("pick");
     if (g_pick_lock == -1) return 4;
+    if (!rl_layer_shell && rl_shell_here() == 1) pick_hold(1);
     ov.out = &rl_out[index];
     ov.pw = pw; ov.ph = ph;
     ov.lw = ov.out->lw; ov.lh = ov.out->lh;
@@ -2597,7 +2606,8 @@ void redeye_overlay_event(RedeyeEvent *ev) {
             return;
         }
         // The compositor took the surface away (output unplugged) or the connection died: cancel.
-        if (ov.closed || rl_pick_wait() < 0) { ev->kind = EV_KEY; ev->key = KEY_ESCAPE; return; }
+        if (g_pick_held) { rl_previews_hide(); rl_previews_back(); }   // the app forgets it after a while
+        if (ov.closed || rl_pick_wait(g_pick_held ? 3000 : -1) < 0) { ev->kind = EV_KEY; ev->key = KEY_ESCAPE; return; }
     }
 }
 
@@ -2632,6 +2642,7 @@ void rl_vanish(struct wl_surface *surf, struct wp_viewport *view) {
 
 void redeye_overlay_close(void) {
     if (g_pick_lock >= 0) { close(g_pick_lock); g_pick_lock = -1; }
+    pick_hold(0);
     if (!ov.open) { free(ov.frame_px); memset(&ov, 0, sizeof ov); return; }
     if (ov.layer && ov.configured && !ov.closed) { ov.configured = 0; rl_vanish(ov.surf, ov.viewport); }
     if (ov.frame_cb) wl_callback_destroy(ov.frame_cb);

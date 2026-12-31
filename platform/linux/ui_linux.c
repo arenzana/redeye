@@ -2355,9 +2355,9 @@ uint32_t redeye_menu_event(void) {
 }
 
 // During a pick the app still answers: the shortcut, the tray, a request to end.
-int rl_pick_wait(void) {
+int rl_pick_wait(int ms) {
     if (g_signal) return -1;
-    if (ui_wait(-1) < 0) return -1;
+    if (ui_wait(ms) < 0) return -1;
     rl_keys_quiet(1); bus_drain(rl_keys_bus()); rl_keys_quiet(0);
     return g_signal ? -1 : 0;
 }

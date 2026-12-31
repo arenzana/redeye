@@ -47,7 +47,7 @@ int rl_send_all(int fd, const void *data, size_t len);   // to another app; 0 wh
 void rl_vanish(struct wl_surface *surf, struct wp_viewport *view);   // clear, and shown so
 int rl_only_one(const char *what);   // see host_linux.c
 int rl_picking(void);            // the capture overlay is open
-int rl_pick_wait(void);          // waits for the next event during a pick; -1 to give it up
+int rl_pick_wait(int ms);          // waits for the next event during a pick; -1 to give it up
 int rl_debug(void);
 
 struct _PangoLayout;
