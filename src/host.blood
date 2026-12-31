@@ -63,8 +63,13 @@ pub extern service Host {
     fn http_get(url: [u8], mut out: [u8]) -> i64 = "redeye_http_get"
     fn update_install(url: [u8], sha256: [u8], version: [u8]) -> i32 = "redeye_update_install"
     fn lang(code: [u8]) = "redeye_lang_init"
-    /// Asks the Redeye already running in this session to do an action. 1 when it took it.
+    /// Asks the Redeye already running in this session to do an action, and waits until it is over (a
+    /// preview to show is not waited for). 0 nobody took it, 1 done, 3 cancelled, 4 failed and the app
+    /// has said why, 5 not taken because another capture is open. On Windows 2: take the screen here.
     fn handoff(action: u32) -> i32 = "redeye_handoff"
+    /// In the app: how the action that menu_event gave last ended, for the command that waits for it.
+    /// 0 done, 1 failed, 3 cancelled. A scrolling capture is answered by the host when its process ends.
+    fn handoff_done(code: i32) = "redeye_handoff_done"
     /// 1 when the menu bar or tray app is running in another process.
     fn app_running() -> i32 = "redeye_app_running"
 

@@ -2,7 +2,7 @@
 # The release build of Redeye, as published on GitHub. scripts/package-linux.sh aur writes
 # pkgver and the checksum here.
 pkgname=redeye-bin
-pkgver=0.3.1
+pkgver=0.3.2
 pkgrel=1
 pkgdesc="Screenshots, without accounts. For Wayland: Hyprland, Sway, GNOME and KDE Plasma; AI agents see only what you pick"
 arch=('x86_64')
@@ -20,7 +20,7 @@ options=('!strip' '!debug')
 provides=('redeye')
 conflicts=('redeye')
 source_x86_64=("https://github.com/arenzana/redeye/releases/download/v$pkgver/redeye-$pkgver-linux-x86_64.tar.gz")
-sha256sums_x86_64=('fc05a0e8341a6fb7a64bfe285dcf15935d31180fe4d80181ebfaa967c1ffe97a')
+sha256sums_x86_64=('168da6af43ed718d396d89313cf1ab25827504b9a61cc523911f4907c4b2a71a')
 
 package() {
     cd "redeye-$pkgver-linux-$CARCH"

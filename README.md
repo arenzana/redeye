@@ -7,7 +7,7 @@ shot already on your clipboard, a preview in the corner for everything else. Whe
 you pick what it gets ([skill](integrations/skill/redeye/SKILL.md), [design](docs/AI.md)). For
 macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 
-**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.3.1](https://github.com/arenzana/redeye/releases/tag/v0.3.1)
+**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 0.3.2](https://github.com/arenzana/redeye/releases/tag/v0.3.2)
 
 > **Status: early.** On macOS, Windows and Linux (Hyprland, sway, GNOME and KDE Plasma on Wayland),
 > Redeye is a menu bar (tray) app: it freezes the screen and lets you drag an area, click a window

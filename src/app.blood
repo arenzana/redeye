@@ -122,6 +122,7 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
     if Host.permission() != 1 {
         ask_permission()
         Host.menu_flash(std.bytes.of_str("Allow screen recording, then try again"))
+        Host.handoff_done(1)
         return
     }
     let note_text = if act == ACT_ASK_SCREEN { tr("Press Space for the whole screen") } else { "" }
@@ -134,13 +135,16 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
     }
     // Previews already in the corner stay out of the shot, and come back after it.
     Host.thumb_hide(1)
+    let ended: i32 = 1
     let text = try {
-        if act == ACT_AREA || act == ACT_ASK_SCREEN { flash_text(area(o)?) } else {
+        let got = if act == ACT_AREA || act == ACT_ASK_SCREEN { flash_text(area(o)?) } else {
             Host.menu_settle()
             flash_text(capture(o)?)
         }
+        ended = 0
+        got
     } catch {
-        Cancelled {} => "",
+        Cancelled {} => { ended = 3; "" },
         NoPermission {} => "Screen recording is not allowed",
         BadUsage {} => "Capture failed",
         // A whole sentence, so that the host can say it in the person's language.
@@ -149,6 +153,7 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
             else { sentence(why) },
     }
     Host.thumb_hide(0)
+    Host.handoff_done(ended)
     note("shot action=${act} result=${text}")
     if !text.is_empty() { Host.menu_flash(std.bytes.of_str(text)) }
 }
@@ -277,8 +282,8 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         // shortcut and the menu keep working while they are open.
         else if act == ACT_HISTORY { let _ = Host.spawn(std.bytes.of_str("history")) }
         else if act == ACT_SCROLL {
-            if Host.permission() == 1 { let _ = Host.spawn(std.bytes.of_str("scroll\n--from-app")) }
-            else { ask_permission(); Host.menu_flash(std.bytes.of_str("Allow screen recording, then try again")) }
+            if Host.permission() == 1 { if Host.spawn(std.bytes.of_str("scroll\n--from-app")) != 0 { Host.handoff_done(1) } }
+            else { Host.handoff_done(1); ask_permission(); Host.menu_flash(std.bytes.of_str("Allow screen recording, then try again")) }
         }
         else if act == ACT_MARKUP {
             let png = fetch_png(false)
