@@ -6,6 +6,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include "../common/canvas_script.h"
 int redeye_may_record(void);
+int redeye_borrowed(void);
 #include <stdint.h>
 #include <time.h>
 
@@ -109,6 +110,7 @@ NSSet<NSNumber *> *redeye_kept_out(void);
 // 8 a window that must stay out kept appearing.
 int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
+    if (redeye_borrowed()) return 2;
     if (redeye_grab_is_without_self()) return grab_once(buf, len, x, y, w, h, out_w, out_h);
     @autoreleasepool {
         // What stays out is looked up before the picture is taken: when a preview or an app on the never list

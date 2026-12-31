@@ -387,6 +387,7 @@ int64_t redeye_paste_png(uint8_t *out, size_t cap) {
 
 int64_t redeye_thumb_png(uint8_t *out, size_t cap) { return give(redeye_thumb_data(), out, cap); }
 
+NSBundle *redeye_app(void);
 NSArray<NSNumber *> *redeye_handoff_waiters(void);
 void redeye_handoff_answer(int pid, int code);
 
@@ -394,12 +395,15 @@ void redeye_handoff_answer(int pid, int code);
 int32_t redeye_spawn(const uint8_t *args, size_t n) {
     @autoreleasepool {
         NSString *s = [[NSString alloc] initWithBytes:args length:n encoding:NSUTF8StringEncoding];
-        NSString *exe = NSBundle.mainBundle.executablePath;
+        // Only the app updates itself; every other copy is one of this program.
+        NSString *exe = [s hasPrefix:@"update"] ? redeye_app().executablePath : NSBundle.mainBundle.executablePath;
         if (!s || !exe) return 1;
         NSTask *t = [NSTask new];
         t.executableURL = [NSURL fileURLWithPath:exe];
         t.arguments = [s componentsSeparatedByString:@"\n"];
         t.standardInput = NSFileHandle.fileHandleWithNullDevice;
+        // It may outlive this command, and a script that reads our output would wait for it.
+        t.standardOutput = t.standardError = NSFileHandle.fileHandleWithNullDevice;
         // Nobody reads what this copy prints, so it hands its messages back (redeye_tell).
         NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
         env[@"REDEYE_FROM_APP"] = @"1";
@@ -418,7 +422,7 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
             };
         }
         if ([t launchAndReturnError:nil]) return 0;
-        redeye_thumb_hide(0);
+        if ([t.arguments.firstObject isEqualToString:@"scroll"]) redeye_thumb_hide(0);
         for (NSNumber *n in waiting) redeye_handoff_answer(n.intValue, 1);
         return 1;
     }
@@ -491,8 +495,8 @@ static CFMessagePortRef app_port(void) {
 // Opens the app and waits until it listens. macOS judges a command by the program that started it,
 // so one started by a launcher without the screen recording grant can only work through the app.
 static CFMessagePortRef start_app(void) {
-    NSBundle *b = NSBundle.mainBundle;
-    if (![b.bundlePath hasSuffix:@".app"]) return NULL;
+    NSBundle *b = redeye_app();
+    if (!b) return NULL;
     // The app uses the account's own home folder; with another one here the two would not meet.
     struct passwd *me = getpwuid(getuid());
     const char *home = getenv("HOME");

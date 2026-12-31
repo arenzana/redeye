@@ -9,6 +9,7 @@
 # signed by the same team as the copy that installs it, and notarized.
 set -eu
 cd "$(dirname "$0")/.."
+[ -z "${REDEYE_TEST_BUILD:-}" ] || { echo "$0: not with a test build" >&2; exit 1; }
 APP=dist/Redeye.app
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
 ARCH=$(uname -m)
@@ -28,7 +29,7 @@ ditto -c -k --keepParent "$APP" "$ZIP"
 SUM=$(shasum -a 256 "$ZIP")   # not through a pipe: a failure would go unnoticed
 SUM=${SUM%% *}
 echo "$SUM" | grep -Eqx '[0-9a-f]{64}' || { echo "update-zip-macos.sh: no checksum for $ZIP" >&2; exit 1; }
-PLAT="macos_$ARCH"
+PLAT="mac_$ARCH"
 echo "built $ZIP"
 echo "version = \"$VERSION\""
 echo "${PLAT}_url = \"${1:-https://github.com/arenzana/redeye/releases/download/v$VERSION/$(basename "$ZIP")}\""

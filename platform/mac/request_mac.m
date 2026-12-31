@@ -71,15 +71,33 @@ void redeye_overlay_request(const uint8_t *agent, size_t agent_n, const uint8_t 
 // in the environment of the command: another HOME would bring other settings (no asking, no never list),
 // and the variables for tests pick, answer or write out pictures. Runs before anything reads them.
 //
-// The same holds for a copy the system started (`open`, a login item): macOS lets such a copy record the
-// screen by Redeye's own permission, whoever asked for it. So a program without that permission could
-// borrow it: a command started like that counts as not allowed, which leaves the choice to the person.
+// The same holds for every process from inside Redeye.app: macOS may let it record the screen by Redeye's
+// own permission, whoever started it, and there is no way to tell. So the program in the app is only the
+// app: the menu bar app itself, and the scrolling capture it starts, which begins with the person's pick.
+// Any other command given to it counts as not allowed, which leaves the choice to the person. Commands
+// are for the program outside the app (command_mac.m). A command the system started is refused there too.
 static int g_borrowed;
+int redeye_borrowed(void) { return g_borrowed; }
 int redeye_may_record(void) { return !g_borrowed && CGPreflightScreenCaptureAccess(); }
 
+// A build for tests (REDEYE_TEST_BUILD in scripts/bundle-macos.sh) listens to the test variables. It has
+// another identifier, so it never has Redeye's permission; the signature covers this mark.
+static int test_build(void) {
+    @autoreleasepool {
+        NSDictionary *i = NSBundle.mainBundle.infoDictionary;
+        return [i[@"RedeyeTestBuild"] isEqual:@YES] && [i[@"CFBundleIdentifier"] hasSuffix:@".test"];
+    }
+}
+
+static int in_app(void) {
+    @autoreleasepool { return [NSBundle.mainBundle.bundlePath.pathExtension isEqualToString:@"app"]; }
+}
+
 __attribute__((constructor)) static void agent_environment(int argc, char **argv) {
-    int system = getppid() == 1;
-    g_borrowed = system && argc > 1 && strcmp(argv[1], "app") && strncmp(argv[1], "-psn", 4);
+    int app = in_app(), system = (app && !test_build()) || getppid() == 1;
+    int own = argc < 2 || (argc == 2 && !strcmp(argv[1], "app")) || !strncmp(argv[1], "-psn", 4) ||
+              (app && argc == 3 && !strcmp(argv[1], "scroll") && !strcmp(argv[2], "--from-app"));
+    g_borrowed = (app || system) && !own;
     int agent = argc > 1 && !strcmp(argv[1], "agent");
     for (int i = 1; i < argc && !agent; i++)
         agent = !strcmp(argv[i], "--agent") || !strcmp(argv[i], "--want") || !strcmp(argv[i], "--reason") || !strcmp(argv[i], "--session");

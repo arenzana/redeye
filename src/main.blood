@@ -638,7 +638,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             BadUsage {} => { std.sys.Stdio.eprintln(USAGE); 64 },
             NoPermission {} => {
                 if Host.tell(std.bytes.of_str("Screen recording is not allowed")) != 1 {
-                    std.sys.Stdio.eprintln("redeye: the program that started this command may not record the screen. Open Redeye and use its shortcut or menu, or allow that program under System Settings, Privacy & Security, Screen & System Audio Recording.")
+                    std.sys.Stdio.eprintln("redeye: the program that started this command may not record the screen. Open Redeye and use its shortcut or menu, or run the redeye command that the app puts in ~/.local/bin (on macOS the program inside Redeye.app takes no commands that record), or allow that program under System Settings, Privacy & Security, Screen & System Audio Recording.")
                 }
                 77
             },

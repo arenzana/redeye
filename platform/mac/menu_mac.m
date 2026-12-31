@@ -22,6 +22,7 @@ NSString *g_redeye_version;
 static uint32_t g_waiting[16];
 static int g_waiting_n;
 int redeye_overlay_is_open(void);
+void redeye_command_install(void);
 void redeye_post_action(uint32_t action, int32_t only_if_idle);
 void redeye_thumb_current(uint32_t which);
 static NSStatusItem *g_item;
@@ -285,6 +286,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         g_delegate = [RedeyeAppDelegate new];
         NSApp.delegate = g_delegate;
         [NSApp finishLaunching];
+        redeye_command_install();
         g_target = [RedeyeMenuTarget new];
         g_icon = mark();
         g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];

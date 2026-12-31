@@ -44,14 +44,21 @@ static NSString *never_entry(NSString *shown, pid_t pid) {
     return nil;
 }
 
+int redeye_request_active(void);
+int redeye_borrowed(void);   // request_mac.m: no picture for a command that would use the app's permission
+
 int redeye_grab_has_exclusions(void) { return g_excluded.count > 0; }
 
 // The corner previews hold earlier shots, so they are never in a new one, whoever takes it: a command
 // with options and an agent's request run outside the app that shows them.
+// The history and the mark-up editor show earlier shots too: an agent gets none of Redeye's windows.
 static BOOL is_preview(NSString *title, pid_t pid) {
-    if (![title isEqualToString:@"Redeye Preview"]) return NO;
-    NSString *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier, *mine = NSBundle.mainBundle.bundleIdentifier;
-    return !owner || !mine || [owner isEqualToString:mine];
+    BOOL agent = redeye_request_active();
+    if (!agent && ![title isEqualToString:@"Redeye Preview"]) return NO;
+    NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSString *owner = a.bundleIdentifier;
+    if (owner) return [owner hasPrefix:@"org.arenzana.redeye"] || [owner isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+    return !agent || [a.executableURL.lastPathComponent isEqualToString:@"redeye"];   // the command has no identifier
 }
 
 // The windows on screen that no picture may show: previews, and those of the apps on the never list.
@@ -79,6 +86,7 @@ int redeye_preview_in(int64_t x, int64_t y, int64_t w, int64_t h) {
 }
 
 static SCShareableContent *shareable(void) API_AVAILABLE(macos(14.0)) {
+    if (redeye_borrowed()) return nil;
     __block SCShareableContent *found = nil;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
@@ -214,6 +222,7 @@ static NSString *clean(NSString *s) {
 // Ordinary windows on screen, front to back, one per line:
 // id \t app \t title \t x \t y \t w \t h. Returns the length, or -1 when it does not fit.
 int64_t redeye_window_list(uint8_t *out, size_t cap) {
+    if (redeye_borrowed()) return 0;
     @autoreleasepool {
         NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));

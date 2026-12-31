@@ -99,8 +99,11 @@ static void drop(RedeyeThumb *t) {
 
 void redeye_thumb_hide(int32_t on) {
     @autoreleasepool {
-        g_hidden = on != 0;
-        if (on) for (RedeyeThumb *t in g_thumbs) [t.panel orderOut:nil];
+        // Counted: a second scrolling capture ends at once, while the first still runs.
+        static int holds;
+        holds = on ? holds + 1 : holds > 0 ? holds - 1 : 0;
+        g_hidden = holds > 0;
+        if (g_hidden) for (RedeyeThumb *t in g_thumbs) [t.panel orderOut:nil];
         else lay_out();
     }
 }
@@ -332,13 +335,13 @@ void redeye_request_footer(NSString *text);
 static NSPanel *g_card;
 
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
-// else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel.
+// else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel, -1 = could not ask.
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
-    if (!NSThread.isMainThread) return 0;
+    if (!NSThread.isMainThread) return -1;
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSImage *image = small_image([NSData dataWithBytes:png length:len]);
-        if (!image) return 0;
+        if (!image) return -1;
 
         const CGFloat W = width_for(@[T("Share with Agent"), T("Cancel")]);
         NSPanel *panel = corner_panel(W);

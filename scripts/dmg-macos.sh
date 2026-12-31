@@ -6,6 +6,7 @@
 # ticket is stapled, which other Macs need to open it without a warning.
 set -eu
 cd "$(dirname "$0")/.."
+[ -z "${REDEYE_TEST_BUILD:-}" ] || { echo "$0: not with a test build" >&2; exit 1; }
 ./scripts/bundle-macos.sh
 VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood | head -1)
 DMG="dist/Redeye-$VERSION-macos-arm64.dmg"

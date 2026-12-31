@@ -78,6 +78,7 @@ static int run(NSString *tool, NSArray<NSString *> *args) {
     return t.terminationStatus;
 }
 
+// The names were macos_arm64 and macos_x86_64 up to 0.3.2, whose copies refuse the identity 1.0.0 has.
 // Which download this copy takes, or nothing when it does not update itself: not an app bundle,
 // not signed by a developer team, somewhere it cannot write, or a build inside a source checkout.
 int64_t redeye_update_platform(uint8_t *out, size_t cap) {
@@ -91,9 +92,9 @@ int64_t redeye_update_platform(uint8_t *out, size_t cap) {
         if (![NSFileManager.defaultManager isWritableFileAtPath:bundle.stringByDeletingLastPathComponent]) return 0;
         if (!signer(NSBundle.mainBundle.bundleURL)) return 0;
 #if defined(__arm64__)
-        const char *name = "macos_arm64";
+        const char *name = "mac_arm64";
 #else
-        const char *name = "macos_x86_64";
+        const char *name = "mac_x86_64";
 #endif
         size_t n = strlen(name);
         if (n > cap) return 0;
@@ -164,6 +165,7 @@ static int32_t install(const uint8_t *url, size_t url_n, const uint8_t *sha, siz
     }
 }
 
+void redeye_command_refresh(void);
 int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
                               const uint8_t *version, size_t version_n) {
     g_stopped = 0;
@@ -175,6 +177,7 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
     NSDictionary *there = [NSDictionary dictionaryWithContentsOfURL:[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"] error:nil];
     int32_t rc = [there[@"CFBundleShortVersionString"] isEqual:text_of(version, version_n)] ? 0
                : install(url, url_n, sha, sha_n, version, version_n);
+    if (rc == 0) redeye_command_refresh();
     if (turn >= 0) close(turn);
     if (rc && g_stopped) { redeye_clear_later(); return 8; }
     return rc;
