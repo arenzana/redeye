@@ -7,7 +7,7 @@ shot already on your clipboard, a preview in the corner for everything else. Whe
 you pick what it gets ([skill](integrations/skill/redeye/SKILL.md), [design](docs/AI.md)). For
 macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 
-**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 1.0.0](https://github.com/arenzana/redeye/releases/tag/v1.0.0)
+**[arenzana.github.io/redeye](https://arenzana.github.io/redeye/)** · [Download 1.0.1](https://github.com/arenzana/redeye/releases/tag/v1.0.1)
 
 > On macOS, Windows and Linux (Hyprland, sway, GNOME and KDE Plasma on Wayland), Redeye is a menu bar (tray) app: it freezes the screen and lets you drag an area, click a window
 > or take the whole display, then copies or saves the shot and leaves a preview in the corner. On
@@ -16,7 +16,7 @@ macOS, Windows and Linux, written in [Blood](https://blood-lang.org).
 > requests with a never list need Redeye's GNOME extension, a switch in Settings.
 > [Why](docs/GNOME-EXTENSION.md).
 
-> **Coming from 0.3.2 or older on a Mac?** Install 1.0.0 by hand once; older copies do not update to it.
+> **Coming from 0.3.2 or older on a Mac?** Install the current version by hand once; older copies do not update to it.
 > Allow screen recording for the new Redeye, and remove the old one from the list under System Settings,
 > Privacy & Security, Screen & System Audio Recording. [Why](docs/AI.md#limits-to-be-honest-about).
 
@@ -93,8 +93,9 @@ back to the same step after the restart macOS asks for. "Welcome Guide…" in th
 | ![Welcome](docs/assets/onboarding-welcome.png) | ![Allow screen recording](docs/assets/onboarding-permission.png) |
 | ![Turn on Redeye in System Settings](docs/assets/onboarding-waiting.png) | ![You are set](docs/assets/onboarding-ready.png) |
 
-After a shot, a preview sits in the bottom-left corner: Save, Mark Up, Close, or drag it straight
-into another app. It never takes focus, and it stays until you close it, use it or drag it out.
+After a shot, a preview sits in the bottom-left corner, with icons to save it, mark it up or close it.
+You can also drag it straight into another app. If the shot is already saved, the first icon shows the
+file selected in its folder. It never takes focus, and it stays until you close it, use it or drag it out.
 More shots stack up above it.
 
 <img src="docs/assets/preview.png" alt="Preview" width="272">

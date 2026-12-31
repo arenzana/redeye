@@ -1,6 +1,6 @@
 namespace redeye
 
-const VERSION: str = "1.0.0"
+const VERSION: str = "1.0.1"
 
 const USAGE: str = "redeye ${VERSION}
 
