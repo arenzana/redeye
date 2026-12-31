@@ -19,6 +19,21 @@ int WINAPI GdipCreateBitmapFromStream(IStream *s, void **bmp);
 int WINAPI GdipCreateHBITMAPFromBitmap(void *bmp, HBITMAP *out, DWORD background);
 int WINAPI GdipGetImageWidth(void *img, UINT *w);
 int WINAPI GdipGetImageHeight(void *img, UINT *h);
+int WINAPI GdipCreateFromHDC(HDC dc, void **g);
+int WINAPI GdipDeleteGraphics(void *g);
+int WINAPI GdipSetSmoothingMode(void *g, int mode);
+int WINAPI GdipSetPixelOffsetMode(void *g, int mode);
+int WINAPI GdipCreatePen1(DWORD argb, float width, int unit, void **pen);
+int WINAPI GdipSetPenLineCap197819(void *pen, int start, int end, int dash);
+int WINAPI GdipSetPenLineJoin(void *pen, int join);
+int WINAPI GdipDeletePen(void *pen);
+int WINAPI GdipCreatePath(int fill, void **path);
+int WINAPI GdipDeletePath(void *path);
+int WINAPI GdipStartPathFigure(void *path);
+int WINAPI GdipClosePathFigure(void *path);
+int WINAPI GdipAddPathLine(void *path, float x1, float y1, float x2, float y2);
+int WINAPI GdipAddPathBezier(void *path, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4);
+int WINAPI GdipDrawPath(void *g, void *pen, void *path);
 
 static int ag_gdiplus(void) {
     static ULONG_PTR token;
@@ -357,7 +372,7 @@ int32_t redeye_request_snapshot(const uint8_t *path, size_t n) {
 // ---------------------------------------------------------------------------------------------
 
 enum { TB_SAVE = 1, TB_REVEAL, TB_MARKUP, TB_CLOSE, TB_SHARE, TB_CANCEL };
-typedef struct { int id, main; RECT r; const wchar_t *label; } ThumbButton;
+typedef struct { int id, main; RECT r; const wchar_t *label; } ThumbButton;    // the label of an icon is its tooltip
 
 // One corner window. The shot is kept as its PNG, and as a picture no larger than it is shown: a
 // preview can stay for hours, and a whole screen takes tens of megabytes.
@@ -367,7 +382,7 @@ typedef struct {
     double s;                      // pixels per point
     int x, y, w, h;
     int confirm;                   // the two-button form
-    int saved;                     // a file was already written
+    wchar_t *saved;                // the file the shot was already written to, or NULL
     int shown;
     uint8_t *png;
     size_t len;
@@ -419,6 +434,82 @@ static RECT thumb_well(const Thumb *t) {
     return r;
 }
 
+static int thumb_icon(int id) { return id != TB_SHARE && id != TB_CANCEL; }
+
+// An icon in the middle of a button, as strokes of about 1.5 points. Its outer edges fall between pixels, so
+// that they are sharp at every scale.
+typedef struct { void *path; double s, pen, cx, cy; } Icon;
+
+static float icon_edge(const Icon *c, double mid, double d) {
+    double out = floor(mid + fabs(d) * c->s + c->pen / 2 + 0.5) - mid - c->pen / 2;
+    return (float)(mid + (d < 0 ? -out : out));
+}
+
+// One stroke through points given from the middle, in points, with corners of radius `round`.
+static void icon_stroke(const Icon *c, const double (*p)[2], int n, double round, int closed, int snap) {
+    float x[8], y[8];
+    for (int i = 0; i < n; i++) {
+        x[i] = snap && p[i][0] != 0 ? icon_edge(c, c->cx, p[i][0]) : (float)(c->cx + p[i][0] * c->s);
+        y[i] = snap ? icon_edge(c, c->cy, p[i][1]) : (float)(c->cy + p[i][1] * c->s);
+    }
+    GdipStartPathFigure(c->path);
+    float px = x[0], py = y[0];                             // where the stroke is now
+    if (closed) { px = (x[0] + x[1]) / 2; py = (y[0] + y[1]) / 2; }
+    float x0 = px, y0 = py;
+    for (int k = 1; k <= (closed ? n : n - 1); k++) {
+        int i = k % n, j = (k + 1) % n;
+        if (!closed && k == n - 1) { GdipAddPathLine(c->path, px, py, x[i], y[i]); break; }
+        double ax = px - x[i], ay = py - y[i], bx = x[j] - x[i], by = y[j] - y[i], a = hypot(ax, ay), b = hypot(bx, by), q = round * c->s;
+        if (q > a) q = a;
+        if (q > b / 2) q = b / 2;
+        if (a < 0.01 || b < 0.01) continue;
+        float ex = (float)(x[i] + ax / a * q), ey = (float)(y[i] + ay / a * q), fx = (float)(x[i] + bx / b * q), fy = (float)(y[i] + by / b * q);
+        GdipAddPathLine(c->path, px, py, ex, ey);
+        if (q > 0) GdipAddPathBezier(c->path, ex, ey, ex + (x[i] - ex) * 0.55f, ey + (y[i] - ey) * 0.55f, fx + (x[i] - fx) * 0.55f, fy + (y[i] - fy) * 0.55f, fx, fy);
+        px = fx; py = fy;
+    }
+    if (closed) { GdipAddPathLine(c->path, px, py, x0, y0); GdipClosePathFigure(c->path); }
+}
+
+static void icon_draw(HDC dc, int id, RECT r, double s) {
+    #define ICON(round, closed, snap, ...) do { static const double p[][2] = { __VA_ARGS__ }; icon_stroke(&c, p, (int)(sizeof(p) / sizeof(p[0])), round, closed, snap); } while (0)
+    if (!ag_gdiplus()) return;
+    Icon c = { NULL, s, floor(1.5 * s + 0.5), (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0 };
+    if (s < 1.2) c.pen = 1.7 * s;                            // GDI+ draws a pen of 1.5 pixels as thin as one of 1
+    else if (c.cx - c.pen / 2 != floor(c.cx - c.pen / 2)) c.cx -= 0.5;       // the upright line of the arrow
+    void *g = NULL, *pen = NULL;
+    if (GdipCreateFromHDC(dc, &g) != 0 || !g) return;
+    if (GdipCreatePen1(0xFFFFFFFF, (float)c.pen, 2 /* pixels */, &pen) == 0 && GdipCreatePath(0, &c.path) == 0) {
+        GdipSetSmoothingMode(g, 4 /* anti-aliased */);
+        GdipSetPixelOffsetMode(g, 4 /* half: whole numbers lie between pixels */);
+        GdipSetPenLineCap197819(pen, 2, 2, 0);              // round ends and corners
+        GdipSetPenLineJoin(pen, 2);
+        switch (id) {
+        case TB_SAVE:
+            ICON(0, 0, 0, { 0, -6.5 }, { 0, 2 });
+            ICON(0, 0, 0, { -3.25, -1.25 }, { 0, 2 }, { 3.25, -1.25 });
+            ICON(1.75, 0, 1, { -6, 2 }, { -6, 5.75 }, { 6, 5.75 }, { 6, 2 });
+            break;
+        case TB_REVEAL:
+            ICON(1.25, 1, 1, { -6.5, -5 }, { -1.75, -5 }, { 0.01, -3 }, { 6.5, -3 }, { 6.5, 5 }, { -6.5, 5 });
+            break;
+        case TB_MARKUP:
+            ICON(0, 1, 0, { -5.75, 5.75 }, { -4.75, 2.25 }, { 3, -5.5 }, { 5.5, -3 }, { -2.25, 4.75 });
+            ICON(0, 0, 0, { 0.9, -3.4 }, { 3.4, -0.9 });
+            break;
+        case TB_CLOSE:
+            ICON(0, 0, 0, { -4.5, -4.5 }, { 4.5, 4.5 });
+            ICON(0, 0, 0, { 4.5, -4.5 }, { -4.5, 4.5 });
+            break;
+        }
+        GdipDrawPath(g, pen, c.path);
+    }
+    if (c.path) GdipDeletePath(c.path);
+    if (pen) GdipDeletePen(pen);
+    GdipDeleteGraphics(g);
+    #undef ICON
+}
+
 static void thumb_paint(HDC dc, int w, int h, void *user) {
     Thumb *t = (Thumb *)user;
     card_fonts(t->s);
@@ -458,6 +549,7 @@ static void thumb_paint(HDC dc, int w, int h, void *user) {
         RoundRect(dc, b->r.left, b->r.top, b->r.right, b->r.bottom, tpx(t, 10), tpx(t, 10));
         SelectObject(dc, o1); SelectObject(dc, o2);
         DeleteObject(br); DeleteObject(bp);
+        if (thumb_icon(b->id)) { icon_draw(dc, b->id, b->r, t->s); continue; }
         HGDIOBJ of = SelectObject(dc, g_cf.btn);
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(255, 255, 255));
@@ -471,6 +563,96 @@ static int thumb_hit(const Thumb *t, int x, int y) {
     POINT p = { x, y };
     for (int i = 0; i < t->nb; i++) if (PtInRect(&t->b[i].r, p)) return i + 1;
     return 0;
+}
+
+// The words of an icon, above it, once the pointer has rested there. A window of our own: the system's has a
+// shadow, which would be in a shot.
+enum { TIMER_TIP = 1, TIMER_TIP_END = 2 };
+static HWND g_tip;
+static Thumb *g_tip_for;
+
+static void tip_paint(HDC dc, int w, int h, void *user) {
+    Thumb *t = (Thumb *)user;
+    wchar_t words[256];
+    GetWindowTextW(g_tip, words, 256);
+    card_fonts(t->s);
+    fill(dc, 0, 0, w, h, C_LINE);
+    fill(dc, 1, 1, w - 2, h - 2, RGB(0x1E, 0x20, 0x24));
+    HGDIOBJ of = SelectObject(dc, g_cf.foot);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    RECT r = { 0, 0, w, h };
+    DrawTextW(dc, words, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, of);
+}
+
+static LRESULT CALLBACK tip_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(w, &ps);
+        RECT c; GetClientRect(w, &c);
+        if (g_tip_for) tip_paint(dc, c.right, c.bottom, g_tip_for);
+        EndPaint(w, &ps);
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+// Takes the words of `t` away, and any that were about to come. Returns 1 when they were on the screen.
+static int tip_hide(Thumb *t) {
+    if (t->wnd) { KillTimer(t->wnd, TIMER_TIP); KillTimer(t->wnd, TIMER_TIP_END); }
+    if (g_tip_for != t) return 0;
+    g_tip_for = NULL;
+    HWND w = g_tip;
+    g_tip = NULL;
+    if (w) DestroyWindow(w);
+    return w != NULL;
+}
+
+static void tip_show(Thumb *t) {
+    KillTimer(t->wnd, TIMER_TIP);
+    if (t->confirm || !t->shown || !t->hover || t->pressed || t->img_down) return;
+    if (g_tip_for) tip_hide(g_tip_for);
+    const ThumbButton *b = &t->b[t->hover - 1];
+    static int registered;
+    if (!registered) {
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = tip_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = L"RedeyeTip";
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        RegisterClassW(&wc);
+        registered = 1;
+    }
+    card_fonts(t->s);
+    HDC dc = GetDC(NULL);
+    int w = card_width_of(dc, g_cf.foot, b->label) + tpx(t, 16), h = tpx(t, 24);
+    ReleaseDC(NULL, dc);
+    int x = t->x + b->r.left, y = t->y + b->r.top - tpx(t, 6) - h;
+    if (x + w > t->room.right) x = t->room.right - w;
+    if (x < t->room.left) x = t->room.left;
+    g_tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"RedeyeTip", b->label,
+                            WS_POPUP, x, y, w, h, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!g_tip) return;
+    g_tip_for = t;
+    SetWindowDisplayAffinity(g_tip, 0x11 /* WDA_EXCLUDEFROMCAPTURE */);
+    BOOL still = TRUE;
+    DwmSetWindowAttribute(g_tip, DWMWA_TRANSITIONS_FORCEDISABLED, &still, sizeof(still));
+    SetWindowPos(g_tip, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetTimer(t->wnd, TIMER_TIP_END, 8000, NULL);
+}
+
+// The pointer is on button `hit` now (0: on none).
+static void thumb_hover(Thumb *t, int hit) {
+    if (hit == t->hover) return;
+    t->hover = hit;
+    tip_hide(t);
+    if (hit && !t->confirm && !t->pressed) SetTimer(t->wnd, TIMER_TIP, GetDoubleClickTime(), NULL);
+    TRACKMOUSEEVENT leave = { sizeof(leave), TME_LEAVE, t->wnd, 0 };
+    TrackMouseEvent(&leave);
+    InvalidateRect(t->wnd, NULL, FALSE);
 }
 
 // The place of preview `i`: bottom left, then upward, then in columns to the right. When the display
@@ -499,6 +681,7 @@ static void thumbs_lay_out(void) {
     for (int i = 0; i < g_thumbs_n; i++) {
         Thumb *t = g_thumbs[i];
         POINT p = thumb_place(i);
+        if (p.x != t->x || p.y != t->y) tip_hide(t);
         // One that comes up goes in front of the others; one that only moves keeps its place among them.
         if (show && !t->shown) SetWindowPos(t->wnd, HWND_TOPMOST, p.x, p.y, t->w, t->h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         else if (p.x != t->x || p.y != t->y) SetWindowPos(t->wnd, NULL, p.x, p.y, t->w, t->h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -511,6 +694,7 @@ static void thumbs_hide(void) {
     int any = 0;
     for (int i = 0; i < g_thumbs_n; i++) {
         Thumb *t = g_thumbs[i];
+        any |= tip_hide(t);
         if (!t->shown) continue;
         ShowWindow(t->wnd, SW_HIDE);
         t->shown = 0;
@@ -588,10 +772,12 @@ static void files_tick(void) {
 
 static void thumb_free(Thumb *t) {
     if (!t) return;
+    tip_hide(t);
     if (t->wnd) { SetWindowLongPtrW(t->wnd, GWLP_USERDATA, 0); DestroyWindow(t->wnd); }
     if (t->img) DeleteObject(t->img);
     if (t->file[0]) file_later(t->file);
     free(t->png);
+    free(t->saved);
     free(t);
 }
 
@@ -626,11 +812,53 @@ static void thumb_drop(uint32_t number) {
     }
 }
 
+// Opens the folder of a saved shot with the shot selected; only the folder when the file has been moved or
+// deleted since, or cannot be selected. On a thread: Explorer or a network drive can take long to answer.
+static DWORD WINAPI reveal(void *user) {
+    wchar_t *file = (wchar_t *)user;
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE), hr = E_FAIL;
+    if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) {
+        PIDLIST_ABSOLUTE id = NULL;
+        hr = SHParseDisplayName(file, NULL, &id, 0, NULL);
+        if (SUCCEEDED(hr)) { hr = SHOpenFolderAndSelectItems(id, 0, NULL, 0); CoTaskMemFree(id); }
+    }
+    wchar_t *end = wcsrchr(file, L'\\');
+    if (FAILED(hr) && end) {
+        end[end > file && end[-1] == L':' ? 1 : 0] = 0;      // C:\ keeps its backslash
+        ShellExecuteW(NULL, L"open", file, NULL, NULL, SW_SHOWNORMAL);
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    free(file);
+    return 0;
+}
+
+static void thumb_reveal(Thumb *t) {
+    wchar_t *file = t->saved ? _wcsdup(t->saved) : NULL;
+    if (!file) return;
+    DWORD shell = 0;
+    if (GetWindowThreadProcessId(GetShellWindow(), &shell) && shell) AllowSetForegroundWindow(shell);     // its window may come to the front
+    HANDLE th = CreateThread(NULL, 0, reveal, file, 0, NULL);
+    if (th) CloseHandle(th); else free(file);
+}
+
+// The saved file as Windows writes paths, in full: the working directory can change. NULL when there is none.
+static wchar_t *saved_path(const uint8_t *file, size_t len) {
+    wchar_t *w = len ? rd_wide(file, len) : NULL;
+    if (!w) return NULL;
+    for (wchar_t *c = w; *c; c++) if (*c == L'/') *c = L'\\';
+    DWORD need = GetFullPathNameW(w, 0, NULL, NULL);
+    wchar_t *full = need ? (wchar_t *)calloc(need, sizeof(wchar_t)) : NULL;
+    if (full && !GetFullPathNameW(w, need, full, NULL)) { free(full); full = NULL; }
+    if (!full) return w;
+    free(w);
+    return full;
+}
+
 // What a button does. The preview may be gone afterwards.
 static void thumb_act(Thumb *t, int id) {
     switch (id) {
     case TB_SAVE: redeye_post_action(ACT_THUMB_SAVE | t->number << 8, 0); break;    // the core saves, then closes it
-    case TB_REVEAL: redeye_post_action(ACT_OPEN, 0); thumb_drop(t->number); break;
+    case TB_REVEAL: thumb_reveal(t); thumb_drop(t->number); break;
     case TB_MARKUP: redeye_post_action(ACT_MARKUP | t->number << 8, 0); break;      // the core opens the editor and closes this
     case TB_CLOSE: thumb_drop(t->number); break;
     case TB_SHARE: g_answer = 1; break;
@@ -721,6 +949,7 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         RECT well = thumb_well(t);
         t->img_down = !t->pressed && !t->confirm && PtInRect(&well, p);
         t->down_at = p;
+        tip_hide(t);
         SetCapture(w);
         InvalidateRect(w, NULL, FALSE);
         return 0;
@@ -734,10 +963,14 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             if (thumb_drag(t)) thumb_drop(number);        // dropped somewhere: its job is done
             return 0;
         }
-        int hit = thumb_hit(t, x, y);
-        if (hit != t->hover) { t->hover = hit; InvalidateRect(w, NULL, FALSE); }
+        thumb_hover(t, thumb_hit(t, x, y));
         return 0;
     }
+    case WM_MOUSELEAVE: thumb_hover(t, 0); return 0;
+    case WM_TIMER:
+        if (wp == TIMER_TIP) tip_show(t);
+        else if (wp == TIMER_TIP_END) tip_hide(t);
+        return 0;
     case WM_LBUTTONUP: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
         int pressed = t->pressed;
@@ -788,14 +1021,8 @@ static void round_corners(HWND w) {
     DwmSetWindowAttribute(w, 34 /* DWMWA_BORDER_COLOR */, &line, sizeof(line));
 }
 
-static void thumb_add(Thumb *t, int id, const wchar_t *label, int main, int *left, int *right, int from_right) {
-    HDC dc = GetDC(NULL);
-    HGDIOBJ old = SelectObject(dc, g_cf.btn);
-    SIZE sz = {0};
-    GetTextExtentPoint32W(dc, label, (int)wcslen(label), &sz);
-    SelectObject(dc, old);
-    ReleaseDC(NULL, dc);
-    int w = sz.cx + tpx(t, 24), y = t->h - tpx(t, 12) - tpx(t, 28);
+static void thumb_add(Thumb *t, int id, const wchar_t *label, int main, int w, int *left, int *right, int from_right) {
+    int y = t->h - tpx(t, 12) - tpx(t, 28);
     ThumbButton *b = &t->b[t->nb++];
     b->id = id; b->main = main; b->label = label;
     if (from_right) { b->r.right = *right; b->r.left = *right - w; *right = b->r.left - tpx(t, 8); }
@@ -840,25 +1067,24 @@ static int thumb_measure(Thumb *t, double s) {
     t->s = s;
     card_fonts(s);
     t->w = tpx(t, 272); t->h = tpx(t, 216);
-    // As wide as its buttons need in this language, never under 272.
-    const wchar_t *labels[3] = { NULL, NULL, NULL };
-    int nl = 0;
-    if (t->confirm) { labels[nl++] = T("Share with Agent"); labels[nl++] = T("Cancel"); }
-    else { labels[nl++] = t->saved ? T("Show in Folder") : T("Save"); labels[nl++] = T("Mark Up"); labels[nl++] = T("Close"); }
-    HDC dc = GetDC(NULL);
-    int need = tpx(t, 24) + (nl - 1) * tpx(t, 8) + tpx(t, 12);       // margins, gaps, and air before the right-hand button
-    for (int i = 0; i < nl; i++) need += card_width_of(dc, g_cf.btn, labels[i]) + tpx(t, 24);
-    ReleaseDC(NULL, dc);
-    if (need > t->w) t->w = need;
-    int left = tpx(t, 12), right = t->w - tpx(t, 12);
+    tip_hide(t);
     t->nb = 0; t->pressed = t->hover = 0; t->img_down = 0;
+    int left = tpx(t, 12), right = t->w - tpx(t, 12);
     if (t->confirm) {
-        thumb_add(t, TB_SHARE, labels[0], 1, &left, &right, 0);
-        thumb_add(t, TB_CANCEL, labels[1], 0, &left, &right, 1);
+        // As wide as the words need in this language, never under 272.
+        const wchar_t *yes = T("Share with Agent"), *no = T("Cancel");
+        HDC dc = GetDC(NULL);
+        int wy = card_width_of(dc, g_cf.btn, yes) + tpx(t, 24), wn = card_width_of(dc, g_cf.btn, no) + tpx(t, 24);
+        ReleaseDC(NULL, dc);
+        int need = tpx(t, 24) + wy + tpx(t, 8) + tpx(t, 12) + wn;       // margins, the gap, and air before the right-hand button
+        if (need > t->w) { t->w = need; right = t->w - tpx(t, 12); }
+        thumb_add(t, TB_SHARE, yes, 1, wy, &left, &right, 0);
+        thumb_add(t, TB_CANCEL, no, 0, wn, &left, &right, 1);
     } else {
-        thumb_add(t, t->saved ? TB_REVEAL : TB_SAVE, labels[0], 1, &left, &right, 0);
-        thumb_add(t, TB_MARKUP, labels[1], 0, &left, &right, 0);
-        thumb_add(t, TB_CLOSE, labels[2], 0, &left, &right, 1);
+        int w = tpx(t, 40);
+        thumb_add(t, t->saved ? TB_REVEAL : TB_SAVE, t->saved ? T("Show in Folder") : T("Save"), 1, w, &left, &right, 0);
+        thumb_add(t, TB_MARKUP, T("Mark Up"), 0, w, &left, &right, 0);
+        thumb_add(t, TB_CLOSE, T("Close the preview. The shot stays on the clipboard."), 0, w, &left, &right, 1);
     }
     return thumb_picture(t);
 }
@@ -874,12 +1100,11 @@ static void thumb_on_display(Thumb *t, HMONITOR m) {
 }
 
 // Makes a corner window for `png` on the display the pointer is on, not yet shown. NULL when the
-// picture cannot be read.
-static Thumb *thumb_make(const uint8_t *png, size_t len, int confirm, int saved) {
+// picture cannot be read. Takes over `saved`.
+static Thumb *thumb_make(const uint8_t *png, size_t len, int confirm, wchar_t *saved) {
     rd_init();
-    if (!len) return NULL;
-    Thumb *t = (Thumb *)calloc(1, sizeof(Thumb));
-    if (!t) return NULL;
+    Thumb *t = len ? (Thumb *)calloc(1, sizeof(Thumb)) : NULL;
+    if (!t) { free(saved); return NULL; }
     t->confirm = confirm;
     t->saved = saved;
     t->len = len;
@@ -961,17 +1186,17 @@ static void thumb_snapshot(Thumb *t) {
     if (ag_env("REDEYE_THUMB_SNAPSHOT", path, MAX_PATH * 2)) ag_render_png(t->w, t->h, path, thumb_paint, t);
 }
 
-// Shows the preview for a new shot, above the ones already there. `saved` says a file was already
-// written, so the first button offers the folder instead of saving again. It stays until it is
-// closed, saved, marked up or dragged out.
-void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
+// Shows the preview for a new shot, above the ones already there. `file` is where it was already
+// written, if it was: the first button then shows it in its folder instead of saving again. It stays until
+// it is closed, saved, marked up or dragged out.
+void redeye_thumb_show(const uint8_t *png, size_t len, const uint8_t *file, size_t file_len) {
     if (g_thumbs_n == g_thumbs_cap) {
         int cap = g_thumbs_cap ? g_thumbs_cap * 2 : 8;
         Thumb **more = (Thumb **)realloc(g_thumbs, (size_t)cap * sizeof(*more));
         if (!more) return;
         g_thumbs = more; g_thumbs_cap = cap;
     }
-    Thumb *t = thumb_make(png, len, 0, saved);
+    Thumb *t = thumb_make(png, len, 0, saved_path(file, file_len));
     if (!t) return;
     g_thumb_number = g_thumb_number % 0xFFFFFF + 1;       // what fits above the low byte of an action
     t->number = g_thumb_number;
@@ -1007,7 +1232,7 @@ static void snap_cardwin(HDC dc, int w, int h, void *user) {
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
 // else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel, -1 = it could not ask.
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len, int32_t demo) {
-    Thumb *t = thumb_make(png, len, 1, 0);
+    Thumb *t = thumb_make(png, len, 1, NULL);
     if (!t) return -1;
     // No picker came first (a window was asked for by name): the request card goes above, so
     // who is asking and why is on screen with the two choices.
@@ -1239,11 +1464,11 @@ int64_t redeye_window_list(uint8_t *out, size_t cap, int32_t titles) {
 
 typedef struct { RECT *r; int n, cap, lost; } Hidden;
 
-// A preview of an earlier shot that Windows did not agree to leave out of captures.
+// A preview of an earlier shot, or its tooltip, that Windows did not agree to leave out of captures.
 static int preview_in_captures(HWND w) {
     wchar_t cls[32];
     DWORD how = 0;
-    if (!GetClassNameW(w, cls, 32) || lstrcmpW(cls, L"RedeyeThumb")) return 0;
+    if (!GetClassNameW(w, cls, 32) || (lstrcmpW(cls, L"RedeyeThumb") && lstrcmpW(cls, L"RedeyeTip"))) return 0;
     return !GetWindowDisplayAffinity(w, &how) || how != 0x11 /* WDA_EXCLUDEFROMCAPTURE */;
 }
 
