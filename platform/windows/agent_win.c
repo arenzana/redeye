@@ -353,47 +353,75 @@ int32_t redeye_request_snapshot(const uint8_t *path, size_t n) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The corner window: the preview after a capture, and the confirm step of an agent request
+// The corner windows: the previews after a capture, and the confirm step of an agent request
 // ---------------------------------------------------------------------------------------------
 
 enum { TB_SAVE = 1, TB_REVEAL, TB_MARKUP, TB_CLOSE, TB_SHARE, TB_CANCEL };
 typedef struct { int id, main; RECT r; const wchar_t *label; } ThumbButton;
 
-static struct {
-    HWND wnd, card;
-    double s;
-    int w, h;
+// One corner window. The shot is kept as its PNG, and as a picture no larger than it is shown: a
+// preview can stay for hours, and a whole screen takes tens of megabytes.
+typedef struct {
+    uint32_t number;               // names it in the action queue; 0 for the confirm step
+    HWND wnd;
+    double s;                      // pixels per point
+    int x, y, w, h;
     int confirm;                   // the two-button form
-    int answer;                    // confirm: -1 waiting, 1 share, 0 cancel
+    int saved;                     // a file was already written
+    int shown;
+    uint8_t *png;
+    size_t len;
     HBITMAP img;
     int iw, ih;
     ThumbButton b[3];
     int nb, pressed, hover;
     int img_down;                  // a press on the picture, which may become a drag
     POINT down_at;
-    wchar_t file[MAX_PATH * 2];    // the shot as a temporary PNG, for dragging out
-} g_th;
+    wchar_t file[MAX_PATH * 2];    // the shot as a temporary PNG, written when a drag starts
+    wchar_t display[CCHDEVICENAME];
+    RECT room;                     // that display without its taskbar
+} Thumb;
 
-static uint8_t *g_thumb_png;
-static size_t g_thumb_len;
+static Thumb **g_thumbs;           // oldest first
+static int g_thumbs_n, g_thumbs_cap;
+static uint32_t g_thumb_number, g_thumb_current;
+static int g_hide_shot, g_hide_scroll;   // off the screen for a shot; how many scrolling captures run
+static int g_answer;               // the confirm step: -1 waiting, 1 share, 0 cancel
+static double g_card_s = 1;        // the scale of the request above it
 
-// The shot in the preview, for the mark-up editor. Writes it when it fits; returns its length.
-int64_t redeye_thumb_png(uint8_t *out, size_t cap) {
-    if (!g_thumb_png) return 0;
-    if (g_thumb_len <= cap) memcpy(out, g_thumb_png, g_thumb_len);
-    return (int64_t)g_thumb_len;
+static Thumb *thumb_find(uint32_t number) {
+    for (int i = 0; number && i < g_thumbs_n; i++) if (g_thumbs[i]->number == number) return g_thumbs[i];
+    return NULL;
 }
 
-static int tpx(double v) { return (int)(v * g_th.s + 0.5); }
+// Makes this the preview that thumb_save, thumb_png and thumb_close are about. 0 when it is gone.
+static int thumb_current(uint32_t number) {
+    if (!thumb_find(number)) return 0;
+    g_thumb_current = number;
+    return 1;
+}
 
-static RECT thumb_well(void) {
-    RECT r = { tpx(12), tpx(12), g_th.w - tpx(12), g_th.h - tpx(12) - tpx(44) };
+int32_t redeye_thumb_count(void) { return g_thumbs_n; }
+
+// The shot in the preview that was acted on, for the mark-up editor. Writes it when it fits;
+// returns its length.
+int64_t redeye_thumb_png(uint8_t *out, size_t cap) {
+    Thumb *t = thumb_find(g_thumb_current);
+    if (!t) return 0;
+    if (t->len <= cap) memcpy(out, t->png, t->len);
+    return (int64_t)t->len;
+}
+
+static int tpx(const Thumb *t, double v) { return (int)(v * t->s + 0.5); }
+
+static RECT thumb_well(const Thumb *t) {
+    RECT r = { tpx(t, 12), tpx(t, 12), t->w - tpx(t, 12), t->h - tpx(t, 12) - tpx(t, 44) };
     return r;
 }
 
 static void thumb_paint(HDC dc, int w, int h, void *user) {
-    (void)user;
-    card_fonts(g_th.s);
+    Thumb *t = (Thumb *)user;
+    card_fonts(t->s);
     fill(dc, 0, 0, w, h, C_BG);
     // A hairline, for the snapshot and for Windows 10, where the system draws no rounded border.
     HPEN pen = CreatePen(PS_SOLID, 1, C_LINE);
@@ -402,32 +430,32 @@ static void thumb_paint(HDC dc, int w, int h, void *user) {
     SelectObject(dc, op); SelectObject(dc, ob);
     DeleteObject(pen);
 
-    RECT well = thumb_well();
+    RECT well = thumb_well(t);
     fill(dc, well.left, well.top, well.right - well.left, well.bottom - well.top, C_INK);
-    if (g_th.img) {
+    if (t->img) {
         int ww = well.right - well.left, wh = well.bottom - well.top;
-        double k = (double)ww / g_th.iw;
-        if ((double)wh / g_th.ih < k) k = (double)wh / g_th.ih;
+        double k = (double)ww / t->iw;
+        if ((double)wh / t->ih < k) k = (double)wh / t->ih;
         if (k > 1.0) k = 1.0;
-        int dw = (int)(g_th.iw * k + 0.5), dh = (int)(g_th.ih * k + 0.5);
+        int dw = (int)(t->iw * k + 0.5), dh = (int)(t->ih * k + 0.5);
         if (dw < 1) dw = 1;
         if (dh < 1) dh = 1;
         HDC src = CreateCompatibleDC(dc);
-        HGDIOBJ old = SelectObject(src, g_th.img);
+        HGDIOBJ old = SelectObject(src, t->img);
         SetStretchBltMode(dc, HALFTONE);
         SetBrushOrgEx(dc, 0, 0, NULL);
-        StretchBlt(dc, well.left + (ww - dw) / 2, well.top + (wh - dh) / 2, dw, dh, src, 0, 0, g_th.iw, g_th.ih, SRCCOPY);
+        StretchBlt(dc, well.left + (ww - dw) / 2, well.top + (wh - dh) / 2, dw, dh, src, 0, 0, t->iw, t->ih, SRCCOPY);
         SelectObject(src, old);
         DeleteDC(src);
     }
-    for (int i = 0; i < g_th.nb; i++) {
-        ThumbButton *b = &g_th.b[i];
-        int down = g_th.pressed == i + 1 && g_th.hover == i + 1;
+    for (int i = 0; i < t->nb; i++) {
+        ThumbButton *b = &t->b[i];
+        int down = t->pressed == i + 1 && t->hover == i + 1;
         COLORREF face = b->main ? (down ? RGB(0xA9, 0x2B, 0x30) : C_REDFILL) : (down ? RGB(0x2A, 0x2D, 0x33) : RGB(0x1E, 0x20, 0x24));
         HBRUSH br = CreateSolidBrush(face);
         HPEN bp = CreatePen(PS_SOLID, 1, b->main ? face : C_LINE);
         HGDIOBJ o1 = SelectObject(dc, br), o2 = SelectObject(dc, bp);
-        RoundRect(dc, b->r.left, b->r.top, b->r.right, b->r.bottom, tpx(10), tpx(10));
+        RoundRect(dc, b->r.left, b->r.top, b->r.right, b->r.bottom, tpx(t, 10), tpx(t, 10));
         SelectObject(dc, o1); SelectObject(dc, o2);
         DeleteObject(br); DeleteObject(bp);
         HGDIOBJ of = SelectObject(dc, g_cf.btn);
@@ -439,25 +467,69 @@ static void thumb_paint(HDC dc, int w, int h, void *user) {
     }
 }
 
-static int thumb_hit(int x, int y) {
+static int thumb_hit(const Thumb *t, int x, int y) {
     POINT p = { x, y };
-    for (int i = 0; i < g_th.nb; i++) if (PtInRect(&g_th.b[i].r, p)) return i + 1;
+    for (int i = 0; i < t->nb; i++) if (PtInRect(&t->b[i].r, p)) return i + 1;
     return 0;
 }
 
-void redeye_thumb_close(void);
-
-static void thumb_act(int id) {
-    switch (id) {
-    case TB_SAVE: redeye_post_action(ACT_THUMB_SAVE, 0); break;      // the core saves, then closes it
-    case TB_REVEAL: redeye_post_action(ACT_OPEN, 0); redeye_thumb_close(); break;
-    case TB_MARKUP:
-        redeye_post_action(ACT_MARKUP, 0);               // the core opens the editor and closes this
-        break;
-    case TB_CLOSE: redeye_thumb_close(); break;
-    case TB_SHARE: g_th.answer = 1; break;
-    case TB_CANCEL: g_th.answer = 0; break;
+// The place of preview `i`: bottom left, then upward, then in columns to the right. When the display
+// is full the last place is shared.
+static POINT thumb_place(int i) {
+    Thumb *t = g_thumbs[i];
+    int edge = tpx(t, 20), gap = tpx(t, 10), wide = 0;
+    int x = t->room.left + edge, y = t->room.bottom - edge - t->h;
+    for (int j = 0; j < i; j++) {
+        Thumb *o = g_thumbs[j];
+        if (lstrcmpW(o->display, t->display)) continue;
+        if (o->w > wide) wide = o->w;
+        y -= t->h + gap;
+        if (y >= t->room.top) continue;
+        if (x + wide + gap + t->w > t->room.right) { y += t->h + gap; continue; }
+        y = t->room.bottom - edge - t->h;
+        x += wide + gap;
+        wide = 0;
     }
+    POINT p = { x, y };
+    return p;
+}
+
+static void thumbs_lay_out(void) {
+    int show = !g_hide_shot && !g_hide_scroll && GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", NULL, 0) == 0;
+    for (int i = 0; i < g_thumbs_n; i++) {
+        Thumb *t = g_thumbs[i];
+        POINT p = thumb_place(i);
+        // One that comes up goes in front of the others; one that only moves keeps its place among them.
+        if (show && !t->shown) SetWindowPos(t->wnd, HWND_TOPMOST, p.x, p.y, t->w, t->h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        else if (p.x != t->x || p.y != t->y) SetWindowPos(t->wnd, NULL, p.x, p.y, t->w, t->h, SWP_NOZORDER | SWP_NOACTIVATE);
+        t->x = p.x; t->y = p.y;
+        if (show) t->shown = 1;
+    }
+}
+
+static void thumbs_hide(void) {
+    int any = 0;
+    for (int i = 0; i < g_thumbs_n; i++) {
+        Thumb *t = g_thumbs[i];
+        if (!t->shown) continue;
+        ShowWindow(t->wnd, SW_HIDE);
+        t->shown = 0;
+        any = 1;
+    }
+    if (any) { DwmFlush(); DwmFlush(); }      // until they are off the screen, not only hidden
+}
+
+// 1 takes the previews off the screen while a shot is made, 0 brings them back.
+void redeye_thumb_hide(int32_t on) {
+    g_hide_shot = on != 0;
+    if (on) thumbs_hide(); else thumbs_lay_out();
+}
+
+// The same for a scrolling capture in another process, of which more than one can be starting.
+void rd_scroll_running(int on) {
+    g_hide_scroll += on ? 1 : -1;
+    if (g_hide_scroll < 0) g_hide_scroll = 0;
+    if (on) thumbs_hide(); else thumbs_lay_out();
 }
 
 // The folder for the temporary file of a drag, with a trailing backslash. 0 when there is none.
@@ -487,35 +559,104 @@ static void thumb_sweep(void) {
     RemoveDirectoryW(dir);
 }
 
+// Files of previews that are gone. A drop target may still be reading one, so they go a minute later.
+typedef struct { wchar_t *path; ULONGLONG at; } OldFile;
+static OldFile *g_old_files;
+static int g_old_files_n;
+
+static void file_later(const wchar_t *path) {
+    OldFile *more = (OldFile *)realloc(g_old_files, (size_t)(g_old_files_n + 1) * sizeof(OldFile));
+    if (!more) return;                         // the next start clears it away
+    g_old_files = more;
+    wchar_t *copy = _wcsdup(path);
+    if (!copy) return;
+    g_old_files[g_old_files_n].path = copy;
+    g_old_files[g_old_files_n++].at = GetTickCount64() + THUMB_FILE_MS;
+    if (g_msg) SetTimer(g_msg, TIMER_FILES, THUMB_FILE_MS, NULL);
+}
+
+static void files_tick(void) {
+    int kept = 0;
+    for (int i = 0; i < g_old_files_n; i++) {
+        OldFile f = g_old_files[i];
+        int gone = GetTickCount64() + 500 >= f.at && (DeleteFileW(f.path) || GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND);
+        if (gone) free(f.path); else g_old_files[kept++] = f;
+    }
+    g_old_files_n = kept;
+    if (!kept && g_msg) KillTimer(g_msg, TIMER_FILES);
+}
+
+static void thumb_free(Thumb *t) {
+    if (!t) return;
+    if (t->wnd) { SetWindowLongPtrW(t->wnd, GWLP_USERDATA, 0); DestroyWindow(t->wnd); }
+    if (t->img) DeleteObject(t->img);
+    if (t->file[0]) file_later(t->file);
+    free(t->png);
+    free(t);
+}
+
+// Takes a preview away; the ones after it move up one place.
+static void thumb_drop(uint32_t number) {
+    for (int i = 0; i < g_thumbs_n; i++) {
+        Thumb *t = g_thumbs[i];
+        if (t->number != number) continue;
+        memmove(g_thumbs + i, g_thumbs + i + 1, (size_t)(--g_thumbs_n - i) * sizeof(*g_thumbs));
+        thumb_free(t);
+        thumbs_lay_out();
+        return;
+    }
+}
+
+// What a button does. The preview may be gone afterwards.
+static void thumb_act(Thumb *t, int id) {
+    switch (id) {
+    case TB_SAVE: redeye_post_action(ACT_THUMB_SAVE | t->number << 8, 0); break;    // the core saves, then closes it
+    case TB_REVEAL: redeye_post_action(ACT_OPEN, 0); thumb_drop(t->number); break;
+    case TB_MARKUP: redeye_post_action(ACT_MARKUP | t->number << 8, 0); break;      // the core opens the editor and closes this
+    case TB_CLOSE: thumb_drop(t->number); break;
+    case TB_SHARE: g_answer = 1; break;
+    case TB_CANCEL: g_answer = 0; break;
+    }
+}
+
 // Writes the shot as a file to drag. Only then: most shots are never dragged.
-static int thumb_file(void) {
-    if (g_th.file[0]) return 1;
+static int thumb_file(Thumb *t) {
+    if (t->file[0] && GetFileAttributesW(t->file) != INVALID_FILE_ATTRIBUTES) return 1;
     wchar_t dir[MAX_PATH + 16];
-    if (!g_thumb_png || !thumb_dir(dir)) return 0;
+    if (!thumb_dir(dir)) return 0;
     CreateDirectoryW(dir, NULL);
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    _snwprintf(g_th.file, MAX_PATH * 2, L"%lsShot %04u-%02u-%02u at %02u.%02u.%02u.png", dir,
-               t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    HANDLE f = CreateFileW(g_th.file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    HANDLE f = INVALID_HANDLE_VALUE;
+    // Two previews dragged within one second: the second name gets a number.
+    for (int i = 1; i < 100; i++) {
+        wchar_t more[16] = L"";
+        if (i > 1) _snwprintf(more, 16, L" (%d)", i);
+        _snwprintf(t->file, MAX_PATH * 2, L"%lsShot %04u-%02u-%02u at %02u.%02u.%02u%ls.png", dir,
+                   now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, more);
+        f = CreateFileW(t->file, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) break;
+    }
+    if (f == INVALID_HANDLE_VALUE) { t->file[0] = 0; return 0; }
     DWORD wrote = 0;
-    int ok = f != INVALID_HANDLE_VALUE && WriteFile(f, g_thumb_png, (DWORD)g_thumb_len, &wrote, NULL) && wrote == g_thumb_len;
-    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-    if (!ok) g_th.file[0] = 0;
+    int ok = WriteFile(f, t->png, (DWORD)t->len, &wrote, NULL) && wrote == t->len;
+    CloseHandle(f);
+    if (!ok) { DeleteFileW(t->file); t->file[0] = 0; }
     return ok;
 }
 
-// Drags the shot out as a file. Returns 1 when something took it.
-static int thumb_drag(HWND w) {
-    if (!thumb_file()) return 0;
+// Drags the shot out as a file. Returns 1 when something took it. Messages are handled meanwhile, so
+// the preview may be gone afterwards.
+static int thumb_drag(Thumb *t) {
+    if (!thumb_file(t)) return 0;
     OleInitialize(NULL);
     IShellItem *item = NULL;
-    if (FAILED(SHCreateItemFromParsingName(g_th.file, NULL, &IID_IShellItem, (void **)&item)) || !item) return 0;
+    if (FAILED(SHCreateItemFromParsingName(t->file, NULL, &IID_IShellItem, (void **)&item)) || !item) return 0;
     IDataObject *data = NULL;
     int taken = 0;
     if (SUCCEEDED(IShellItem_BindToHandler(item, NULL, &BHID_DataObject, &IID_IDataObject, (void **)&data)) && data) {
         DWORD effect = DROPEFFECT_NONE;
-        HRESULT hr = SHDoDragDrop(w, data, NULL, DROPEFFECT_COPY, &effect);
+        HRESULT hr = SHDoDragDrop(t->wnd, data, NULL, DROPEFFECT_COPY, &effect);
         taken = hr == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE;
         IDataObject_Release(data);
     }
@@ -524,6 +665,8 @@ static int thumb_drag(HWND w) {
 }
 
 static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    Thumb *t = (Thumb *)GetWindowLongPtrW(w, GWLP_USERDATA);
+    if (!t) return DefWindowProcW(w, msg, wp, lp);
     switch (msg) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;          // a click here never takes the keyboard
     case WM_ERASEBKGND: return 1;
@@ -531,53 +674,60 @@ static LRESULT CALLBACK thumb_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(w, &ps);
         HDC mem = CreateCompatibleDC(dc);
-        HBITMAP bmp = CreateCompatibleBitmap(dc, g_th.w, g_th.h);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, t->w, t->h);
         HGDIOBJ old = SelectObject(mem, bmp);
-        thumb_paint(mem, g_th.w, g_th.h, NULL);
-        BitBlt(dc, 0, 0, g_th.w, g_th.h, mem, 0, 0, SRCCOPY);
+        thumb_paint(mem, t->w, t->h, t);
+        BitBlt(dc, 0, 0, t->w, t->h, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp); DeleteDC(mem);
         EndPaint(w, &ps);
         return 0;
     }
     case WM_LBUTTONDOWN: {
-        int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        g_th.pressed = g_th.hover = thumb_hit(x, y);
-        RECT well = thumb_well();
-        POINT p = { x, y };
-        g_th.img_down = !g_th.pressed && !g_th.confirm && PtInRect(&well, p);
-        g_th.down_at = p;
+        POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        t->pressed = t->hover = thumb_hit(t, p.x, p.y);
+        RECT well = thumb_well(t);
+        t->img_down = !t->pressed && !t->confirm && PtInRect(&well, p);
+        t->down_at = p;
         SetCapture(w);
         InvalidateRect(w, NULL, FALSE);
         return 0;
     }
     case WM_MOUSEMOVE: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        if (g_th.img_down && (abs(x - g_th.down_at.x) > 4 || abs(y - g_th.down_at.y) > 4)) {
-            g_th.img_down = 0;
+        if (t->img_down && (abs(x - t->down_at.x) > 4 || abs(y - t->down_at.y) > 4)) {
+            uint32_t number = t->number;
+            t->img_down = 0;
             ReleaseCapture();
-            if (thumb_drag(w)) redeye_thumb_close();      // dropped somewhere: its job is done
+            if (thumb_drag(t)) thumb_drop(number);        // dropped somewhere: its job is done
             return 0;
         }
-        int hit = thumb_hit(x, y);
-        if (hit != g_th.hover) { g_th.hover = hit; InvalidateRect(w, NULL, FALSE); }
+        int hit = thumb_hit(t, x, y);
+        if (hit != t->hover) { t->hover = hit; InvalidateRect(w, NULL, FALSE); }
         return 0;
     }
     case WM_LBUTTONUP: {
         int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-        int pressed = g_th.pressed;
-        g_th.pressed = 0; g_th.img_down = 0;
+        int pressed = t->pressed;
+        t->pressed = 0; t->img_down = 0;
         if (GetCapture() == w) ReleaseCapture();
         InvalidateRect(w, NULL, FALSE);
-        if (pressed && thumb_hit(x, y) == pressed) thumb_act(g_th.b[pressed - 1].id);
+        if (pressed && thumb_hit(t, x, y) == pressed) thumb_act(t, t->b[pressed - 1].id);
         return 0;
     }
+    case WM_CAPTURECHANGED:                               // hidden or interrupted while pressed
+        t->pressed = 0; t->img_down = 0;
+        InvalidateRect(w, NULL, FALSE);
+        return 0;
+    case WM_DPICHANGED:
+        if (g_msg && !t->confirm) SetTimer(g_msg, TIMER_LAYOUT, 300, NULL);
+        return 0;
     // For scripted tests: WM_APP + 3 with a button number (1 = the first) presses it.
     case WM_APP + 3:
-        if (wp >= 1 && (int)wp <= g_th.nb) thumb_act(g_th.b[wp - 1].id);
+        if (wp >= 1 && (int)wp <= t->nb) thumb_act(t, t->b[wp - 1].id);
         return 0;
     case WM_CLOSE:
-        if (g_th.confirm) g_th.answer = 0; else redeye_thumb_close();
+        if (t->confirm) g_answer = 0; else thumb_drop(t->number);
         return 0;
     }
     return DefWindowProcW(w, msg, wp, lp);
@@ -590,7 +740,7 @@ static LRESULT CALLBACK cardwin_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         HDC dc = BeginPaint(w, &ps);
         RECT c; GetClientRect(w, &c);
         fill(dc, 0, 0, c.right, c.bottom, C_BG);
-        card_layout(dc, 0, 0, g_th.s, 1);
+        card_layout(dc, 0, 0, g_card_s, 1);
         EndPaint(w, &ps);
         return 0;
     }
@@ -605,29 +755,33 @@ static void round_corners(HWND w) {
     DwmSetWindowAttribute(w, 34 /* DWMWA_BORDER_COLOR */, &line, sizeof(line));
 }
 
-static void thumb_add(int id, const wchar_t *label, int main, int *left, int *right, int from_right) {
+static void thumb_add(Thumb *t, int id, const wchar_t *label, int main, int *left, int *right, int from_right) {
     HDC dc = GetDC(NULL);
     HGDIOBJ old = SelectObject(dc, g_cf.btn);
     SIZE sz = {0};
     GetTextExtentPoint32W(dc, label, (int)wcslen(label), &sz);
     SelectObject(dc, old);
     ReleaseDC(NULL, dc);
-    int w = sz.cx + tpx(24), y = g_th.h - tpx(12) - tpx(28);
-    ThumbButton *b = &g_th.b[g_th.nb++];
+    int w = sz.cx + tpx(t, 24), y = t->h - tpx(t, 12) - tpx(t, 28);
+    ThumbButton *b = &t->b[t->nb++];
     b->id = id; b->main = main; b->label = label;
-    if (from_right) { b->r.right = *right; b->r.left = *right - w; *right = b->r.left - tpx(8); }
-    else { b->r.left = *left; b->r.right = *left + w; *left = b->r.right + tpx(8); }
-    b->r.top = y; b->r.bottom = y + tpx(28);
+    if (from_right) { b->r.right = *right; b->r.left = *right - w; *right = b->r.left - tpx(t, 8); }
+    else { b->r.left = *left; b->r.right = *left + w; *left = b->r.right + tpx(t, 8); }
+    b->r.top = y; b->r.bottom = y + tpx(t, 28);
 }
 
-// Keeps the picture only at the size it is shown: the preview can stay for hours, and a whole
-// screen takes tens of megabytes.
-static void thumb_shrink(void) {
-    RECT well = thumb_well();
-    double k = (double)(well.right - well.left) / g_th.iw, kh = (double)(well.bottom - well.top) / g_th.ih;
+// The picture at the size it is shown, from the PNG. 0 when it cannot be read.
+static int thumb_picture(Thumb *t) {
+    int fw = 0, fh = 0;
+    HBITMAP full = ag_load_png(t->png, t->len, &fw, &fh);
+    if (!full) return 0;
+    if (t->img) DeleteObject(t->img);
+    t->img = full; t->iw = fw; t->ih = fh;
+    RECT well = thumb_well(t);
+    double k = (double)(well.right - well.left) / fw, kh = (double)(well.bottom - well.top) / fh;
     if (kh < k) k = kh;
-    if (k >= 1.0) return;
-    int w = (int)(g_th.iw * k + 0.5), h = (int)(g_th.ih * k + 0.5);
+    if (k >= 1.0) return 1;
+    int w = (int)(fw * k + 0.5), h = (int)(fh * k + 0.5);
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     HDC dc = GetDC(NULL), from = CreateCompatibleDC(dc), to = CreateCompatibleDC(dc);
@@ -635,67 +789,77 @@ static void thumb_shrink(void) {
     void *bits = NULL;
     HBITMAP tiny = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
     if (tiny) {
-        HGDIOBJ of = SelectObject(from, g_th.img), ot = SelectObject(to, tiny);
+        HGDIOBJ of = SelectObject(from, full), ot = SelectObject(to, tiny);
         SetStretchBltMode(to, HALFTONE);
         SetBrushOrgEx(to, 0, 0, NULL);
-        StretchBlt(to, 0, 0, w, h, from, 0, 0, g_th.iw, g_th.ih, SRCCOPY);
+        StretchBlt(to, 0, 0, w, h, from, 0, 0, fw, fh, SRCCOPY);
         SelectObject(from, of); SelectObject(to, ot);
-        DeleteObject(g_th.img);
-        g_th.img = tiny; g_th.iw = w; g_th.ih = h;
+        DeleteObject(full);
+        t->img = tiny; t->iw = w; t->ih = h;
     }
     DeleteDC(from); DeleteDC(to);
     ReleaseDC(NULL, dc);
+    return 1;
 }
 
-// Builds the corner window for `png`. `confirm`: the two-button form. Returns 0 when it is ready
-// (not yet shown).
-static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
-    rd_init();
-    redeye_thumb_close();
-    if (!len) return 1;
-    g_thumb_png = (uint8_t *)malloc(len);
-    if (!g_thumb_png) return 1;
-    memcpy(g_thumb_png, png, len);
-    g_thumb_len = len;
+// Everything about a corner window that depends on the display's scale.
+static int thumb_measure(Thumb *t, double s) {
+    t->s = s;
+    card_fonts(s);
+    t->w = tpx(t, 272); t->h = tpx(t, 216);
+    // As wide as its buttons need in this language, never under 272.
+    const wchar_t *labels[3] = { NULL, NULL, NULL };
+    int nl = 0;
+    if (t->confirm) { labels[nl++] = T("Share with Agent"); labels[nl++] = T("Cancel"); }
+    else { labels[nl++] = t->saved ? T("Show in Folder") : T("Save"); labels[nl++] = T("Mark Up"); labels[nl++] = T("Close"); }
+    HDC dc = GetDC(NULL);
+    int need = tpx(t, 24) + (nl - 1) * tpx(t, 8) + tpx(t, 12);       // margins, gaps, and air before the right-hand button
+    for (int i = 0; i < nl; i++) need += card_width_of(dc, g_cf.btn, labels[i]) + tpx(t, 24);
+    ReleaseDC(NULL, dc);
+    if (need > t->w) t->w = need;
+    int left = tpx(t, 12), right = t->w - tpx(t, 12);
+    t->nb = 0; t->pressed = t->hover = 0; t->img_down = 0;
+    if (t->confirm) {
+        thumb_add(t, TB_SHARE, labels[0], 1, &left, &right, 0);
+        thumb_add(t, TB_CANCEL, labels[1], 0, &left, &right, 1);
+    } else {
+        thumb_add(t, t->saved ? TB_REVEAL : TB_SAVE, labels[0], 1, &left, &right, 0);
+        thumb_add(t, TB_MARKUP, labels[1], 0, &left, &right, 0);
+        thumb_add(t, TB_CLOSE, labels[2], 0, &left, &right, 1);
+    }
+    return thumb_picture(t);
+}
 
-    memset(&g_th, 0, sizeof(g_th));
-    g_th.confirm = confirm;
-    g_th.answer = -1;
-    g_th.img = ag_load_png(png, len, &g_th.iw, &g_th.ih);
-    if (!g_th.img) return 1;
+// Notes which display a corner window is on.
+static void thumb_on_display(Thumb *t, HMONITOR m) {
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(m, (MONITORINFO *)&mi)) return;
+    t->room = mi.rcWork;
+    lstrcpynW(t->display, mi.szDevice, CCHDEVICENAME);
+}
+
+// Makes a corner window for `png` on the display the pointer is on, not yet shown. NULL when the
+// picture cannot be read.
+static Thumb *thumb_make(const uint8_t *png, size_t len, int confirm, int saved) {
+    rd_init();
+    if (!len) return NULL;
+    Thumb *t = (Thumb *)calloc(1, sizeof(Thumb));
+    if (!t) return NULL;
+    t->confirm = confirm;
+    t->saved = saved;
+    t->len = len;
+    t->png = (uint8_t *)malloc(len);
+    if (!t->png) { thumb_free(t); return NULL; }
+    memcpy(t->png, png, len);
 
     POINT cur = {0, 0};
     GetCursorPos(&cur);
-    g_th.s = ag_scale_at(cur);
-    if (GetEnvironmentVariableW(L"REDEYE_THUMB_SNAPSHOT", NULL, 0)) g_th.s = 2.0;   // a sharp picture for the docs
-    card_fonts(g_th.s);
-    g_th.w = tpx(272); g_th.h = tpx(216);
-
-    if (!confirm) thumb_sweep();             // the last shot's temporary file has done its job
-
-    // As wide as its buttons need in this language, never under 272.
-    {
-        const wchar_t *labels[3] = { NULL, NULL, NULL };
-        int nl = 0;
-        if (confirm) { labels[nl++] = T("Share with Agent"); labels[nl++] = T("Cancel"); }
-        else { labels[nl++] = saved ? T("Show in Folder") : T("Save"); labels[nl++] = T("Mark Up"); labels[nl++] = T("Close"); }
-        HDC dc = GetDC(NULL);
-        int need = tpx(24) + (nl - 1) * tpx(8) + tpx(12);       // margins, gaps, and air before the right-hand button
-        for (int i = 0; i < nl; i++) need += card_width_of(dc, g_cf.btn, labels[i]) + tpx(24);
-        ReleaseDC(NULL, dc);
-        if (need > g_th.w) g_th.w = need;
-    }
-    thumb_shrink();
-    int left = tpx(12), right = g_th.w - tpx(12);
-    if (confirm) {
-        thumb_add(TB_SHARE, T("Share with Agent"), 1, &left, &right, 0);
-        thumb_add(TB_CANCEL, T("Cancel"), 0, &left, &right, 1);
-    } else {
-        if (saved) thumb_add(TB_REVEAL, T("Show in Folder"), 1, &left, &right, 0);
-        else thumb_add(TB_SAVE, T("Save"), 1, &left, &right, 0);
-        thumb_add(TB_MARKUP, T("Mark Up"), 0, &left, &right, 0);
-        thumb_add(TB_CLOSE, T("Close"), 0, &left, &right, 1);
-    }
+    thumb_on_display(t, MonitorFromPoint(cur, MONITOR_DEFAULTTOPRIMARY));
+    // A sharp picture for the docs.
+    double s = GetEnvironmentVariableW(L"REDEYE_THUMB_SNAPSHOT", NULL, 0) ? 2.0 : ag_scale_at(cur);
+    if (!thumb_measure(t, s)) { thumb_free(t); return NULL; }
 
     static int registered;
     if (!registered) {
@@ -710,63 +874,81 @@ static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
         RegisterClassW(&wc);
         registered = 1;
     }
-    // Bottom-left of the monitor the pointer is on, above the taskbar.
-    MONITORINFO mi = { sizeof(mi) };
-    GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTOPRIMARY), &mi);
-    int x = mi.rcWork.left + tpx(20), y = mi.rcWork.bottom - tpx(20) - g_th.h;
-    g_th.wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"RedeyeThumb", L"Redeye Preview",
-                               WS_POPUP, x, y, g_th.w, g_th.h, NULL, NULL, GetModuleHandleW(NULL), NULL);
-    if (!g_th.wnd) return 1;
-    round_corners(g_th.wnd);
+    // Bottom left, above the taskbar.
+    t->x = t->room.left + tpx(t, 20);
+    t->y = t->room.bottom - tpx(t, 20) - t->h;
+    t->wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"RedeyeThumb", L"Redeye Preview",
+                             WS_POPUP, t->x, t->y, t->w, t->h, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!t->wnd) { thumb_free(t); return NULL; }
+    SetWindowLongPtrW(t->wnd, GWLP_USERDATA, (LONG_PTR)t);
+    round_corners(t->wnd);
+    BOOL still = TRUE;                                    // gone at once, not faded into the next shot
+    DwmSetWindowAttribute(t->wnd, DWMWA_TRANSITIONS_FORCEDISABLED, &still, sizeof(still));
+    return t;
+}
 
-    // No picker came first (a window was asked for by name): the request card goes above, so
-    // who is asking and why is on screen with the two choices.
-    if (confirm && g_rq.active && !g_rq.seen) {
-        g_rq.footer = T("Nothing is shared until you choose below.");
-        HDC dc = GetDC(NULL);
-        int ch = card_layout(dc, 0, 0, g_th.s, 0);
-        ReleaseDC(NULL, dc);
-        g_th.card = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"RedeyeCard",
-                                    L"Redeye Request", WS_POPUP, x, y - tpx(10) - ch, card_width(g_th.s), ch,
-                                    NULL, NULL, GetModuleHandleW(NULL), NULL);
-        if (g_th.card) round_corners(g_th.card);
+typedef struct { const wchar_t *name; HMONITOR found; } DisplayNamed;
+
+static BOOL CALLBACK display_named(HMONITOR m, HDC dc, LPRECT r, LPARAM user) {
+    (void)dc; (void)r;
+    DisplayNamed *d = (DisplayNamed *)user;
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(m, (MONITORINFO *)&mi) || lstrcmpW(mi.szDevice, d->name)) return TRUE;
+    d->found = m;
+    return FALSE;
+}
+
+// A display went away or changed its size, scale or taskbar: a preview on one that is gone moves to
+// the main display.
+static void thumbs_displays_changed(void) {
+    for (int i = 0; i < g_thumbs_n; i++) {
+        Thumb *t = g_thumbs[i];
+        DisplayNamed d = { t->display, NULL };
+        EnumDisplayMonitors(NULL, NULL, display_named, (LPARAM)&d);
+        POINT zero = {0, 0};
+        if (!d.found) d.found = MonitorFromPoint(zero, MONITOR_DEFAULTTOPRIMARY);
+        thumb_on_display(t, d.found);
+        POINT in = { (t->room.left + t->room.right) / 2, (t->room.top + t->room.bottom) / 2 };
+        double s = ag_scale_at(in);
+        if (s == t->s) continue;
+        thumb_measure(t, s);
+        SetWindowPos(t->wnd, NULL, 0, 0, t->w, t->h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        InvalidateRect(t->wnd, NULL, FALSE);
     }
-    return 0;
+    thumbs_lay_out();
 }
 
-static void snap_cardwin(HDC dc, int w, int h, void *user) {
-    (void)user;
-    fill(dc, 0, 0, w, h, C_BG);
-    card_layout(dc, 0, 0, g_th.s, 1);
-}
-
-// REDEYE_THUMB_SNAPSHOT names a file: write what the corner window shows to it (and the card
-// above it, when there is one, to the same name plus ".card.png").
-static void thumb_snapshot(void) {
+// REDEYE_THUMB_SNAPSHOT names a file: write what a corner window shows to it.
+static void thumb_snapshot(Thumb *t) {
     wchar_t path[MAX_PATH * 2];
-    if (!ag_env("REDEYE_THUMB_SNAPSHOT", path, MAX_PATH * 2 - 16)) return;
-    ag_render_png(g_th.w, g_th.h, path, thumb_paint, NULL);
-    if (g_th.card) {
-        RECT c; GetClientRect(g_th.card, &c);
-        wcscat(path, L".card.png");
-        ag_render_png(c.right, c.bottom, path, snap_cardwin, NULL);
-    }
+    if (ag_env("REDEYE_THUMB_SNAPSHOT", path, MAX_PATH * 2)) ag_render_png(t->w, t->h, path, thumb_paint, t);
 }
 
-// Shows the preview for a new shot (replacing any earlier one). `saved` says a file was already
+// Shows the preview for a new shot, above the ones already there. `saved` says a file was already
 // written, so the first button offers the folder instead of saving again. It stays until it is
-// closed, used, dragged out, or replaced by the next shot.
+// closed, saved, marked up or dragged out.
 void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
-    if (thumb_build(png, len, 0, saved) != 0) return;
-    thumb_snapshot();
-    wchar_t v[4];
-    if (GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", v, 4) != 0) return;
-    rd_show_quietly(g_th.wnd);
+    if (g_thumbs_n == g_thumbs_cap) {
+        int cap = g_thumbs_cap ? g_thumbs_cap * 2 : 8;
+        Thumb **more = (Thumb **)realloc(g_thumbs, (size_t)cap * sizeof(*more));
+        if (!more) return;
+        g_thumbs = more; g_thumbs_cap = cap;
+    }
+    Thumb *t = thumb_make(png, len, 0, saved);
+    if (!t) return;
+    g_thumb_number = g_thumb_number % 0xFFFFFF + 1;       // what fits above the low byte of an action
+    t->number = g_thumb_number;
+    g_thumbs[g_thumbs_n++] = t;
+    thumb_snapshot(t);
+    thumbs_lay_out();
 }
 
-// Writes the previewed shot to `path`. 0 on success.
+// Writes the shot that was acted on to `path`. 0 on success.
 int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
-    if (!g_thumb_png) return 1;
+    Thumb *t = thumb_find(g_thumb_current);
+    if (!t) return 1;
     wchar_t *w = rd_wide(path, len);
     if (!w) return 1;
     for (wchar_t *c = w; *c; c++) if (*c == L'/') *c = L'\\';
@@ -774,41 +956,63 @@ int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
     free(w);
     if (f == INVALID_HANDLE_VALUE) return 1;
     DWORD wrote = 0;
-    BOOL ok = WriteFile(f, g_thumb_png, (DWORD)g_thumb_len, &wrote, NULL) && wrote == g_thumb_len;
+    BOOL ok = WriteFile(f, t->png, (DWORD)t->len, &wrote, NULL) && wrote == t->len;
     CloseHandle(f);
     return ok ? 0 : 1;
 }
 
-void redeye_thumb_close(void) {
-    if (g_th.card) { DestroyWindow(g_th.card); g_th.card = NULL; }
-    if (g_th.wnd) { DestroyWindow(g_th.wnd); g_th.wnd = NULL; }
-    if (g_th.img) { DeleteObject(g_th.img); g_th.img = NULL; }
-    free(g_thumb_png);
-    g_thumb_png = NULL; g_thumb_len = 0;
-    g_th.nb = 0;
-    // The temporary file stays until the next shot or quitting: a drop target may still be reading it.
+void redeye_thumb_close(void) { thumb_drop(g_thumb_current); }
+
+static void snap_cardwin(HDC dc, int w, int h, void *user) {
+    (void)user;
+    fill(dc, 0, 0, w, h, C_BG);
+    card_layout(dc, 0, 0, g_card_s, 1);
 }
 
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
 // else. Blocks until the person chooses. 1 = share with the agent, 0 = cancel.
 int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
-    if (thumb_build(png, len, 1, 0) != 0) return 0;
-    thumb_snapshot();
-    wchar_t v[4];
-    if (GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", v, 4) != 0) { redeye_thumb_close(); return 0; }
-    if (g_th.card) rd_show_quietly(g_th.card);
-    rd_show_quietly(g_th.wnd);
-    while (g_th.answer < 0) {
+    Thumb *t = thumb_make(png, len, 1, 0);
+    if (!t) return 0;
+    // No picker came first (a window was asked for by name): the request card goes above, so
+    // who is asking and why is on screen with the two choices.
+    HWND card = NULL;
+    if (g_rq.active && !g_rq.seen) {
+        g_rq.footer = T("Nothing is shared until you choose below.");
+        g_card_s = t->s;
+        HDC dc = GetDC(NULL);
+        int ch = card_layout(dc, 0, 0, t->s, 0);
+        ReleaseDC(NULL, dc);
+        card = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, L"RedeyeCard",
+                               L"Redeye Request", WS_POPUP, t->x, t->y - tpx(t, 10) - ch, card_width(t->s), ch,
+                               NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (card) round_corners(card);
+    }
+    // The card goes to the same name plus ".card.png".
+    thumb_snapshot(t);
+    wchar_t path[MAX_PATH * 2];
+    if (card && ag_env("REDEYE_THUMB_SNAPSHOT", path, MAX_PATH * 2 - 16)) {
+        RECT c; GetClientRect(card, &c);
+        wcscat(path, L".card.png");
+        ag_render_png(c.right, c.bottom, path, snap_cardwin, NULL);
+    }
+    g_answer = -1;
+    if (GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", NULL, 0) != 0) g_answer = 0;
+    else {
+        if (card) rd_show_quietly(card);
+        rd_show_quietly(t->wnd);
+    }
+    while (g_answer < 0) {
         MSG m;
         BOOL got = GetMessageW(&m, NULL, 0, 0);
-        if (got <= 0) { g_th.answer = 0; break; }
+        if (got <= 0) { g_answer = 0; break; }
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    int answer = g_th.answer;
-    redeye_thumb_close();
+    if (card) DestroyWindow(card);
+    thumb_free(t);
     rd_pump(30);
-    return answer;
+    return g_answer;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1087,14 +1291,14 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
 // One Redeye doing the capture
 // ---------------------------------------------------------------------------------------------
 
-// `redeye area` or `redeye capture` with nothing else, while the tray app runs: the app does it
+// `redeye area`, `redeye capture` or `redeye scroll` with nothing else, while the tray app runs: the app does it
 // (its settings, its preview). A shot picked from the history or joined by scrolling is shown there
 // too. 1 when handed over, 0 when this process should do it.
 int32_t redeye_handoff(uint32_t action) {
     if (g_msg) return 0;                                   // we are the app
     HWND other = FindWindowW(L"RedeyeTray", NULL);
     if (!other) return 0;
-    UINT act = action == 1 ? ACT_AREA : action == 2 ? ACT_SCREEN : action == ACT_SHOW ? ACT_SHOW : 0;
+    UINT act = action == 1 ? ACT_AREA : action == 2 ? ACT_SCREEN : action == ACT_SHOW || action == ACT_SCROLL ? action : 0;
     if (!act) return 0;
     return PostMessageW(other, WM_APP + 2, act, 0) ? 1 : 0;
 }
