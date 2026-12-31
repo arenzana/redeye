@@ -22,6 +22,7 @@ NSString *g_redeye_version;
 static uint32_t g_waiting[16];
 static int g_waiting_n;
 int redeye_overlay_is_open(void);
+void redeye_thumb_current(uint32_t which);
 static NSStatusItem *g_item;
 static NSMenuItem *g_perm;
 static NSImage *g_icon;
@@ -39,6 +40,7 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
         if (only_if_idle && g_waiting_n) return;
         // The shortcut pressed again while a pick is open must not open another one after it.
         if (redeye_overlay_is_open() && (action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL || action == ACT_ASK_SCREEN)) return;
+        // What a preview's buttons do carries the preview above the low byte: never the same thing twice.
         for (int i = 0; i < g_waiting_n; i++) if (g_waiting[i] == action) return;
         if (g_waiting_n < 16) g_waiting[g_waiting_n++] = action;
         wake();
@@ -297,7 +299,8 @@ uint32_t redeye_menu_event(void) {
         if (g_waiting_n) {
             uint32_t a = g_waiting[0];
             memmove(g_waiting, g_waiting + 1, (size_t)--g_waiting_n * sizeof g_waiting[0]);
-            return a;
+            redeye_thumb_current(a >> 8);
+            return a & 0xFF;
         }
         @autoreleasepool {
             NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantFuture

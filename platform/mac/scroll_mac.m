@@ -26,6 +26,7 @@ static NSPanel *g_frame, *g_side;
 static NSView *g_view;
 static double g_scale = 2;
 static NSSize g_fixed;
+static NSRect g_area, g_room;   // the area, and where on its display the panel may be
 static RedeyeInput g_queue[64];
 static int g_head, g_count;
 static EventHotKeyRef g_esc;
@@ -77,7 +78,7 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
                            uint32_t fw, uint32_t fh, uint32_t bw, uint32_t bh) {
     (void)bw; (void)bh;   // the panel may cover the area here, so the small bar is never needed
     g_head = g_count = 0;
-    if (redeye_script_active()) { g_fixed = NSMakeSize(fw, fh); g_scale = 2; return 1; }
+    if (redeye_script_active()) { g_fixed = NSMakeSize(fw, fh); g_scale = 2; g_room = NSMakeRect(0, 0, 4000, 1000); return 1; }
     @autoreleasepool {
         CGDirectDisplayID ids[16];
         uint32_t n = 0;
@@ -94,7 +95,9 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
 
         // To the right of the area, else to its left, else over its right edge: it is not in the picture.
         const CGFloat gap = 14;
-        CGFloat ph = MIN((CGFloat)fh, vf.size.height - 16);
+        g_area = area;
+        g_room = NSInsetRect(vf, 8, 8);
+        CGFloat ph = MIN((CGFloat)fh, g_room.size.height);
         CGFloat px = NSMaxX(area) + gap;
         if (px + fw + 8 > NSMaxX(vf)) px = NSMinX(area) - gap - fw;
         if (px < NSMinX(vf) + 8) px = MIN(NSMaxX(area), NSMaxX(vf)) - fw - 16;
@@ -112,7 +115,7 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
         v.layer = layer;
         v.wantsLayer = YES;
         [v addTrackingArea:[[NSTrackingArea alloc] initWithRect:v.bounds
-            options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways owner:v userInfo:nil]];
+            options:NSTrackingInVisibleRect | NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways owner:v userInfo:nil]];
         g_side.contentView = v;
         g_view = v;
         g_scale = screen.backingScaleFactor;
@@ -132,6 +135,16 @@ void redeye_scroll_size(uint32_t *w, uint32_t *h, double *scale) {
     @autoreleasepool {
         NSSize s = g_side ? g_view.bounds.size : g_fixed;
         *w = (uint32_t)(s.width * g_scale); *h = (uint32_t)(s.height * g_scale); *scale = g_scale;
+    }
+}
+
+void redeye_scroll_grow(uint32_t h) {
+    CGFloat ph = MIN((CGFloat)h, g_room.size.height);
+    if (!g_side) { g_fixed.height = MAX(g_fixed.height, ph); return; }
+    if (ph <= g_side.frame.size.height) return;
+    @autoreleasepool {
+        CGFloat py = MIN(MAX(NSMaxY(g_area) - ph, NSMinY(g_room)), NSMaxY(g_room) - ph);
+        [g_side setFrame:NSMakeRect(g_side.frame.origin.x, py, g_side.frame.size.width, ph) display:NO];
     }
 }
 

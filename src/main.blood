@@ -475,8 +475,10 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     // macOS judges a command by the program that started it (a launcher, a terminal). When that one may
     // not record the screen, the app does it, as long as the choice stays with the person: a scrolling
     // capture starts with a pick, and a whole-screen shot becomes a pick where Space takes it all.
-    if args.len() == 1 && (cmd == "scroll" || cmd == "capture") && Host.permission() == 0 {
-        if Host.handoff(if cmd == "scroll" { ACT_SCROLL } else { ACT_ASK_SCREEN }) == 1 { return "" }
+    // The app also keeps its previews out of a scrolling capture, so it does those whenever it runs.
+    if args.len() == 1 && cmd == "scroll" && Host.handoff(ACT_SCROLL) == 1 { return "" }
+    if args.len() == 1 && cmd == "capture" && Host.permission() == 0 {
+        if Host.handoff(ACT_ASK_SCREEN) == 1 { return "" }
     }
     if cmd == "capture" {
         let o = parse_capture(args)?

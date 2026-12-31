@@ -7,6 +7,7 @@
 #include <string.h>
 #include "../common/canvas_script.h"
 NSString *redeye_T(const char *english);
+void redeye_thumb_hide(int32_t on);
 const char *redeye_tr(const char *english);
 NSData *redeye_thumb_data(void);
 
@@ -390,7 +391,14 @@ int32_t redeye_spawn(const uint8_t *args, size_t n) {
         NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
         env[@"REDEYE_FROM_APP"] = @"1";
         t.environment = env;
-        return [t launchAndReturnError:nil] ? 0 : 1;
+        // The previews would be in the picture of a scrolling capture: away until it ends.
+        if ([[t.arguments firstObject] isEqualToString:@"scroll"]) {
+            redeye_thumb_hide(1);
+            t.terminationHandler = ^(NSTask *done) { (void)done; dispatch_async(dispatch_get_main_queue(), ^{ redeye_thumb_hide(0); }); };
+        }
+        if ([t launchAndReturnError:nil]) return 0;
+        redeye_thumb_hide(0);
+        return 1;
     }
 }
 
