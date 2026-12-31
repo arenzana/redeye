@@ -97,8 +97,16 @@ static void who_am_i(void) {
         if (SecCodeCopySelf(kSecCSDefaultFlags, &me) == errSecSuccess && SecCodeCopyStaticCode(me, kSecCSDefaultFlags, &code) == errSecSuccess &&
             SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) == errSecSuccess && info) {
             NSDictionary *d = CFBridgingRelease(info);
-            g_ident = [d[(__bridge NSString *)kSecCodeInfoIdentifier] copy];
-            if ([d[(__bridge NSString *)kSecCodeInfoTeamIdentifier] length]) g_app = ![g_ident hasSuffix:@".command"];
+            NSString *ident = d[(__bridge NSString *)kSecCodeInfoIdentifier], *team = d[(__bridge NSString *)kSecCodeInfoTeamIdentifier];
+            // Those come from the file, which may have been changed since this process started. So the running
+            // program itself has to be signed as that.
+            SecRequirementRef same = NULL;
+            NSString *r = [NSString stringWithFormat:@"identifier \"%@\" and anchor apple generic and certificate leaf[subject.OU] = \"%@\"", ident, team];
+            BOOL sure = !team.length || (SecRequirementCreateWithString((__bridge CFStringRef)r, kSecCSDefaultFlags, &same) == errSecSuccess &&
+                                         SecCodeCheckValidity(me, kSecCSDefaultFlags, same) == errSecSuccess);
+            if (same) CFRelease(same);
+            if (sure) g_ident = [ident copy];
+            if (team.length) g_app = !(sure && [ident hasSuffix:@".command"]);
             else g_app = NSBundle.mainBundle.bundleIdentifier.length > 0;
         }
         if (code) CFRelease(code);
