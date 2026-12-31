@@ -3,7 +3,7 @@
 | Feature | macOS | Windows | Linux |
 |---|---|---|---|
 | Capture: area, window, whole screen; magnifier can be turned off | yes | yes | yes, on Hyprland, sway, GNOME and KDE Plasma (Wayland); on GNOME a click cannot pick a window |
-| Copy, save with a dated name, preview in the corner, drag out as a file | yes | yes | yes |
+| Copy, save with a dated name, previews that stack up in the corner, drag out as a file | yes | yes | yes |
 | Menu bar or tray item, Settings, walkthrough, start at login | yes | yes | yes |
 | Shortcut set in Redeye | yes | yes | yes on GNOME and KDE, in the desktop's own dialog; a line in the config on Hyprland and sway |
 | Mark-up editor, screenshot history | yes | yes | yes |
@@ -14,7 +14,7 @@
 | Signed | yes, notarized | no | not applicable |
 
 Not built on any system yet: pin, capture text, arrow-key nudge and repeat last area, color under the
-pointer, single keys on the preview and several previews at once, scrolling capture that scrolls by
+pointer, single keys on the preview, scrolling capture that scrolls by
 itself, search inside kept shots, a save folder picker that offers synced folders.
 
 Order: the shared core and the macOS shell first, because Blood is proven there. Windows next,

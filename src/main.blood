@@ -154,6 +154,7 @@ struct Frame { pixels: Vec<u8>, w: u32, h: u32 }
 fn grab_problem(rc: i32) -> str {
     if rc == 6 { "your desktop did not allow the screenshot. Its privacy settings have the switch for Redeye" }
     else if rc == 7 { "this desktop does not tell Redeye which windows are open, so it cannot keep the apps on the never list out of the picture, and agents get nothing. Only the user should change that list (agents_never)" }
+    else if rc == 8 { "Redeye could not take its own previews off the screen in time, and they show earlier shots. Try again" }
     else { "the system returned code ${rc}" }
 }
 
