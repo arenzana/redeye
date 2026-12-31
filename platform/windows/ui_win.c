@@ -25,7 +25,8 @@ enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TI
 #define C_RED RGB(0xFF, 0x5A, 0x5F)
 #define C_REDFILL RGB(0xC7, 0x35, 0x3A)
 
-static uint32_t g_pending;
+static uint32_t g_pending[16];     // actions the core has not taken yet, oldest first
+static int g_pending_n;
 static HWND g_msg;                 // hidden window that owns the tray icon and the shortcut
 static NOTIFYICONDATAW g_nid;
 static int g_tray;
@@ -33,7 +34,9 @@ static int g_icon_wanted = 1;     // the user can hide the tray icon in Settings
 static int g_loupe_on = 1, g_agents_free;   // shown in Settings; the core owns them
 static int g_auto_update = 1, g_history_on = 1;
 static HANDLE g_once;              // held while this is the one Redeye of the session
-enum { TIMER_UPDATE = 7 };
+enum { TIMER_UPDATE = 7, TIMER_TRAY = 8 };
+static void thumb_sweep(void);
+static LRESULT tell_received(const COPYDATASTRUCT *c);
 void rd_update_cleanup(void);
 static wchar_t g_version[32];
 static UINT g_taskbar_created;
@@ -134,8 +137,13 @@ static int taskbar_is_light(void) {
 
 // Queues an action for redeye_menu_event. With `only_if_idle`, drops it when one is waiting.
 void redeye_post_action(uint32_t action, int32_t only_if_idle) {
-    if (only_if_idle && g_pending) return;
-    g_pending = action;
+    if (only_if_idle && g_pending_n) return;
+    int shot = action == ACT_AREA || action == ACT_SCREEN || action == ACT_SCROLL || action == ACT_HISTORY;
+    // The shortcut again while the screen is frozen for a pick: that pick is the answer to it.
+    if (shot && rd_picking()) return;
+    for (int i = 0; shot && i < g_pending_n; i++) if (g_pending[i] == action) return;
+    if (g_pending_n == 16) return;
+    g_pending[g_pending_n++] = action;
     if (g_msg) PostMessageW(g_msg, WM_NULL, 0, 0);
 }
 
@@ -151,6 +159,7 @@ static HBRUSH g_bg_brush;
 static HFONT g_f_title, g_f_body, g_f_ui, g_f_small, g_f_head;
 static double g_s = 1.0;           // DPI scale of the panels
 static HICON g_app_icon, g_mark_icon;
+static double ag_scale_at(POINT p);
 
 static struct {
     uint32_t index;
@@ -160,16 +169,7 @@ static struct {
 
 static int px(double v) { return (int)(v * g_s + 0.5); }
 
-static void panel_fonts(HWND anchor) {
-    HMONITOR m = MonitorFromWindow(anchor ? anchor : GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
-    UINT dx = 96, dy = 96;
-    HMODULE shcore = LoadLibraryW(L"shcore.dll");
-    if (shcore) {
-        typedef HRESULT (WINAPI *GetDpi)(HMONITOR, int, UINT *, UINT *);
-        GetDpi f = (GetDpi)(void *)GetProcAddress(shcore, "GetDpiForMonitor");
-        if (f) f(m, 0, &dx, &dy);
-    }
-    double s = dx / 96.0;
+static void panel_fonts(double s) {
     if (g_f_ui && s == g_s) return;
     g_s = s;
     if (g_f_ui) { DeleteObject(g_f_title); DeleteObject(g_f_body); DeleteObject(g_f_ui); DeleteObject(g_f_small); DeleteObject(g_f_head); }
@@ -283,7 +283,7 @@ static HWND add_check(HWND parent, int id, const wchar_t *text) {
 static void add_tip(HWND parent, HWND control, const wchar_t *text) {
     static HWND tips;
     static HWND owner;
-    if (!tips || owner != parent) {
+    if (!tips || owner != parent || !IsWindow(tips)) {
         tips = CreateWindowExW(WS_EX_TOPMOST, L"tooltips_class32", NULL, WS_POPUP | 0x01 /* TTS_ALWAYSTIP */ | 0x02 /* TTS_NOPREFIX */,
                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, parent, NULL, GetModuleHandleW(NULL), NULL);
         owner = parent;
@@ -336,7 +336,7 @@ static void panel_resize(HWND w, int cw, int ch) {
     RECT c; GetClientRect(w, &c);
     if (c.right == cw && c.bottom == ch) return;
     RECT r = { 0, 0, cw, ch };
-    AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(w, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(w, GWL_EXSTYLE));
+    AdjustWindowRectExForDpi(&r, (DWORD)GetWindowLongPtrW(w, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(w, GWL_EXSTYLE), (UINT)(g_s * 96 + 0.5));
     SetWindowPos(w, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -542,6 +542,15 @@ static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (kind == PANEL_ONBOARD) redeye_post_action(ONB_BASE + ONB_CLOSE, 0);   // the core closes it
         else { DestroyWindow(w); }
         return 0;
+    case WM_DPICHANGED: {          // moved to a display with another scale
+        const RECT *to = (const RECT *)lp;
+        panel_fonts(LOWORD(wp) / 96.0);
+        SetWindowPos(w, NULL, to->left, to->top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (kind == PANEL_ONBOARD) { panel_resize(w, px(560), px(460)); layout_onboard(w); }
+        else { panel_resize(w, px(SET_W), px(SET_H)); layout_settings(w); }
+        RedrawWindow(w, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        return 0;
+    }
     case WM_DESTROY:
         if (w == g_settings) { g_settings = NULL; g_recording = 0; }
         if (w == g_onboard) g_onboard = NULL;
@@ -553,7 +562,9 @@ static LRESULT CALLBACK panel_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 static HWND panel_create(int kind, const wchar_t *title, int cw, int ch) {
     rd_init();
     static int registered;
-    panel_fonts(NULL);
+    POINT cur = {0, 0};
+    GetCursorPos(&cur);
+    panel_fonts(ag_scale_at(cur));       // the display it opens on, which may not be the main one
     if (!g_bg_brush) g_bg_brush = CreateSolidBrush(C_BG);
     // The icon embedded in redeye.exe (packaging/windows/redeye.ico), or the drawn one without it.
     if (!g_app_icon) g_app_icon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
@@ -571,9 +582,8 @@ static HWND panel_create(int kind, const wchar_t *title, int cw, int ch) {
     }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT r = { 0, 0, px(cw), px(ch) };
-    AdjustWindowRectEx(&r, style, FALSE, 0);
+    AdjustWindowRectExForDpi(&r, style, FALSE, 0, (UINT)(g_s * 96 + 0.5));
     int w = r.right - r.left, h = r.bottom - r.top;
-    POINT cur; GetCursorPos(&cur);
     MONITORINFO mi = { sizeof(mi) };
     GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTOPRIMARY), &mi);
     int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
@@ -896,7 +906,14 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_icon_wanted && (g_tray || msg == g_taskbar_created)) { if (g_tray) Shell_NotifyIconW(NIM_DELETE, &g_nid); tray_add(); }
         return 0;
     }
-    if (msg == WM_ENDSESSION) { tray_remove(); return 0; }
+    // The taskbar was not there or did not answer (a slow sign-in): try again until it is.
+    if (msg == WM_TIMER && wp == TIMER_TRAY) {
+        if (g_icon_wanted && !g_tray) tray_add();
+        if (g_tray || !g_icon_wanted) KillTimer(w, TIMER_TRAY);
+        return 0;
+    }
+    if (msg == WM_COPYDATA) return tell_received((const COPYDATASTRUCT *)lp);
+    if (msg == WM_ENDSESSION) { if (wp) { tray_remove(); thumb_sweep(); } return 0; }      // 0: signing out was called off
     return DefWindowProcW(w, msg, wp, lp);
 }
 
@@ -925,7 +942,6 @@ static int started_at_sign_in(void) {
 // tray app, as opening the bundle does on macOS.
 int32_t redeye_in_bundle(void) { return 1; }
 
-// Creates the tray icon. The shortcut is registered by redeye_shortcut_set. 0 ok, 1 no tray icon.
 // A copy put in place by install.ps1 opens redeye:// links. The installer registers them, but a copy
 // from before links existed that updated itself has not run it since, so do it here when missing.
 static void register_links(void) {
@@ -950,6 +966,7 @@ static void register_links(void) {
     RegCloseKey(k);
 }
 
+// Creates the tray icon. The shortcut is registered by redeye_shortcut_set. 0 ok, 1 failed.
 int32_t redeye_menu_open(const uint8_t *version, size_t len) {
     rd_init();
     // Started by a double click, the console window is ours alone: let it go.
@@ -980,14 +997,17 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
     if (!g_msg) return 1;
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     tray_add();
+    if (!g_tray) SetTimer(g_msg, TIMER_TRAY, 3000, NULL);
     atexit(tray_remove);
+    atexit(thumb_sweep);
+    thumb_sweep();
     rd_update_cleanup();
     {
         wchar_t t[4];
         SetTimer(g_msg, TIMER_UPDATE, GetEnvironmentVariableW(L"REDEYE_UPDATE_URL", t, 4) || GetLastError() != ERROR_ENVVAR_NOT_FOUND ? 5000 : 90000, NULL);
     }
     if (!started_at_sign_in()) redeye_post_action(ACT_LAUNCHED, 1);
-    return g_tray || ui_hidden() ? 0 : 1;       // a hidden test run may have no taskbar
+    return 0;                              // without an icon the shortcut still works
 }
 
 // Shows or hides the tray icon. Hidden, Redeye is reached by its shortcut or by opening it again.
@@ -1138,7 +1158,11 @@ void redeye_menu_state(int32_t copy, int32_t save, int32_t login, int32_t allowe
 // Blocks until a menu item, a window control or the shortcut is used; returns its action.
 uint32_t redeye_menu_event(void) {
     for (;;) {
-        if (g_pending) { uint32_t a = g_pending; g_pending = 0; return a; }
+        if (g_pending_n) {
+            uint32_t a = g_pending[0];
+            memmove(g_pending, g_pending + 1, (size_t)--g_pending_n * sizeof(g_pending[0]));
+            return a;
+        }
         MSG m;
         BOOL got = GetMessageW(&m, NULL, 0, 0);
         if (got <= 0) return ACT_QUIT;
@@ -1150,9 +1174,8 @@ uint32_t redeye_menu_event(void) {
     }
 }
 
-// Tells the user what just happened ("640 x 400 px, copied") with a notification from the icon.
-void redeye_menu_flash(const uint8_t *text, size_t len) {
-    if (!g_tray) return;
+// A message from the core in the person's language.
+static void message_words(const uint8_t *text, size_t len, wchar_t t[768]) {
     // The core speaks English: a whole message is looked up as it is; a capture report
     // ("640 x 400 px, copied, saved") and the messages that end in a reason or a path get their
     // fixed parts translated.
@@ -1161,7 +1184,6 @@ void redeye_menu_flash(const uint8_t *text, size_t len) {
     memcpy(english, text, len);
     english[len] = 0;
     const char *whole = redeye_tr(english);
-    wchar_t t[768];
     t[0] = 0;
     MultiByteToWideChar(CP_UTF8, 0, whole, -1, t, 767);
     t[767] = 0;
@@ -1182,12 +1204,131 @@ void redeye_menu_flash(const uint8_t *text, size_t len) {
             break;
         }
     }
+}
+
+// `quiet`: drop it while the person is presenting or playing. 1 when Windows took it.
+static int notify(const wchar_t *t, int quiet) {
+    if (!g_tray) return 0;
     NOTIFYICONDATAW n = g_nid;
     n.uFlags = NIF_INFO | NIF_SHOWTIP;
-    n.dwInfoFlags = NIIF_NONE | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    n.dwInfoFlags = NIIF_NONE | NIIF_NOSOUND | (quiet ? NIIF_RESPECT_QUIET_TIME : 0);
     lstrcpynW(n.szInfoTitle, L"Redeye", 64);
     lstrcpynW(n.szInfo, t, 256);
-    Shell_NotifyIconW(NIM_MODIFY, &n);
+    return Shell_NotifyIconW(NIM_MODIFY, &n) != 0;
+}
+
+// Tells the user what just happened ("640 x 400 px, copied") with a notification from the icon.
+void redeye_menu_flash(const uint8_t *text, size_t len) {
+    wchar_t t[768];
+    message_words(text, len, t);
+    notify(t, 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A message from a command that has no console (scroll, history or mark-up started from the tray,
+// a redeye:// link)
+// ---------------------------------------------------------------------------------------------
+
+#define TELL_MARK 0x6C654452           // so that only our own messages are taken
+
+// In the running app: another Redeye process asks to say something with the tray icon.
+static LRESULT tell_received(const COPYDATASTRUCT *c) {
+    if (!c || c->dwData != TELL_MARK || !c->lpData || !c->cbData || c->cbData > 511) return 0;
+    wchar_t t[768];
+    message_words((const uint8_t *)c->lpData, c->cbData, t);
+    return notify(t, 0);
+}
+
+static wchar_t g_note_text[768];
+static int g_note_gone;
+enum { NOTE_W = 340, NOTE_PAD = 16 };
+
+static void note_paint(HWND w, HDC dc) {
+    RECT c; GetClientRect(w, &c);
+    fill(dc, 0, 0, c.right, c.bottom, C_LINE);
+    fill(dc, 1, 1, c.right - 2, c.bottom - 2, C_BG);
+    SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ old = SelectObject(dc, g_f_ui);
+    SetTextColor(dc, RGB(255, 255, 255));
+    fill(dc, px(NOTE_PAD), px(NOTE_PAD + 6), px(7), px(7), C_RED);
+    TextOutW(dc, px(NOTE_PAD + 15), px(NOTE_PAD), L"Redeye", 6);
+    RECT r = { px(NOTE_PAD), px(NOTE_PAD + 26), c.right - px(NOTE_PAD), c.bottom - px(NOTE_PAD) };
+    SelectObject(dc, g_f_body);
+    SetTextColor(dc, C_TEXT);
+    DrawTextW(dc, g_note_text, -1, &r, DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_END_ELLIPSIS);
+    SelectObject(dc, old);
+}
+
+static LRESULT CALLBACK note_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(w, &ps);
+        note_paint(w, dc);
+        EndPaint(w, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT: note_paint(w, (HDC)wp); return 0;
+    case WM_LBUTTONUP: case WM_CLOSE: g_note_gone = 1; return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+// A small window in the corner that goes away by itself or when clicked, and never takes the
+// keyboard. Waits until it is gone, because the process ends right after.
+static int note_show(void) {
+    POINT cur = {0, 0};
+    GetCursorPos(&cur);
+    panel_fonts(ag_scale_at(cur));
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = note_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"RedeyeNote";
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    RegisterClassW(&wc);
+    MONITORINFO mi = { sizeof(mi) };
+    GetMonitorInfoW(MonitorFromPoint(cur, MONITOR_DEFAULTTOPRIMARY), &mi);
+    HDC dc = GetDC(NULL);
+    HGDIOBJ old = SelectObject(dc, g_f_body);
+    RECT r = { 0, 0, px(NOTE_W - 2 * NOTE_PAD), 0 };
+    DrawTextW(dc, g_note_text, -1, &r, DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_CALCRECT);
+    SelectObject(dc, old);
+    ReleaseDC(NULL, dc);
+    int w = px(NOTE_W), h = px(26 + 2 * NOTE_PAD) + (r.bottom < px(200) ? r.bottom : px(200));
+    HWND n = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"RedeyeNote", L"Redeye", WS_POPUP,
+                             mi.rcWork.right - w - px(16), mi.rcWork.bottom - h - px(16), w, h, NULL, NULL, wc.hInstance, NULL);
+    if (!n) return 0;
+    int round = 2;
+    DwmSetWindowAttribute(n, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof(round));
+    rd_show_quietly(n);
+    g_note_gone = 0;
+    for (ULONGLONG end = GetTickCount64() + 7000; !g_note_gone && GetTickCount64() < end; ) rd_pump(50);
+    DestroyWindow(n);
+    return 1;
+}
+
+// Shows a message to the person when nothing would show what this process prints. 1 when it did,
+// 0 when there is a console, a pipe or a file to print to (or no way to show it).
+int32_t redeye_tell(const uint8_t *text, size_t n) {
+    if (GetConsoleWindow()) return 0;
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD kind = err && err != INVALID_HANDLE_VALUE ? GetFileType(err) : FILE_TYPE_UNKNOWN;
+    if (kind == FILE_TYPE_PIPE || kind == FILE_TYPE_DISK) return 0;
+    if (!text || !n) return 1;
+    rd_init();
+    if (n > 511) n = 511;
+    HWND app = FindWindowW(L"RedeyeTray", NULL);
+    if (app && app != g_msg) {
+        COPYDATASTRUCT c = { TELL_MARK, (DWORD)n, (void *)text };
+        DWORD_PTR said = 0;
+        if (SendMessageTimeoutW(app, WM_COPYDATA, 0, (LPARAM)&c, SMTO_ABORTIFHUNG, 1500, &said) && said) return 1;
+    }
+    message_words(text, n, g_note_text);
+    if (g_msg && notify(g_note_text, 0)) return 1;
+    if (ui_hidden()) return 1;
+    return note_show();
 }
 
 // Lets the menu finish closing before a capture, so it is not in the shot.
@@ -1268,6 +1409,7 @@ int32_t redeye_login_set(int32_t on) {
 void redeye_relaunch(void) {
     wchar_t exe[MAX_PATH * 2], app[MAX_PATH * 2], cmd[MAX_PATH * 2 + 8];
     tray_remove();
+    thumb_sweep();
     // Let go of the one-Redeye-per-session mark first, or the new one would see this one and quit.
     if (g_once) { CloseHandle(g_once); g_once = NULL; }
     if (g_msg) { DestroyWindow(g_msg); g_msg = NULL; }
