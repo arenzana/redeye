@@ -23,6 +23,7 @@ typedef struct {
     int known, gone;
 } RlOutput;
 
+struct wp_viewport;
 extern struct wl_display *rl_dpy;
 extern struct wl_compositor *rl_comp;
 extern struct wl_shm *rl_shm;
@@ -44,11 +45,11 @@ void rl_whole_utf8(char *s);              // drops a last character that was cut
 int rl_shm_file(size_t size);
 int rl_send_all(int fd, const void *data, size_t len);   // to another app; 0 when it took all of it
 void rl_vanish(struct wl_surface *surf, struct wp_viewport *view);   // clear, and shown so
+int rl_only_one(const char *what);   // see host_linux.c
 int rl_picking(void);            // the capture overlay is open
 int rl_pick_wait(void);          // waits for the next event during a pick; -1 to give it up
 int rl_debug(void);
 
-struct wp_viewport;
 struct _PangoLayout;
 struct _cairo;
 

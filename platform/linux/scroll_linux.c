@@ -133,7 +133,14 @@ static void settle(int ms) { for (uint64_t end = rl_now() + (uint64_t)ms, t; (t 
 // The frame and the panel have to stay clear of the area, and without layer-shell (GNOME) no program
 // can say where its windows go. Asked first, so that nobody grants a permission for nothing.
 int32_t redeye_scroll_ready(void) {
-    if (redeye_script_active() || rl_ensure() || rl_layer_shell) return 0;
+    static int held = -2;
+    if (redeye_script_active() || rl_ensure()) return 0;
+    if (rl_layer_shell) {
+        if (held < 0) held = rl_only_one("scroll");
+        if (held != -1) return 0;
+        rl_tell("Scrolling capture is already running");
+        return 1;
+    }
     rl_tell("Scrolling capture does not work on this desktop: it lets no app place its windows beside the area");
     return 1;
 }

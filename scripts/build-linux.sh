@@ -33,15 +33,5 @@ for pkg in wayland-client wayland-cursor xkbcommon cairo pangocairo libsystemd l
     pkg-config --exists "$pkg" || { echo "build-linux.sh: missing development files for $pkg" >&2; exit 1; }
 done
 
-# Blood caches compiled C by source file; a changed header or generated protocol file would be
-# missed, so drop the cached C objects when anything under platform/linux is newer than the stamp.
-STAMP=.blood/store/objs/.c-stamp-linux
-if [ -d .blood/store/objs ]; then
-    if [ ! -f "$STAMP" ] || [ -n "$(find platform/linux -type f -newer "$STAMP" -print -quit)" ]; then
-        rm -f .blood/store/objs/c*.o
-    fi
-fi
-
 blood build
-mkdir -p .blood/store/objs && touch "$STAMP"
 echo "built ./redeye"

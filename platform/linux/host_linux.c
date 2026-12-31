@@ -1275,7 +1275,7 @@ static int desktop_name(const char *file, const char *wm_class, char *out, size_
     snprintf(out, cap, "%s", name);
     return 1;
 }
-static int desktop_lookup(const char *id, char *out, size_t cap) {
+static int desktop_lookup(const char *id, char *out, size_t cap, char *entry, size_t entry_cap) {
     char dirs[4096];
     const char *dh = getenv("XDG_DATA_HOME"), *dd = getenv("XDG_DATA_DIRS"), *hm = getenv("HOME");
     if (dh && *dh) snprintf(dirs, sizeof dirs, "%s:%s", dh, dd && *dd ? dd : "/usr/local/share:/usr/share");
@@ -1304,21 +1304,27 @@ static int desktop_lookup(const char *id, char *out, size_t cap) {
                     int tail = stem > idn && e->d_name[stem - idn - 1] == '.' && !strncasecmp(e->d_name + stem - idn, id, idn);
                     hit = (whole || tail) && desktop_name(file, NULL, out, cap);
                 } else hit = desktop_name(file, id, out, cap);
-                if (hit) { closedir(d); return 1; }
+                if (hit) { snprintf(entry, entry_cap, "%.*s", (int)stem, e->d_name); closedir(d); return 1; }
             }
             closedir(d);
         }
     }
     return 0;
 }
+static const char *never_entry(const char *const *names, int n);
 static void app_name(char *app, size_t cap) {
     static struct { char id[128], name[128]; } seen[64];
     static int nseen;
     if (!app[0]) return;
     for (int i = 0; i < nseen; i++)
         if (!strcmp(seen[i].id, app)) { snprintf(app, cap, "%s", seen[i].name); return; }
-    char name[128];
-    if (!desktop_lookup(app, name, sizeof name)) snprintf(name, sizeof name, "%s", app);
+    char name[128], entry[160] = "";
+    if (!desktop_lookup(app, name, sizeof name, entry, sizeof entry)) snprintf(name, sizeof name, "%s", app);
+    // An app on the never list goes by its name there, whichever of its names that is, so that the core
+    // recognizes it: the one it shows, its app id with or without the reverse-DNS part, its desktop entry's.
+    const char *dot = strrchr(app, '.'), *names[] = { name, app, dot && dot[1] ? dot + 1 : app, entry };
+    const char *never = never_entry(names, 4);
+    if (never) snprintf(name, sizeof name, "%s", never);
     for (char *c = name; *c; c++) if (*c == '\t' || *c == '\n') *c = ' ';
     if (nseen < 64) {
         snprintf(seen[nseen].id, sizeof seen[nseen].id, "%s", app);
@@ -1375,10 +1381,11 @@ void redeye_grab_exclude(const uint8_t *names, size_t n) {
     }
 }
 // Names are compared without regard to case: "1password" and "1Password" are the same app.
-static int excluded_app(const char *app) {
-    for (int i = 0; i < g_nexcl; i++) if (!strcasecmp(g_excl[i], app)) return 1;
-    return 0;
+static const char *never_entry(const char *const *names, int n) {
+    for (int i = 0; i < g_nexcl; i++) for (int k = 0; k < n; k++) if (names[k][0] && !strcasecmp(g_excl[i], names[k])) return g_excl[i];
+    return NULL;
 }
+static int excluded_app(const char *app) { return never_entry(&app, 1) != NULL; }
 
 // Blacks out the windows of excluded apps in a capture of the rectangle x,y,w,h (global points)
 // held in buf as pw x ph RGBA. 0 ok; 1 when exclusions are set but the windows cannot be listed,
@@ -2327,34 +2334,34 @@ static void pump_for(int ms) {
 void redeye_overlay_close(void);
 int rl_picking(void) { return ov.open; }
 
-// One pick at a time in a session, whichever Redeye it belongs to: a second overlay would show a picture
-// of the first one, and take its keys. 0 when it is ours. The lock goes with the process.
-static int g_pick_lock = -1;
-static int pick_lock(void) {
-    const char *rt = getenv("XDG_RUNTIME_DIR"), *on = getenv("WAYLAND_DISPLAY");
-    if (!rt || !*rt) return 0;
-    char p[1024];
-    snprintf(p, sizeof p, "%s/redeye", rt);
-    mkdir(p, 0700);
-    size_t n = strlen(p);
-    snprintf(p + n, sizeof p - n, "/pick-%s", on && *on ? on : "wayland-0");
-    for (char *c = p + n + 1; *c; c++) if (*c == '/') *c = '_';
-    int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) return 0;
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK) { close(fd); return 1; }
-    g_pick_lock = fd;
-    return 0;
+// One pick, or one scrolling capture, at a time, whichever Redeye it belongs to: a second overlay would
+// show a picture of the first one, and take its keys. A descriptor that holds the lock until it is closed
+// or the process ends; -1 when another process has it, -2 when there is no place for it (better to go on
+// than to refuse).
+int rl_only_one(const char *what) {
+    const char *home = getenv("HOME");
+    char path[1200];
+    snprintf(path, sizeof path, "%s/.local/state/redeye", home ? home : "/tmp");
+    redeye_ensure_dir((const uint8_t *)path, strlen(path));
+    snprintf(path + strlen(path), sizeof path - strlen(path), "/%s.lock", what);
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -2;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+    int taken = errno == EWOULDBLOCK;
+    close(fd);
+    return taken ? -1 : -2;
 }
+static int g_pick_lock = -1;
 
 // Opens the overlay on display `index`, showing the given RGBA frame. 0 ok, 1 no such display,
-// 2 the compositor never showed it, 3 bad frame or no memory, 4 another pick is going on (for an agent; a
-// person who presses the shortcut twice just keeps the pick they have).
+// 2 the compositor never showed it, 3 bad frame or no memory, 4 another pick is already open.
 int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32_t ph, uint32_t index) {
     if ((size_t)pw * ph * 4 > len || pw == 0 || ph == 0) return 3;
     if (ensure() || index >= (uint32_t)rl_nout) return 1;
     if (!rl_layer_shell && !rl_wm_base) return 2;
     memset(&ov, 0, sizeof ov);
-    if (pick_lock()) return rq_active() ? 4 : 0;
+    g_pick_lock = rl_only_one("pick");
+    if (g_pick_lock == -1) return 4;
     ov.out = &rl_out[index];
     ov.pw = pw; ov.ph = ph;
     ov.lw = ov.out->lw; ov.lh = ov.out->lh;
