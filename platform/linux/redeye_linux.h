@@ -118,6 +118,19 @@ double rl_shell_unit(int output);
 // What GNOME's panels leave free of each display, in points from its top left. 1 when the extension is there.
 typedef struct { int x, y, w, h; } RlRoom;
 int rl_shell_rooms(RlRoom out[RL_MAX_OUTPUTS]);
+// Whether the person turned that extension on, and turning it on and off (extension_linux.c).
+enum {
+    RL_EXT_NONE,         // this is not GNOME
+    RL_EXT_OTHER_GNOME,  // not made for the GNOME that runs
+    RL_EXT_OFF,
+    RL_EXT_STOPPED,      // on, but GNOME's switch for all extensions is off
+    RL_EXT_LOG_OUT,      // on, and GNOME runs it from the next login
+    RL_EXT_OLD,          // works, but GNOME still runs the one of another version
+    RL_EXT_ON,
+};
+int rl_ext_state(const char *version);
+int rl_ext_set(int on, const char *version);
+void rl_ext_refresh(const char *version);
 void rl_uri_path(const char *uri, char *out, size_t cap);
 
 // An ordinary window of a fixed size without a title bar, for desktops without layer-shell (GNOME):

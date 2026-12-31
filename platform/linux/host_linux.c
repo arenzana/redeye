@@ -565,7 +565,7 @@ static int grab_portal(RlOutput *u, Upright *out) {
 // Captures a rectangle given in global logical points into straight RGBA.
 // 0 ok, 1 unsupported here, 2 timeout, 3 failed, 4 buffer too small, 6 the person or the desktop's
 // settings do not allow it, 7 the never list cannot be kept because the windows are not known, 8 the
-// app's previews could not be kept out of a picture for an agent.
+// app's previews could not be kept out of a picture for an agent, 9 as 7, because windows kept moving.
 static int32_t grab_now(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, int64_t h,
                     uint32_t *out_w, uint32_t *out_h) {
     if (ensure()) return 1;
@@ -646,6 +646,7 @@ int32_t redeye_grab(uint8_t *buf, size_t len, int64_t x, int64_t y, int64_t w, i
         if (away == 2 && rl_cast_on()) for (uint64_t end = rl_now() + 400, now; (now = rl_now()) < end;) if (rl_pump((int)(end - now)) < 0) break;
         // On GNOME again when a window moved meanwhile.
         for (int k = 0; k < 4; k++) if ((rc = grab_now(buf, len, x, y, w, h, out_w, out_h)) != 7 || g_still <= 0) break;
+        if (rc == 7 && g_still) rc = 9;
         if (rl_previews_back() || !away || rc != 0) return rc;
     }
     if (!g_agent_run) return rc;

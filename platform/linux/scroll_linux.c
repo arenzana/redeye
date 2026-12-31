@@ -170,6 +170,10 @@ int32_t redeye_scroll_ready(void) {
         rl_tell("Scrolling capture is already running");
         return 1;
     }
+    if (rl_ext_state(NULL) != RL_EXT_NONE) {
+        rl_tell("Scrolling capture needs Redeye's GNOME extension. The switch is in Redeye's Settings.");
+        return 1;
+    }
     rl_tell("Scrolling capture does not work on this desktop: it lets no app place its windows beside the area");
     return 1;
 }

@@ -48,7 +48,7 @@ enum {
     ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_CHECK = 5,
     // Handled here, never sent to the core.
     LOCAL_KEYS = 0x0FFF, LOCAL_COPY_BIND = 0x1000, LOCAL_THUMB_REVEAL, LOCAL_THUMB_CLOSE,
-    LOCAL_CONFIRM_SHARE, LOCAL_CONFIRM_CANCEL,
+    LOCAL_CONFIRM_SHARE, LOCAL_CONFIRM_CANCEL, LOCAL_EXTENSION,
 };
 
 #define BUS_NAME "org.arenzana.Redeye"
@@ -663,7 +663,8 @@ static struct {
     char line[1200], where[160];
     int keys;                    // the desktop hands out the shortcut: a key and Change, not a config line
     uint64_t copied_at;
-    Ctl *c_loupe, *c_agents, *c_copy, *c_save, *c_login, *c_icon, *c_update, *c_history, *c_bind;
+    Ctl *c_loupe, *c_agents, *c_copy, *c_save, *c_login, *c_icon, *c_update, *c_history, *c_bind, *c_ext;
+    int ext;                     // the GNOME extension: RL_EXT_*
 } st = { .copy = 1, .icon = 1, .loupe = 1, .update = 1, .history = 1 };
 
 #define SET_W 520
@@ -672,7 +673,7 @@ static struct {
 // French than in English), so nothing is clipped or overlaps.
 static struct {
     int roomy;
-    double cap_y, intro_y, key_y, box_y, box_h, note_y, loupe_y, icon_y, update_y, line1, after_y, folder_y, folder_w, kept_y, line2, system_y, line3;
+    double cap_y, intro_y, key_y, box_y, box_h, note_y, loupe_y, icon_y, update_y, ext_y, line1, after_y, folder_y, folder_w, kept_y, line2, system_y, line3;
     char key_text[400];
 } sl;
 static void hline(cairo_t *cr, double y) {
@@ -683,6 +684,16 @@ static void hline(cairo_t *cr, double y) {
 #define ICON_NOTE "When hidden, open Redeye again from your launcher to get back to Settings"
 #define UPDATE_NOTE "Off: only when you choose Check for Updates"
 static double note_height(const char *english) { return text_size(T(english), SANS, 12, PANGO_WEIGHT_NORMAL, SET_IN - 24, 0, 2, NULL); }
+static const char *ext_note(int state) {
+    switch (state) {
+    case RL_EXT_OTHER_GNOME: return "Not made for this version of GNOME yet.";
+    case RL_EXT_STOPPED: return "Extensions are turned off in GNOME. Turn them on in its Extensions app first.";
+    case RL_EXT_LOG_OUT: return "Log out and back in to finish.";
+    case RL_EXT_OLD: return "GNOME still runs the extension of another Redeye version. Log out and back in to change that.";
+    case RL_EXT_ON: return "On. Scrolling capture, picking a window and the never list work.";
+    default: return "Tells Redeye which windows are open and puts its own in place: for scrolling capture, for picking a window, and for agents while there is a never list.";
+    }
+}
 static void settings_paint(Win *w, cairo_t *cr) {
     (void)w;
     text(cr, T("Settings"), 36, 36, SANS, 22, PANGO_WEIGHT_SEMIBOLD, C_TEXT, 0, 0, 0, NULL);
@@ -718,11 +729,14 @@ static void settings_paint(Win *w, cairo_t *cr) {
     text(cr, T("System"), 36, sl.system_y, SANS, 12, PANGO_WEIGHT_SEMIBOLD, C_DIM, 0, 0, 0, NULL);
     if (sl.roomy) text(cr, T(ICON_NOTE), 60, sl.icon_y, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, SET_IN - 24, 0, 2, NULL);
     if (sl.roomy && !st.c_update->hidden) text(cr, T(UPDATE_NOTE), 60, sl.update_y, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, SET_IN - 24, 0, 2, NULL);
+    if (!st.c_ext->hidden) text(cr, T(ext_note(st.ext)), 60, sl.ext_y, SANS, 12, PANGO_WEIGHT_NORMAL, C_DIM, SET_IN - 24, 0, 2, NULL);
     hline(cr, sl.line3);
 }
 static void settings_sync(void) {
     if (!st.built) return;
     st.c_loupe->on = st.loupe; st.c_agents->on = st.agents; st.c_copy->on = st.copy; st.c_save->on = st.save;
+    if (!st.c_ext->hidden) st.ext = rl_ext_state(g_version);
+    st.c_ext->on = st.ext >= RL_EXT_STOPPED;
     st.c_login->on = st.login; st.c_icon->on = st.icon; st.c_update->on = st.update; st.c_history->on = st.history;
     if (st.keys) {
         const char *key = rl_keys_text();
@@ -748,7 +762,8 @@ static void settings_build(void) {
 
     // On a short display the window has no room for every explanation.
     sl.roomy = 1;
-    if (rl_ensure() == 0) for (int i = 0; i < rl_nout; i++) if (rl_out[i].lh < 940) sl.roomy = 0;
+    if (rl_ensure() == 0) st.ext = rl_ext_state(g_version);
+    if (rl_ensure() == 0) for (int i = 0; i < rl_nout; i++) if (rl_out[i].lh < (st.ext ? 1040 : 940)) sl.roomy = 0;
     double y = 88;
     sl.cap_y = y; y += 24;
     sl.intro_y = y;
@@ -793,6 +808,17 @@ static void settings_build(void) {
         if (sl.roomy) { sl.update_y = y; y += note_height(UPDATE_NOTE) + 6; }
     }
     else st.c_update->hidden = 1;
+    // On GNOME only. Room for the longest of its notes: they change while the window is open.
+    st.c_ext = settings_check(w, y, "Use Redeye's GNOME extension", LOCAL_EXTENSION);
+    if (st.ext == RL_EXT_NONE) st.c_ext->hidden = 1;
+    else {
+        if (redeye_update_platform(plat, sizeof plat) <= 0) y += sl.roomy ? 30 : 28;
+        st.c_ext->y = y; y += 30;
+        sl.ext_y = y;
+        double most = 0;
+        for (int i = RL_EXT_OTHER_GNOME; i <= RL_EXT_ON; i++) most = fmax(most, note_height(ext_note(i)));
+        y += most + 6;
+    }
     y += 6;
     sl.line3 = y; y += 14;
     const char *guide = T("Show Welcome Guide");
@@ -1907,6 +1933,9 @@ static void local_action(uint32_t action) {
     else if (action == LOCAL_COPY_BIND) {
         if (rl_copy("text/plain;charset=utf-8", (const uint8_t *)st.line, strlen(st.line)) == 0) st.copied_at = now_ms();
         settings_refresh();
+    } else if (action == LOCAL_EXTENSION) {
+        if (!rl_ext_set(st.ext < RL_EXT_STOPPED, g_version)) rl_tell("The GNOME extension could not be installed");
+        settings_refresh();
     }
 }
 
@@ -2303,6 +2332,7 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         }
         sd_bus_add_object_vtable(g_bus, NULL, BUS_PATH, BUS_NAME, app_vtable, NULL);
     } else g_bus = NULL;
+    rl_ext_refresh(g_version);
     struct sigaction sa = { .sa_handler = on_signal };
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);

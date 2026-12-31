@@ -20,6 +20,7 @@ set -eu
 cd "$(dirname "$0")/.."
 WHAT=${1:-all}
 [ -x ./redeye ] || ./scripts/build-linux.sh
+python3 scripts/gnome-extension.py --check
 VERSION=$(./redeye version | cut -d' ' -f2)
 MACHINE=$(uname -m)
 case "$MACHINE" in
@@ -38,6 +39,13 @@ cp packaging/linux/org.arenzana.redeye.desktop packaging/linux/install.sh packag
 cp packaging/linux/TARBALL-README.md "$STAGE/README.md"
 cp assets/icon.svg "$STAGE/redeye.svg"
 rsvg-convert -w 256 -h 256 assets/icon.svg -o "$STAGE/redeye.png"
+# The GNOME extension as a package installs it, beside /usr/bin/redeye. install.sh leaves it alone: a
+# copy in the home folder writes its own when the person turns it on.
+mkdir "$STAGE/gnome-extension"
+cp packaging/gnome/extension.js "$STAGE/gnome-extension/"
+sed "s/@VERSION@/$VERSION/" packaging/gnome/metadata.json > "$STAGE/gnome-extension/metadata.json"
+echo /usr/bin/redeye > "$STAGE/gnome-extension/program"
+chmod 644 "$STAGE/gnome-extension/"*
 chmod 755 "$STAGE/redeye" "$STAGE/install.sh" "$STAGE/uninstall.sh"
 
 TARBALL=$OUT/$NAME.tar.gz

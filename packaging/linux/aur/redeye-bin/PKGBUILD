@@ -10,7 +10,7 @@ url="https://arenzana.github.io/redeye/"
 license=('MIT')
 depends=('glibc' 'wayland' 'libxkbcommon' 'cairo' 'pango' 'glib2' 'systemd-libs')
 optdepends=('xdg-desktop-portal: needed on GNOME and KDE; the folder picker in Settings'
-            'libpipewire: scrolling capture on KDE'
+            'libpipewire: scrolling capture on KDE and GNOME'
             'zenity: folder picker without a portal'
             'wl-clipboard: clipboard fallback'
             'noto-fonts-cjk: Chinese text'
@@ -28,5 +28,8 @@ package() {
     install -Dm644 org.arenzana.redeye.desktop "$pkgdir/usr/share/applications/org.arenzana.redeye.desktop"
     install -Dm644 redeye.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/redeye.svg"
     install -Dm644 redeye.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/redeye.png"
+    for f in metadata.json extension.js program; do
+        install -Dm644 "gnome-extension/$f" "$pkgdir/usr/share/gnome-shell/extensions/redeye@arenzana.org/$f"
+    done
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
