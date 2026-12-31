@@ -130,7 +130,7 @@ an update exists and names the command; it never fights the package manager.
 | macOS app from the zip, or the Homebrew cask (marked `auto_updates`) | Redeye replaces its own bundle |
 | Windows installer | Redeye replaces its own files |
 | Linux tarball in the home folder | Redeye replaces its own binary |
-| AUR, a `.deb`, an `.rpm` | Today: "This copy does not update itself". Planned: "Redeye 0.3.0 is available: `yay -Syu redeye-bin`" |
+| AUR, a `.deb`, an `.rpm` | Today: "This copy does not update itself". Planned: "Redeye 0.3.1 is available: `yay -Syu redeye-bin`" |
 
 ## What it takes
 
