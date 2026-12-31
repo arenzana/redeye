@@ -546,6 +546,8 @@ void redeye_settings_state(int32_t copy, int32_t save, int32_t login, int32_t al
     settings_snapshot();
 }
 
+int redeye_settings_shown(void) { return g_set.visible; }
+
 // Opens Settings, or brings it forward. 0 ok, 2 not the main thread.
 int32_t redeye_settings_open(void) {
     if (!NSThread.isMainThread) return 2;

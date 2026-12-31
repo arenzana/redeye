@@ -11,6 +11,14 @@ static NSString *text_of(const uint8_t *p, size_t n) {
     return n ? ([[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"") : @"";
 }
 
+int redeye_person_waits(void);
+void redeye_clear_later(void);
+
+// Set when the person asked for something while an update was looked for or fetched: the update is given
+// up for now, and looked for again once the corner is clear.
+static int g_stopped;
+static int stopped(void) { return g_stopped = g_stopped || redeye_person_waits(); }
+
 static NSData *fetch(NSString *address, NSTimeInterval timeout) {
     NSURL *url = [NSURL URLWithString:address];
     if (!url) return nil;
@@ -20,13 +28,17 @@ static NSData *fetch(NSString *address, NSTimeInterval timeout) {
     cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     __block NSData *got = nil;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    [[[NSURLSession sessionWithConfiguration:cfg] dataTaskWithURL:url
+    NSURLSessionTask *task = [[NSURLSession sessionWithConfiguration:cfg] dataTaskWithURL:url
         completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
             NSInteger status = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 200;
             if (!e && d && status == 200) got = d;
             dispatch_semaphore_signal(done);
-        }] resume];
-    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * 5 * NSEC_PER_SEC)));
+        }];
+    [task resume];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:timeout * 5];
+    while (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC)) != 0) {
+        if (stopped() || end.timeIntervalSinceNow < 0) { [task cancel]; return nil; }
+    }
     return got;
 }
 
@@ -55,7 +67,10 @@ static int run(NSString *tool, NSArray<NSString *> *args) {
     t.standardOutput = NSFileHandle.fileHandleWithNullDevice;
     t.standardError = NSFileHandle.fileHandleWithNullDevice;
     if (![t launchAndReturnError:nil]) return -1;
-    [t waitUntilExit];
+    while (t.running) {
+        if (stopped()) { [t terminate]; [t waitUntilExit]; return -1; }
+        [NSThread sleepForTimeInterval:0.02];
+    }
     return t.terminationStatus;
 }
 
@@ -87,7 +102,9 @@ int64_t redeye_update_platform(uint8_t *out, size_t cap) {
 // does not fit.
 int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) {
     @autoreleasepool {
+        g_stopped = 0;
         NSData *d = fetch(text_of(url, url_n), 8);
+        if (g_stopped) { redeye_clear_later(); return -2; }
         if (!d.length) return 0;
         if (d.length > cap) return -1;
         memcpy(out, d.bytes, d.length);
@@ -97,8 +114,8 @@ int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t c
 
 // Downloads the zipped app, checks it and puts it in place of the running one. The caller
 // relaunches on 0. 1 download, 2 checksum, 3 unpack, 4 signature or identity, 5 not notarized,
-// 6 version, 7 could not replace.
-int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
+// 6 version, 7 could not replace, 8 given up because the person wants something else.
+static int32_t install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
                               const uint8_t *version, size_t version_n) {
     @autoreleasepool {
         NSFileManager *fm = NSFileManager.defaultManager;
@@ -132,6 +149,7 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
         if (![got isEqualToString:text_of(version, version_n)] ||
             [got compare:have options:NSNumericSearch] != NSOrderedDescending) { [fm removeItemAtURL:work error:nil]; return 6; }
 
+        if (stopped()) { [fm removeItemAtURL:work error:nil]; return 8; }
         // Swap. The old bundle is kept beside the new one until the swap has succeeded.
         NSURL *result = nil;
         NSError *err = nil;
@@ -140,4 +158,12 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
         [fm removeItemAtURL:work error:nil];
         return ok ? 0 : 7;
     }
+}
+
+int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
+                              const uint8_t *version, size_t version_n) {
+    g_stopped = 0;
+    int32_t rc = install(url, url_n, sha, sha_n, version, version_n);
+    if (rc && g_stopped) { redeye_clear_later(); return 8; }
+    return rc;
 }

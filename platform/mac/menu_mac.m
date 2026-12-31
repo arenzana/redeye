@@ -12,7 +12,7 @@ NSString *redeye_T(const char *english);
 enum {
     ACT_AREA = 1, ACT_SCREEN = 2, ACT_COPY = 3, ACT_SAVE = 4, ACT_CHOOSE = 5,
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11, ACT_SHORTCUT = 12,
-    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_ASK_SCREEN = 27,
+    ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_ASK_SCREEN = 27, ACT_CLEAR = 28,
 };
 
 void redeye_settings_state(int32_t copy, int32_t save, int32_t login, int32_t allowed, NSString *folder);
@@ -45,6 +45,22 @@ void redeye_post_action(uint32_t action, int32_t only_if_idle) {
         if (g_waiting_n < 16) g_waiting[g_waiting_n++] = action;
         wake();
     }
+}
+
+// Whether the person asked for something that has not been done yet; looking for an update is not that.
+// Takes in what they did since the last call, so that an update being fetched never keeps them waiting.
+int redeye_person_waits(void) {
+    if (!g_item) return 0;   // a command, not the app
+    @autoreleasepool {
+        NSEvent *e;
+        while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]
+                                         inMode:NSDefaultRunLoopMode dequeue:YES])) [NSApp sendEvent:e];
+    }
+    for (int i = 0; i < g_waiting_n; i++) {
+        uint32_t a = g_waiting[i] & 0xFF;
+        if (a != ACT_UPDATE_TICK && a != ACT_UPDATE_NOW && a != ACT_CLEAR) return 1;
+    }
+    return 0;
 }
 
 void redeye_settings_icon(int32_t on);

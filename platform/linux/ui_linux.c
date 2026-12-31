@@ -2873,7 +2873,7 @@ static int remove_one(const char *path, const struct stat *st, int flag, struct 
 static void remove_tree(const char *path) { nftw(path, remove_one, 16, FTW_DEPTH | FTW_PHYS); }
 
 // Downloads the release tarball, checks it and puts its `redeye` in place of the running file.
-// The caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace, 9 given
+// The caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace, 8 given
 // up for something more urgent.
 // Until the final rename nothing of the installed copy is touched.
 int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
@@ -2887,7 +2887,7 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
 
     Blob b;
     int rc = fetch(address, 256u * 1024 * 1024, 300, &b);
-    if (rc != 0) return rc == 3 ? 9 : 1;
+    if (rc != 0) return rc == 3 ? 8 : 1;
     char got_sha[65];
     sha256_hex(b.data, b.len, got_sha);
     if (strcmp(got_sha, want_sha) != 0) { free(b.data); return 2; }

@@ -42,15 +42,27 @@ static void upd_remove_tree(const wchar_t *dir) {
     RemoveDirectoryW(dir);
 }
 
+// One Redeye at a time works on the files: a command can be updating while another one, or the app,
+// starts. Takes the turn (1 when it is ours) or gives it back.
+static int upd_turn(int take) {
+    static HANDLE turn;
+    if (!turn) turn = CreateMutexW(NULL, FALSE, L"Local\\RedeyeUpdate");
+    if (!turn) return 0;
+    if (!take) { ReleaseMutex(turn); return 1; }
+    DWORD got = WaitForSingleObject(turn, 0);
+    return got == WAIT_OBJECT_0 || got == WAIT_ABANDONED;
+}
+
 // At start: remove what the last update left behind (the programs it replaced, which could not
 // be deleted while they ran, and its work folder).
 void rd_update_cleanup(void) {
     wchar_t dir[MAX_PATH * 2], p[MAX_PATH * 2];
-    if (!upd_dir(dir, MAX_PATH * 2)) return;
+    if (!upd_dir(dir, MAX_PATH * 2) || !upd_turn(1)) return;
     wsprintfW(p, L"%s\\redeye.exe.old", dir); DeleteFileW(p);
     wsprintfW(p, L"%s\\RedeyeApp.exe.old", dir); DeleteFileW(p);
     wsprintfW(p, L"%s\\.update", dir);
     if (upd_exists(p)) upd_remove_tree(p);
+    upd_turn(0);
 }
 
 // Which download this copy takes, or nothing when it does not update itself: a folder it
@@ -69,6 +81,7 @@ int64_t redeye_update_platform(uint8_t *out, size_t cap) {
     HANDLE f = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
     CloseHandle(f);
+    if (!g_msg) rd_update_cleanup();          // the app does it when it starts; there may be no app
     const char *name = "windows_x86_64";
     size_t n = strlen(name);
     if (n > cap) return 0;
@@ -128,14 +141,49 @@ done:
     return body;
 }
 
+// The same in the app without keeping the person waiting: a server that does not answer can take half
+// a minute. When they ask for something meanwhile, *stopped is set and the answer is left to itself.
+typedef struct { wchar_t *url; size_t max, len; int big; uint8_t *body; volatile LONG users; } Fetch;
+
+static void fetch_leave(Fetch *f) {
+    if (InterlockedDecrement(&f->users)) return;
+    free(f->url); free(f->body); free(f);
+}
+
+static DWORD WINAPI fetch_thread(void *user) {
+    Fetch *f = (Fetch *)user;
+    f->body = upd_fetch(f->url, f->max, &f->len, &f->big);
+    fetch_leave(f);
+    return 0;
+}
+
+static uint8_t *upd_fetch_aside(const wchar_t *url, size_t max, size_t *len, int *too_big, int *stopped) {
+    *stopped = 0;
+    Fetch *f = g_msg ? (Fetch *)calloc(1, sizeof(Fetch)) : NULL;
+    if (f) { f->url = _wcsdup(url); f->max = max; f->users = 2; }
+    HANDLE t = f && f->url ? CreateThread(NULL, 0, fetch_thread, f, 0, NULL) : NULL;
+    if (!t) {
+        if (f) { free(f->url); free(f); }
+        return upd_fetch(url, max, len, too_big);
+    }
+    while (!*stopped && MsgWaitForMultipleObjects(1, &t, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) *stopped = person_waits();
+    CloseHandle(t);
+    uint8_t *body = NULL;
+    *len = 0; *too_big = 0;
+    if (!*stopped) { body = f->body; f->body = NULL; *len = f->len; *too_big = f->big; }
+    fetch_leave(f);
+    return body;
+}
+
 // Fetches a small text file. Returns its length, 0 when it could not be fetched, -1 when it
-// does not fit.
+// does not fit, -2 when the person asked for something else meanwhile.
 int64_t redeye_http_get(const uint8_t *url, size_t url_n, uint8_t *out, size_t cap) {
     wchar_t *wurl = rd_wide(url, url_n);
     if (!wurl) return 0;
-    size_t n = 0; int big = 0;
-    uint8_t *body = upd_fetch(wurl, cap, &n, &big);
+    size_t n = 0; int big = 0, stopped = 0;
+    uint8_t *body = upd_fetch_aside(wurl, cap, &n, &big, &stopped);
     free(wurl);
+    if (stopped) { SetTimer(g_msg, TIMER_CLEAR, clear_after(), NULL); return -2; }   // again later
     if (big) return -1;
     if (!body || !n) { free(body); return 0; }
     memcpy(out, body, n);
@@ -225,6 +273,16 @@ static int upd_newer(const char *remote, const char *local) {
     return 0;
 }
 
+// Another program (a virus scanner, a backup) can hold a file for a moment: try for two seconds.
+static BOOL upd_move(const wchar_t *from, const wchar_t *to, DWORD how) {
+    for (int i = 0; ; i++) {
+        if (MoveFileExW(from, to, how)) return TRUE;
+        DWORD e = GetLastError();
+        if (i == 20 || (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED)) return FALSE;
+        Sleep(100);
+    }
+}
+
 // Moves the new programs into place. The running ones cannot be overwritten, but they can be
 // renamed: each goes aside as *.old (deleted at the next start). Everything is put back if any
 // step fails. 1 when both moves worked.
@@ -239,24 +297,25 @@ static int upd_swap(const wchar_t *dir, const wchar_t *from) {
         if (!upd_exists(neu[i])) { ok = 0; break; }
         if (upd_exists(cur[i])) {
             DeleteFileW(old[i]);
-            if (!MoveFileExW(cur[i], old[i], MOVEFILE_REPLACE_EXISTING)) { ok = 0; break; }
+            if (!upd_move(cur[i], old[i], MOVEFILE_REPLACE_EXISTING)) { ok = 0; break; }
             aside[i] = 1;
         }
-        if (!MoveFileExW(neu[i], cur[i], 0)) { ok = 0; break; }
+        if (!upd_move(neu[i], cur[i], 0)) { ok = 0; break; }
         in[i] = 1;
     }
     if (!ok) {
         for (int i = 1; i >= 0; i--) {
             if (in[i]) DeleteFileW(cur[i]);
-            if (aside[i]) MoveFileExW(old[i], cur[i], MOVEFILE_REPLACE_EXISTING);
+            if (aside[i]) upd_move(old[i], cur[i], MOVEFILE_REPLACE_EXISTING);
         }
     }
     return ok;
 }
 
 // Downloads the zip, checks it and puts both programs in place of the installed ones. The
-// caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace.
-int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
+// caller relaunches on 0. 1 download, 2 checksum, 3 unpack, 6 version, 7 could not replace,
+// 8 the person asked for something else during the download.
+static int32_t upd_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
                               const uint8_t *version, size_t version_n) {
     wchar_t dir[MAX_PATH * 2], work[MAX_PATH * 2], zip[MAX_PATH * 2], from[MAX_PATH * 2], p[MAX_PATH * 2];
     char want[72], announced[32], have[32];
@@ -268,9 +327,10 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
 
     wchar_t *wurl = rd_wide(url, url_n);
     if (!wurl) return 1;
-    size_t n = 0; int big = 0;
-    uint8_t *data = upd_fetch(wurl, 128u << 20, &n, &big);
+    size_t n = 0; int big = 0, stopped = 0;
+    uint8_t *data = upd_fetch_aside(wurl, 128u << 20, &n, &big, &stopped);
     free(wurl);
+    if (stopped) { SetTimer(g_msg, TIMER_CLEAR, clear_after(), NULL); return 8; }
     if (!data || !n) { free(data); return 1; }
     char hex[65];
     if (!upd_sha256(data, n, hex) || strcmp(hex, want)) { free(data); return 2; }
@@ -331,4 +391,12 @@ int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *s
     int ok = upd_swap(dir, from);
     upd_remove_tree(work);
     return ok ? 0 : 7;
+}
+
+int32_t redeye_update_install(const uint8_t *url, size_t url_n, const uint8_t *sha, size_t sha_n,
+                              const uint8_t *version, size_t version_n) {
+    if (!upd_turn(1)) return 7;               // another Redeye is updating right now
+    int32_t rc = upd_install(url, url_n, sha, sha_n, version, version_n);
+    upd_turn(0);
+    return rc;
 }

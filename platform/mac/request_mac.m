@@ -1,6 +1,10 @@
 // The agent request card: who is asking for a screenshot, what they want and why, drawn next to
 // the pointer while the person picks. What the agent says about itself is labeled as said; what
 // Redeye found out by looking at the calling process is labeled as seen.
+#include <pwd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 #import <AppKit/AppKit.h>
 NSString *redeye_T(const char *english);
 #define T(s) redeye_T(s)
@@ -61,6 +65,21 @@ void redeye_overlay_request(const uint8_t *agent, size_t agent_n, const uint8_t 
     g_want = text_of(want, want_n);
     g_reason = text_of(reason, reason_n);
     g_session = text_of(session, session_n);
+}
+
+// An agent's request goes by the person's settings and by what the person does, not by what the agent put
+// in the environment of the command: another HOME would bring other settings (no asking, no never list),
+// and the variables for tests pick, answer or write out pictures. Runs before anything reads them.
+__attribute__((constructor)) static void agent_environment(int argc, char **argv) {
+    int agent = argc > 1 && !strcmp(argv[1], "agent");
+    for (int i = 1; i < argc && !agent; i++)
+        agent = !strcmp(argv[i], "--agent") || !strcmp(argv[i], "--want") || !strcmp(argv[i], "--reason") || !strcmp(argv[i], "--session");
+    if (!agent) return;
+    struct passwd *me = getpwuid(getuid());
+    if (me && me->pw_dir && me->pw_dir[0] == '/') setenv("HOME", me->pw_dir, 1);
+    unsetenv("CFFIXED_USER_HOME");
+    static const char *const tests[] = { "REDEYE_SELFTEST", "REDEYE_THUMB_SNAPSHOT", "REDEYE_LOG", "REDEYE_CANVAS_SCRIPT", "REDEYE_CANVAS_SNAPSHOT" };
+    for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) unsetenv(tests[i]);
 }
 
 int redeye_request_active(void) {
