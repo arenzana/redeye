@@ -273,6 +273,16 @@ static int upd_newer(const char *remote, const char *local) {
     return 0;
 }
 
+// Another program (a virus scanner, a backup) can hold a file for a moment: try for two seconds.
+static BOOL upd_move(const wchar_t *from, const wchar_t *to, DWORD how) {
+    for (int i = 0; ; i++) {
+        if (MoveFileExW(from, to, how)) return TRUE;
+        DWORD e = GetLastError();
+        if (i == 20 || (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED)) return FALSE;
+        Sleep(100);
+    }
+}
+
 // Moves the new programs into place. The running ones cannot be overwritten, but they can be
 // renamed: each goes aside as *.old (deleted at the next start). Everything is put back if any
 // step fails. 1 when both moves worked.
@@ -287,16 +297,16 @@ static int upd_swap(const wchar_t *dir, const wchar_t *from) {
         if (!upd_exists(neu[i])) { ok = 0; break; }
         if (upd_exists(cur[i])) {
             DeleteFileW(old[i]);
-            if (!MoveFileExW(cur[i], old[i], MOVEFILE_REPLACE_EXISTING)) { ok = 0; break; }
+            if (!upd_move(cur[i], old[i], MOVEFILE_REPLACE_EXISTING)) { ok = 0; break; }
             aside[i] = 1;
         }
-        if (!MoveFileExW(neu[i], cur[i], 0)) { ok = 0; break; }
+        if (!upd_move(neu[i], cur[i], 0)) { ok = 0; break; }
         in[i] = 1;
     }
     if (!ok) {
         for (int i = 1; i >= 0; i--) {
             if (in[i]) DeleteFileW(cur[i]);
-            if (aside[i]) MoveFileExW(old[i], cur[i], MOVEFILE_REPLACE_EXISTING);
+            if (aside[i]) upd_move(old[i], cur[i], MOVEFILE_REPLACE_EXISTING);
         }
     }
     return ok;
