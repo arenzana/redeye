@@ -1,6 +1,6 @@
 namespace redeye
 
-const VERSION: str = "0.3.0"
+const VERSION: str = "0.3.1"
 
 const USAGE: str = "redeye ${VERSION}
 
@@ -12,7 +12,8 @@ const USAGE: str = "redeye ${VERSION}
         logs the request to ~/.local/state/redeye/agent.log.
   redeye capture [--rect X,Y,W,H] [--display N] [--save] [--out FILE] [--no-copy]
         Capture a display (default: the main one) or a rectangle in points.
-  Shots are copied to the clipboard; --save also writes them to ~/Pictures/Redeye.
+  With no options they do what your settings say. With options, shots are copied to the
+  clipboard, and --save also writes them to ~/Pictures/Redeye.
   redeye agent pick | windows | capture --window ID | capture --app NAME
         For AI agents: JSON answers, the person sees who asks and why.
         See docs/AI.md.
@@ -105,6 +106,14 @@ test "long text in any language is cut between characters" {
 
 test "what an agent says cannot hide or reorder text" {
     assert one_line("a\u{202E}b\nc\u{7}d", 40) == "ab c d"
+}
+
+/// A command with no options goes by the person's settings, just as the shortcut and the menu do.
+fn by_settings(mut o: Options, args: [str], set: Settings) needs { std.sys.Env } {
+    if args.len() != 1 { return }
+    o.save = set.save
+    o.copy = set.copy || !set.save
+    o.folder = save_folder(set)
 }
 
 fn is_request(o: Options) -> bool { !o.agent.is_empty() || !o.want.is_empty() || !o.reason.is_empty() || !o.session.is_empty() }
@@ -478,7 +487,9 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
             if set.agents_free { log_request(o, "taken without asking") }
             return "${line}\n"
         }
-        o.keep = load_settings().keep
+        let set = load_settings()
+        o.keep = set.keep
+        by_settings(mut o, args, set)
         let line = capture(o)?
         return "${line}\n"
     }
@@ -501,6 +512,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         // An agent request ends with a confirm step: Share with Agent, or Cancel.
         o.confirm = is_request(o)
         o.keep = set.keep
+        by_settings(mut o, args, set)
         let line = area(o)?
         return "${line}\n"
     }
@@ -511,6 +523,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
         let set = load_settings()
         o.loupe = set.magnifier
         o.keep = if set.keep > 0 { set.keep } else { 0 }
+        by_settings(mut o, args, set)
         let line = scroll(o)?
         let all = shots()
         if set.keep > 0 && all.len() > 0 { show_in_app(shot_path(all[0].name)) }
