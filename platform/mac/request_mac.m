@@ -94,7 +94,7 @@ static int in_app(void) {
 }
 
 __attribute__((constructor)) static void agent_environment(int argc, char **argv) {
-    int app = in_app(), system = (app && !redeye_test_build()) || getppid() == 1;
+    int app = in_app(), system = app ? !redeye_test_build() : getppid() == 1;
     int own = argc < 2 || (argc == 2 && !strcmp(argv[1], "app")) || !strncmp(argv[1], "-psn", 4) ||
               (app && argc == 3 && !strcmp(argv[1], "scroll") && !strcmp(argv[2], "--from-app"));
     g_borrowed = (app || system) && !own;
