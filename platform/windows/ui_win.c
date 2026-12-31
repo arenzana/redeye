@@ -11,7 +11,7 @@ enum {
     ACT_OPEN = 6, ACT_LOGIN = 7, ACT_PERMISSION = 8, ACT_QUIT = 9, ACT_GUIDE = 10, ACT_SETTINGS = 11,
     ACT_SHORTCUT = 12, ACT_REOPEN = 13, ACT_LAUNCHED = 14, ACT_ICON = 15,
     ACT_LOUPE = 17, ACT_AGENTS = 18, ACT_UPDATE_TICK = 19, ACT_UPDATE_NOW = 20, ACT_AUTO_UPDATE = 21,
-    ACT_HISTORY_KEEP = 22, ACT_HISTORY = 23, ACT_SCROLL = 24,
+    ACT_HISTORY_KEEP = 22, ACT_HISTORY = 23, ACT_SCROLL = 24, ACT_CLEAR = 28,
 };
 enum { FLAG_MAGNIFIER = 1, FLAG_AGENTS_FREE = 2, FLAG_AUTO_UPDATE = 3, FLAG_HISTORY = 4 };
 enum { ONB_BASE = 100, ONB_PRIMARY = 1, ONB_SECONDARY = 2, ONB_CLOSE = 3, ONB_TICK = 4, ONB_CHECK = 5 };
@@ -41,9 +41,13 @@ enum { TIMER_UPDATE = 7, TIMER_TRAY = 8, TIMER_FILES = 9, TIMER_LAYOUT = 10, TIM
 #ifndef THUMB_FILE_MS
 #define THUMB_FILE_MS 60000        // how long the file of a dragged preview outlives it
 #endif
+static UINT clear_after(void);
 static void thumb_sweep(void);
 static void files_tick(void);
-void rd_corner_clear(void);            // says that the last preview went a while ago
+void rd_corner_clear(void);            // the last preview went a while ago
+static int person_busy(void);
+void redeye_relaunch(void);
+static int g_restart_due;              // updated, but the person wanted something else first
 static int thumb_current(uint32_t number);
 static void thumbs_displays_changed(void);
 static LRESULT tell_received(const COPYDATASTRUCT *c);
@@ -935,8 +939,9 @@ static LRESULT CALLBACK msg_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     // Look for a new version shortly after starting, then every six hours. Only when idle: a
     // tick that arrives while something else is waiting is dropped and the next one tries again.
     if (msg == WM_TIMER && wp == TIMER_UPDATE) {
-        SetTimer(w, TIMER_UPDATE, 6 * 3600 * 1000, NULL);
-        redeye_post_action(ACT_UPDATE_TICK, 1);
+        // A restart would close the window the person is in: a minute later, then.
+        SetTimer(w, TIMER_UPDATE, person_busy() ? 60000 : 6 * 3600 * 1000, NULL);
+        if (!person_busy()) redeye_post_action(ACT_UPDATE_TICK, 1);
         return 0;
     }
     // Once things have settled: Windows says the same change several times.
@@ -1215,6 +1220,14 @@ void redeye_menu_state(int32_t copy, int32_t save, int32_t login, int32_t allowe
     settings_snapshot();
 }
 
+static void handle_message(MSG *m) {
+    HWND root = GetAncestor(m->hwnd, GA_ROOT);
+    if (g_recording && root && root == g_settings && record_key(m)) return;
+    if (root && (root == g_settings || root == g_onboard) && IsDialogMessageW(root, m)) return;
+    TranslateMessage(m);
+    DispatchMessageW(m);
+}
+
 // Blocks until a menu item, a window control or the shortcut is used; returns its action.
 uint32_t redeye_menu_event(void) {
     for (;;) {
@@ -1227,12 +1240,19 @@ uint32_t redeye_menu_event(void) {
         MSG m;
         BOOL got = GetMessageW(&m, NULL, 0, 0);
         if (got <= 0) return ACT_QUIT;
-        HWND root = GetAncestor(m.hwnd, GA_ROOT);
-        if (g_recording && root && root == g_settings && record_key(&m)) continue;
-        if (root && (root == g_settings || root == g_onboard) && IsDialogMessageW(root, &m)) continue;
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
+        handle_message(&m);
     }
+}
+
+// Handles what has arrived. 1 when the person asked for something that is waiting now.
+static int person_waits(void) {
+    MSG m;
+    while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+        if (m.message == WM_QUIT) { PostQuitMessage((int)m.wParam); return 1; }
+        handle_message(&m);
+    }
+    for (int i = 0; i < g_pending_n; i++) if (g_pending[i] != ACT_UPDATE_TICK && g_pending[i] != ACT_CLEAR) return 1;
+    return 0;
 }
 
 // A message from the core in the person's language.
@@ -1466,8 +1486,14 @@ int32_t redeye_login_set(int32_t on) {
 }
 
 // Quits and starts Redeye again: the windowed program when it sits beside this one (after an
-// update it is the new one), else this program.
+// update it is the new one), else this program. Returns when the person asked for something meanwhile:
+// that comes first, and the restart follows once the corner is clear again.
 void redeye_relaunch(void) {
+    if (g_msg && person_waits()) {
+        g_restart_due = 1;
+        SetTimer(g_msg, TIMER_CLEAR, clear_after(), NULL);
+        return;
+    }
     wchar_t exe[MAX_PATH * 2], app[MAX_PATH * 2], cmd[MAX_PATH * 2 + 8];
     tray_remove();
     thumb_sweep();

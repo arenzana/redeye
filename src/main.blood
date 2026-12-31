@@ -570,7 +570,7 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
 /// its own, so that nobody waits for it. With the app running, the app does this.
 fn update_after(args: [str]) needs { Host, std.sys.Fs, std.sys.Env } {
     if args.len() == 0 || (args[0] != "area" && args[0] != "capture" && args[0] != "scroll") { return }
-    for a in args { if a == "--agent" || a == "--from-app" { return } }
+    for a in args { if a == "--agent" || a == "--want" || a == "--reason" || a == "--session" || a == "--from-app" { return } }
     if Host.app_running() == 1 || !load_settings().auto_update || !check_due() { return }
     let _ = Host.spawn(std.bytes.of_str("update\n--quiet"))
 }

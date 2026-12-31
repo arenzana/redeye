@@ -312,7 +312,7 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         else if act == ACT_UPDATE_NOW {
             if update_step(true) == UPDATE_DONE { Host.relaunch() }
         }
-        else if (act == ACT_UPDATE_TICK || (act == ACT_CLEAR && update_wait == 0 && check_due())) && s.auto_update {
+        else if (act == ACT_UPDATE_TICK || (act == ACT_CLEAR && s.auto_update && update_wait == 0 && Host.thumb_count() == 0 && check_due())) && s.auto_update {
             if update_wait > 0 { update_wait -= 1 }
             // An update restarts Redeye, which would take the previews away: try again later.
             else if Host.thumb_count() > 0 {}
@@ -324,6 +324,7 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
                     update_fails += 1
                     update_wait = backoff(update_fails)
                 }
+                else if r == UPDATE_STOPPED { check_again() }
                 else { update_fails = 0 }
             }
         }
