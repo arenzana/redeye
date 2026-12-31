@@ -191,6 +191,11 @@ static int upd_run(wchar_t *cmd, const wchar_t *cwd, DWORD wait_ms, char *out, s
         return -1;
     }
     if (wr) CloseHandle(wr);
+    // Wait first: reading before it ends would wait as long as it does. What is asked for is a line,
+    // which fits in the pipe.
+    DWORD code = (DWORD)-1;
+    if (WaitForSingleObject(pi.hProcess, wait_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    else GetExitCodeProcess(pi.hProcess, &code);
     if (out) {
         size_t n = 0;
         DWORD got = 0;
@@ -198,9 +203,6 @@ static int upd_run(wchar_t *cmd, const wchar_t *cwd, DWORD wait_ms, char *out, s
         out[n] = 0;
         CloseHandle(rd);
     }
-    DWORD code = (DWORD)-1;
-    if (WaitForSingleObject(pi.hProcess, wait_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
-    else GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return (int)code;
