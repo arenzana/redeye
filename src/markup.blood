@@ -440,12 +440,13 @@ pub fn edit(src: Surface, title: str, main_key: str) -> Edited needs { Host } {
             dirty = true
             continue
         }
-        if ev.kind == IN_KEY && v.typing && ev.mods & MOD_MAIN == 0 {
+        if ev.kind == IN_KEY && v.typing && v.sel >= 0 && ev.mods & MOD_MAIN == 0 {
             let i = v.sel.to_u64()
             if ev.key == KEY_BACKSPACE { doc.marks[i].text = chop(doc.marks[i].text); dirty = true; continue }
+            // Delete takes what is after the end of the text: nothing. It does not take the mark away.
+            if ev.key == KEY_DELETE { continue }
             if ev.key == KEY_ENTER || ev.key == KEY_ESCAPE {
-                v.typing = false
-                if doc.marks[i].text.trim().is_empty() { doc.marks.truncate(i); let _ = past.pop() ?? doc.clone(); v.sel = -1 }
+                end_typing(mut v, mut doc, mut past)
                 dirty = true
                 continue
             }
@@ -468,6 +469,8 @@ pub fn edit(src: Surface, title: str, main_key: str) -> Edited needs { Host } {
                 future.clear()
                 let _ = doc.marks.remove(v.sel.to_u64()) ?? blank_mark()
                 v.sel = -1
+                v.typing = false
+                act = 0
                 dirty = true
             }
             else if ev.key == KEY_ESCAPE {
@@ -480,12 +483,7 @@ pub fn edit(src: Surface, title: str, main_key: str) -> Edited needs { Host } {
         if ev.kind == IN_DOWN {
             let over: u32 = 0xFFFF
             for b in v.buttons { if ev.x >= b.x && ev.x < b.x + b.w && ev.y >= b.y && ev.y < b.y + b.h { over = b.id } }
-            if v.typing {
-                v.typing = false
-                let i = v.sel.to_u64()
-                if doc.marks[i].text.trim().is_empty() { doc.marks.truncate(i); let _ = past.pop() ?? doc.clone(); v.sel = -1 }
-                dirty = true
-            }
+            if v.typing { end_typing(mut v, mut doc, mut past); dirty = true }
             if over < B_UNDO { v.tool = over; v.sel = -1; dirty = true }
             else if over != 0xFFFF { command = over }
             else {
@@ -564,12 +562,15 @@ pub fn edit(src: Surface, title: str, main_key: str) -> Edited needs { Host } {
             doc = past.pop() ?? doc.clone()
             v.sel = -1
             v.typing = false
+            act = 0
             dirty = true
         }
         else if command == B_REDO && !future.is_empty() {
             past.push(doc.clone())
             doc = future.pop() ?? doc.clone()
             v.sel = -1
+            v.typing = false
+            act = 0
             dirty = true
         }
         else if command >= B_COLOR && command < B_COLOR + 4 {
@@ -587,6 +588,14 @@ pub fn edit(src: Surface, title: str, main_key: str) -> Edited needs { Host } {
     for m in doc.marks { if m.kind != M_TEXT || !m.text.trim().is_empty() { kept.push(m.clone()) } }
     doc.marks = move kept
     Edited { how, picture: flatten(src, doc) }
+}
+
+/// Ends typing. A text left empty goes away, and so does the step that undoes it.
+fn end_typing(mut v: Desk, mut d: Doc, mut past: Vec<Doc>) {
+    v.typing = false
+    if v.sel < 0 || v.sel.to_u64() >= d.marks.len() { v.sel = -1; return }
+    let i = v.sel.to_u64()
+    if d.marks[i].text.trim().is_empty() { d.marks.truncate(i); let _ = past.pop() ?? d.clone(); v.sel = -1 }
 }
 
 fn blank_mark() -> Mark { Mark { kind: 0, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0, rgb: 0, size: 0.0, text: "", seed: 0 } }
@@ -612,6 +621,21 @@ test "a hidden area says nothing about what was there" {
     // Every pixel of the area is replaced, and none outside it.
     assert at(pa, 5, 5) != 0 && at(pa, 54, 34) != 0
     assert at(pa, 4, 5) == 0 && at(pa, 55, 34) == 0
+}
+
+test "typing ends well, also when its mark is gone" {
+    let none = Rect { x: 0, y: 0, w: 0, h: 0 }
+    let v = Desk { w: 1, h: 1, s: 1.0, k: 1.0, ox: 0.0, oy: 0.0, tool: M_TEXT, color: 0, width: 1, sel: -1, typing: true, buttons: Vec.new(), note: "", base: Surface.new(1, 1, 0), based: none }
+    let d = Doc { marks: Vec.new(), crop: none }
+    let past: Vec<Doc> = Vec.new()
+    end_typing(mut v, mut d, mut past)
+    assert !v.typing && v.sel == -1
+    past.push(d.clone())
+    d.marks.push(box_mark(M_TEXT, 1.0, 1.0, 1.0, 1.0))
+    v.typing = true
+    v.sel = 0
+    end_typing(mut v, mut d, mut past)
+    assert !v.typing && v.sel == -1 && d.marks.is_empty() && past.is_empty()
 }
 
 test "marks are picked from the top, boxes by their edge" {

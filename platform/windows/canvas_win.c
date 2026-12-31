@@ -497,9 +497,7 @@ int64_t redeye_paste_png(uint8_t *out, size_t cap) {
     if (!looked || now != from) {
         looked = 1; from = now;
         free(g_clip); g_clip = NULL; g_clip_len = 0;
-        int opened = 0;
-        for (int i = 0; i < 10 && !opened; i++) { opened = OpenClipboard(NULL); if (!opened) Sleep(30); }
-        if (!opened) { looked = 0; return 0; }
+        if (!rd_open_clipboard()) { looked = 0; return 0; }
         int ok = 0;
         HANDLE d = GetClipboardData(RegisterClipboardFormatW(L"PNG"));
         const uint8_t *p = d ? (const uint8_t *)GlobalLock(d) : NULL;

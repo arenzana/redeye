@@ -200,28 +200,31 @@ fn deliver(move f: Frame, o: Options) -> str needs { Host, std.sys.Fs, std.sys.E
         log_request(o, "shared ${w}x${h}")
     }
 
+    // Each place is tried on its own. When one fails the shot still goes to the others, and stays in
+    // the history and the preview, before the problem is reported.
     let report = "${w} x ${h} px"
+    let problem = ""
     if o.copy {
-        if Host.copy_png(png) != 0 { fail CaptureFailed { why: "the clipboard refused the image" } }
-        report.push(", copied")
+        if Host.copy_png(png) == 0 { report.push(", copied") } else { problem = "the clipboard refused the image" }
     }
     let path = (o.out ?? "").clone()
     if path.is_empty() && o.save {
         let dir = if o.folder.is_empty() { "${home()}/Pictures/Redeye" } else { o.folder.clone() }
-        if Host.ensure_dir(std.bytes.of_str(dir)) != 0 { fail CaptureFailed { why: "could not create ${dir}" } }
-        let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
-        Host.local_time(mut t)
-        path = free_path(dir, t)
+        if Host.ensure_dir(std.bytes.of_str(dir)) != 0 { problem = "could not create ${dir}" } else {
+            let t = Stamp { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }
+            Host.local_time(mut t)
+            path = free_path(dir, t)
+        }
     }
     if !path.is_empty() {
         let ok = try { std.sys.Fs.write(path, png)?; true } catch { std.sys.IoError { .. } => false }
-        if !ok { fail CaptureFailed { why: "could not write ${path}" } }
-        report.push(", saved to ${path}")
+        if ok { report.push(", saved to ${path}") } else { problem = "could not write ${path}"; path = "" }
     }
     // Agent shots are never kept; the rest join the history.
     if o.keep > 0 && !is_request(o) { let _ = remember(png, shot, o.keep) }
     // The corner preview (menu bar app only): Save, Mark Up, Close, or drag it out.
     if o.preview { Host.thumb_show(png, if path.is_empty() { 0 } else { 1 }) }
+    if !problem.is_empty() { fail CaptureFailed { why: problem } }
     report
 }
 

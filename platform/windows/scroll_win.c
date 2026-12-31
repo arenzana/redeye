@@ -2,6 +2,7 @@
 // and a panel beside it that the core paints (src/scroll.blood). Both stay out of the frames taken
 // meanwhile.
 #include "redeye_win.h"
+#include <stdio.h>
 #include "../common/canvas_script.h"
 
 #define S_BG RGB(0x17, 0x19, 0x1C)
@@ -199,4 +200,18 @@ void redeye_scroll_close(void) {
     drop_picture();
 }
 
-int32_t redeye_scroll_ready(void) { return 0; }   // always possible here
+// Always possible here, but one at a time: two would each wait for the same Esc. The lock goes away
+// with this process.
+int32_t redeye_scroll_ready(void) {
+    static HANDLE turn;
+    if (turn) return 0;
+    turn = CreateMutexW(NULL, FALSE, L"Local\\RedeyeScroll");
+    if (!turn) return 0;
+    DWORD got = WaitForSingleObject(turn, 0);
+    if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) return 0;
+    CloseHandle(turn);
+    turn = NULL;
+    static const char why[] = "Scrolling capture is already running";
+    if (!redeye_tell((const uint8_t *)why, sizeof why - 1)) fprintf(stderr, "redeye: %s\n", why);
+    return 1;
+}

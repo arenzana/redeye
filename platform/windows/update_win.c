@@ -90,7 +90,8 @@ static uint8_t *upd_fetch(const wchar_t *url, size_t max, size_t *len, int *too_
     wchar_t agent[64];
     wsprintfW(agent, L"Redeye/%s (Windows; self-update)", g_version[0] ? g_version : L"0");
     uint8_t *body = NULL;
-    HINTERNET s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    static HINTERNET s;                       // kept: each new one would leave a handle behind
+    if (!s) s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!s) s = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET c = NULL, r = NULL;
     if (!s) goto done;
@@ -124,7 +125,6 @@ static uint8_t *upd_fetch(const wchar_t *url, size_t max, size_t *len, int *too_
 done:
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
-    if (s) WinHttpCloseHandle(s);
     return body;
 }
 
@@ -191,6 +191,11 @@ static int upd_run(wchar_t *cmd, const wchar_t *cwd, DWORD wait_ms, char *out, s
         return -1;
     }
     if (wr) CloseHandle(wr);
+    // Wait first: reading before it ends would wait as long as it does. What is asked for is a line,
+    // which fits in the pipe.
+    DWORD code = (DWORD)-1;
+    if (WaitForSingleObject(pi.hProcess, wait_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    else GetExitCodeProcess(pi.hProcess, &code);
     if (out) {
         size_t n = 0;
         DWORD got = 0;
@@ -198,9 +203,6 @@ static int upd_run(wchar_t *cmd, const wchar_t *cwd, DWORD wait_ms, char *out, s
         out[n] = 0;
         CloseHandle(rd);
     }
-    DWORD code = (DWORD)-1;
-    if (WaitForSingleObject(pi.hProcess, wait_ms) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
-    else GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return (int)code;

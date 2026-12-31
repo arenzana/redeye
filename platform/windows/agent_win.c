@@ -460,9 +460,54 @@ static void thumb_act(int id) {
     }
 }
 
+// The folder for the temporary file of a drag, with a trailing backslash. 0 when there is none.
+static int thumb_dir(wchar_t dir[MAX_PATH + 16]) {
+    wchar_t tmp[MAX_PATH + 1];
+    DWORD n = GetTempPathW(MAX_PATH + 1, tmp);
+    if (!n || n > MAX_PATH) return 0;
+    _snwprintf(dir, MAX_PATH + 16, L"%lsRedeye\\", tmp);
+    dir[MAX_PATH + 15] = 0;
+    return 1;
+}
+
+// Deletes the temporary files of earlier drags. One that is still being read stays until next time.
+static void thumb_sweep(void) {
+    wchar_t dir[MAX_PATH + 16], p[MAX_PATH * 2];
+    if (!thumb_dir(dir)) return;
+    _snwprintf(p, MAX_PATH * 2, L"%lsShot *.png", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(p, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        _snwprintf(p, MAX_PATH * 2, L"%ls%ls", dir, fd.cFileName);
+        p[MAX_PATH * 2 - 1] = 0;
+        DeleteFileW(p);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    RemoveDirectoryW(dir);
+}
+
+// Writes the shot as a file to drag. Only then: most shots are never dragged.
+static int thumb_file(void) {
+    if (g_th.file[0]) return 1;
+    wchar_t dir[MAX_PATH + 16];
+    if (!g_thumb_png || !thumb_dir(dir)) return 0;
+    CreateDirectoryW(dir, NULL);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    _snwprintf(g_th.file, MAX_PATH * 2, L"%lsShot %04u-%02u-%02u at %02u.%02u.%02u.png", dir,
+               t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    HANDLE f = CreateFileW(g_th.file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD wrote = 0;
+    int ok = f != INVALID_HANDLE_VALUE && WriteFile(f, g_thumb_png, (DWORD)g_thumb_len, &wrote, NULL) && wrote == g_thumb_len;
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (!ok) g_th.file[0] = 0;
+    return ok;
+}
+
 // Drags the shot out as a file. Returns 1 when something took it.
 static int thumb_drag(HWND w) {
-    if (!g_th.file[0]) return 0;
+    if (!thumb_file()) return 0;
     OleInitialize(NULL);
     IShellItem *item = NULL;
     if (FAILED(SHCreateItemFromParsingName(g_th.file, NULL, &IID_IShellItem, (void **)&item)) || !item) return 0;
@@ -575,13 +620,38 @@ static void thumb_add(int id, const wchar_t *label, int main, int *left, int *ri
     b->r.top = y; b->r.bottom = y + tpx(28);
 }
 
+// Keeps the picture only at the size it is shown: the preview can stay for hours, and a whole
+// screen takes tens of megabytes.
+static void thumb_shrink(void) {
+    RECT well = thumb_well();
+    double k = (double)(well.right - well.left) / g_th.iw, kh = (double)(well.bottom - well.top) / g_th.ih;
+    if (kh < k) k = kh;
+    if (k >= 1.0) return;
+    int w = (int)(g_th.iw * k + 0.5), h = (int)(g_th.ih * k + 0.5);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    HDC dc = GetDC(NULL), from = CreateCompatibleDC(dc), to = CreateCompatibleDC(dc);
+    BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0 }, { { 0 } } };
+    void *bits = NULL;
+    HBITMAP tiny = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (tiny) {
+        HGDIOBJ of = SelectObject(from, g_th.img), ot = SelectObject(to, tiny);
+        SetStretchBltMode(to, HALFTONE);
+        SetBrushOrgEx(to, 0, 0, NULL);
+        StretchBlt(to, 0, 0, w, h, from, 0, 0, g_th.iw, g_th.ih, SRCCOPY);
+        SelectObject(from, of); SelectObject(to, ot);
+        DeleteObject(g_th.img);
+        g_th.img = tiny; g_th.iw = w; g_th.ih = h;
+    }
+    DeleteDC(from); DeleteDC(to);
+    ReleaseDC(NULL, dc);
+}
+
 // Builds the corner window for `png`. `confirm`: the two-button form. Returns 0 when it is ready
 // (not yet shown).
 static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
     rd_init();
     redeye_thumb_close();
-    free(g_thumb_png);
-    g_thumb_png = NULL; g_thumb_len = 0;
     if (!len) return 1;
     g_thumb_png = (uint8_t *)malloc(len);
     if (!g_thumb_png) return 1;
@@ -601,22 +671,7 @@ static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
     card_fonts(g_th.s);
     g_th.w = tpx(272); g_th.h = tpx(216);
 
-    if (!confirm) {
-        // The shot as a file, for dragging out.
-        wchar_t tmp[MAX_PATH], dir[MAX_PATH + 16];
-        if (GetTempPathW(MAX_PATH, tmp)) {
-            _snwprintf(dir, MAX_PATH + 16, L"%lsRedeye", tmp);
-            CreateDirectoryW(dir, NULL);
-            SYSTEMTIME t;
-            GetLocalTime(&t);
-            _snwprintf(g_th.file, MAX_PATH * 2, L"%ls\\Shot %04u-%02u-%02u at %02u.%02u.%02u.png", dir,
-                       t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-            HANDLE f = CreateFileW(g_th.file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-            DWORD wrote = 0;
-            if (f == INVALID_HANDLE_VALUE || !WriteFile(f, png, (DWORD)len, &wrote, NULL) || wrote != len) g_th.file[0] = 0;
-            if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        }
-    }
+    if (!confirm) thumb_sweep();             // the last shot's temporary file has done its job
 
     // As wide as its buttons need in this language, never under 272.
     {
@@ -630,6 +685,7 @@ static int thumb_build(const uint8_t *png, size_t len, int confirm, int saved) {
         ReleaseDC(NULL, dc);
         if (need > g_th.w) g_th.w = need;
     }
+    thumb_shrink();
     int left = tpx(12), right = g_th.w - tpx(12);
     if (confirm) {
         thumb_add(TB_SHARE, T("Share with Agent"), 1, &left, &right, 0);
@@ -705,7 +761,7 @@ void redeye_thumb_show(const uint8_t *png, size_t len, int32_t saved) {
     thumb_snapshot();
     wchar_t v[4];
     if (GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", v, 4) != 0) return;
-    ShowWindow(g_th.wnd, SW_SHOWNOACTIVATE);
+    rd_show_quietly(g_th.wnd);
 }
 
 // Writes the previewed shot to `path`. 0 on success.
@@ -727,8 +783,10 @@ void redeye_thumb_close(void) {
     if (g_th.card) { DestroyWindow(g_th.card); g_th.card = NULL; }
     if (g_th.wnd) { DestroyWindow(g_th.wnd); g_th.wnd = NULL; }
     if (g_th.img) { DeleteObject(g_th.img); g_th.img = NULL; }
+    free(g_thumb_png);
+    g_thumb_png = NULL; g_thumb_len = 0;
     g_th.nb = 0;
-    // The temporary file stays: a drop target may still be reading it.
+    // The temporary file stays until the next shot or quitting: a drop target may still be reading it.
 }
 
 // The last step of an agent request: the picked shot in the corner with two choices and nothing
@@ -738,8 +796,8 @@ int32_t redeye_thumb_confirm(const uint8_t *png, size_t len) {
     thumb_snapshot();
     wchar_t v[4];
     if (GetEnvironmentVariableW(L"REDEYE_ONBOARD_HIDDEN", v, 4) != 0) { redeye_thumb_close(); return 0; }
-    if (g_th.card) ShowWindow(g_th.card, SW_SHOWNOACTIVATE);
-    ShowWindow(g_th.wnd, SW_SHOWNOACTIVATE);
+    if (g_th.card) rd_show_quietly(g_th.card);
+    rd_show_quietly(g_th.wnd);
     while (g_th.answer < 0) {
         MSG m;
         BOOL got = GetMessageW(&m, NULL, 0, 0);
@@ -780,9 +838,16 @@ void redeye_grab_exclude(const uint8_t *names, size_t n) {
     free(all);
 }
 
-static int never_listed(const wchar_t *app) {
-    for (int i = 0; i < g_never_n; i++) if (!_wcsicmp(g_never[i], app)) return 1;
-    return 0;
+// The entry of the never list that names this app, or NULL: by the name people see, which can be
+// translated, or by its program file ("Signal", "signal.exe"). Capitals do not matter.
+static const wchar_t *never_name(const wchar_t *app, const wchar_t *exe) {
+    size_t n = wcslen(exe);
+    if (n > 4 && !_wcsicmp(exe + n - 4, L".exe")) n -= 4;
+    for (int i = 0; i < g_never_n; i++) {
+        if (!_wcsicmp(g_never[i], app)) return g_never[i];
+        if (n && (!_wcsicmp(g_never[i], exe) || (!_wcsnicmp(g_never[i], exe, n) && !g_never[i][n]))) return g_never[i];
+    }
+    return NULL;
 }
 
 // The name people know a program by: the description in its file, else the file's name.
@@ -823,9 +888,10 @@ static BOOL CALLBACK find_guest(HWND child, LPARAM user) {
 }
 
 // The app a window belongs to. Store apps live inside a shared frame process; the app is the
-// process of the window inside the frame.
-static void window_app(HWND w, wchar_t *out, int cap) {
+// process of the window inside the frame. `exe` gets the program's file name.
+static void window_app(HWND w, wchar_t *out, int cap, wchar_t exe[MAX_PATH]) {
     out[0] = 0;
+    exe[0] = 0;
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
     wchar_t cls[64] = L"";
@@ -839,7 +905,11 @@ static void window_app(HWND w, wchar_t *out, int cap) {
     if (p) {
         wchar_t path[MAX_PATH * 2];
         DWORD n = MAX_PATH * 2;
-        if (QueryFullProcessImageNameW(p, 0, path, &n)) app_from_path(path, out, cap);
+        if (QueryFullProcessImageNameW(p, 0, path, &n)) {
+            const wchar_t *name = wcsrchr(path, L'\\');
+            lstrcpynW(exe, name ? name + 1 : path, MAX_PATH);
+            app_from_path(path, out, cap);
+        }
         CloseHandle(p);
     }
     if (!out[0]) lstrcpynW(out, L"Unknown", cap);
@@ -872,21 +942,26 @@ static void tabless(wchar_t *s) {
     for (; *s; s++) if (*s == L'\t' || *s == L'\n' || *s == L'\r') *s = L' ';
 }
 
-typedef struct { wchar_t *text; size_t cap, len; int overflow; } WindowText;
+typedef struct { wchar_t *text; size_t cap, len; } WindowText;
 
 static BOOL CALLBACK list_window(HWND w, LPARAM user) {
     WindowText *t = (WindowText *)user;
     if (!window_listable(w)) return TRUE;
-    wchar_t app[128], title[512] = L"", line[800];
-    window_app(w, app, 128);
-    GetWindowTextW(w, title, 512);
+    wchar_t app[128], exe[MAX_PATH], title[201] = L"", line[480];
+    window_app(w, app, 128, exe);
+    // Under the name on the never list, so that the core knows it for one of those.
+    const wchar_t *never = never_name(app, exe);
+    if (never) lstrcpynW(app, never, 128);
+    GetWindowTextW(w, title, 201);
+    size_t tn = wcslen(title);
+    if (tn && IS_HIGH_SURROGATE(title[tn - 1])) title[tn - 1] = 0;      // cut in the middle of a character
     tabless(app); tabless(title);
     RECT r;
     window_bounds(w, &r);
-    int n = _snwprintf(line, 800, L"%u\t%ls\t%ls\t%ld\t%ld\t%ld\t%ld\n", (unsigned)(UINT_PTR)w, app, title,
+    int n = _snwprintf(line, 480, L"%u\t%ls\t%ls\t%ld\t%ld\t%ld\t%ld\n", (unsigned)(UINT_PTR)w, app, title,
                        (long)r.left, (long)r.top, (long)(r.right - r.left), (long)(r.bottom - r.top));
-    if (n <= 0 || n >= 800) return TRUE;
-    if (t->len + (size_t)n + 1 > t->cap) { t->overflow = 1; return FALSE; }
+    if (n <= 0 || n >= 480) return TRUE;
+    if (t->len + (size_t)n + 1 > t->cap) return FALSE;
     memcpy(t->text + t->len, line, (size_t)n * sizeof(wchar_t));
     t->len += (size_t)n;
     t->text[t->len] = 0;
@@ -894,17 +969,20 @@ static BOOL CALLBACK list_window(HWND w, LPARAM user) {
 }
 
 // Ordinary windows on screen, front to back, one per line:
-// id \t app \t title \t x \t y \t w \t h. Returns the length, or -1 when it does not fit.
+// id \t app \t title \t x \t y \t w \t h. Returns the length; when they do not all fit,
+// the ones in front that do.
 int64_t redeye_window_list(uint8_t *out, size_t cap) {
     rd_init();
-    WindowText t = { (wchar_t *)calloc(65536, sizeof(wchar_t)), 65536, 0, 0 };
+    WindowText t = { (wchar_t *)calloc(65536, sizeof(wchar_t)), 65536, 0 };
     if (!t.text) return -1;
     EnumWindows(list_window, (LPARAM)&t);
-    int need = t.len ? WideCharToMultiByte(CP_UTF8, 0, t.text, (int)t.len, NULL, 0, NULL, NULL) : 0;
-    int64_t n = -1;
-    if (!t.overflow && need >= 0 && (size_t)need <= cap) {
-        if (need) WideCharToMultiByte(CP_UTF8, 0, t.text, (int)t.len, (char *)out, (int)cap, NULL, NULL);
-        n = need;
+    int64_t n = 0;
+    for (wchar_t *line = t.text; *line && (size_t)n < cap; ) {
+        wchar_t *end = wcschr(line, L'\n') + 1;
+        int got = WideCharToMultiByte(CP_UTF8, 0, line, (int)(end - line), (char *)out + n, (int)(cap - (size_t)n), NULL, NULL);
+        if (got <= 0) break;
+        n += got;
+        line = end;
     }
     free(t.text);
     return n;
@@ -917,9 +995,9 @@ static BOOL CALLBACK black_window(HWND w, LPARAM user) {
     if (!IsWindowVisible(w) || IsIconic(w)) return TRUE;
     DWORD cloaked = 0;
     if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
-    wchar_t app[128];
-    window_app(w, app, 128);
-    if (!never_listed(app)) return TRUE;
+    wchar_t app[128], exe[MAX_PATH];
+    window_app(w, app, 128, exe);
+    if (!never_name(app, exe)) return TRUE;
     RECT r;
     if (!window_bounds(w, &r)) return TRUE;
     int64_t x0 = r.left - b->x, y0 = r.top - b->y, x1 = r.right - b->x, y1 = r.bottom - b->y;
@@ -951,9 +1029,9 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
     rd_init();
     HWND w = (HWND)(UINT_PTR)id;
     if (!window_listable(w)) return 5;
-    wchar_t app[128];
-    window_app(w, app, 128);
-    if (never_listed(app)) return 5;
+    wchar_t app[128], exe[MAX_PATH];
+    window_app(w, app, 128, exe);
+    if (never_name(app, exe)) return 5;
     RECT wr, fr;
     if (!GetWindowRect(w, &wr) || !window_bounds(w, &fr)) return 3;
     int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
@@ -977,7 +1055,10 @@ int32_t redeye_grab_window(uint8_t *buf, size_t len, uint32_t id, uint32_t *out_
     HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
     if (mem && bmp && bits) {
         HGDIOBJ old = SelectObject(mem, bmp);
-        if (PrintWindow(w, mem, 2 /* PW_RENDERFULLCONTENT */)) {
+        // PrintWindow waits for the window to draw itself, for ever when its program is stuck.
+        DWORD_PTR answer = 0;
+        int alive = SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 1500, &answer) != 0;
+        if (alive && PrintWindow(w, mem, 2 /* PW_RENDERFULLCONTENT */)) {
             GdiFlush();
             const uint8_t *s = (const uint8_t *)bits;
             int lit = 0;

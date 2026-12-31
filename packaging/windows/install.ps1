@@ -28,12 +28,18 @@ function Stop-Installed {
 }
 
 function Set-UserPath([bool]$present) {
-    $parts = @(([Environment]::GetEnvironmentVariable("Path", "User") -split ";") | Where-Object { $_ -ne "" })
+    # Read and written as it is stored: entries such as %USERPROFILE%\bin must stay that way.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    $stored = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $parts = @(($stored -split ";") | Where-Object { $_ -ne "" })
     $has = $parts | Where-Object { $_.TrimEnd("\") -ieq $Dir.TrimEnd("\") }
     if ($present -and -not $has) { $parts += $Dir }
     elseif (-not $present -and $has) { $parts = @($parts | Where-Object { $_.TrimEnd("\") -ine $Dir.TrimEnd("\") }) }
-    else { return }
-    [Environment]::SetEnvironmentVariable("Path", ($parts -join ";"), "User")
+    else { $key.Close(); return }
+    $key.SetValue("Path", ($parts -join ";"), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    $key.Close()
+    # Setting any variable this way tells the running programs that the environment changed.
+    [Environment]::SetEnvironmentVariable("RedeyeInstall", $null, "User")
 }
 
 if ($Uninstall) {
