@@ -23,6 +23,27 @@ void redeye_grab_exclude(const uint8_t *names, size_t n) {
     }
 }
 
+// The never-list entry that names this app, or nil. An app counts under the name it shows, which macOS
+// translates ("Passwords" is "Contraseñas" in Spanish), and also under its file's name, its name in
+// English and its bundle identifier. Upper and lower case are the same.
+static NSString *never_entry(NSString *shown, pid_t pid) {
+    if (!g_excluded.count) return nil;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    if (shown.length) [names addObject:shown];
+    NSRunningApplication *a = pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
+    if (a.localizedName.length) [names addObject:a.localizedName];
+    if (a.bundleIdentifier.length) [names addObject:a.bundleIdentifier];
+    if (a.bundleURL) {
+        [names addObject:a.bundleURL.lastPathComponent.stringByDeletingPathExtension];
+        NSString *plain = [NSBundle bundleWithURL:a.bundleURL].infoDictionary[@"CFBundleName"];
+        if ([plain isKindOfClass:NSString.class] && plain.length) [names addObject:plain];
+    }
+    for (NSString *want in g_excluded)
+        for (NSString *n in names)
+            if ([want caseInsensitiveCompare:n] == NSOrderedSame) return want;
+    return nil;
+}
+
 int redeye_grab_has_exclusions(void) { return g_excluded.count > 0; }
 
 static SCShareableContent *shareable(void) API_AVAILABLE(macos(14.0)) {
@@ -100,7 +121,7 @@ int32_t redeye_grab_filtered(uint8_t *buf, size_t len, int64_t x, int64_t y, int
                 } else {
                     NSMutableArray<SCRunningApplication *> *out = [NSMutableArray array];
                     for (SCRunningApplication *a in c.applications)
-                        if ([g_excluded containsObject:a.applicationName]) [out addObject:a];
+                        if (never_entry(a.applicationName, a.processID)) [out addObject:a];
                     filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:out exceptingWindows:@[]];
                 }
             }
@@ -160,8 +181,10 @@ int64_t redeye_window_list(uint8_t *out, size_t cap) {
             CGRect r;
             if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &r)) continue;
             if (r.size.width < 40 || r.size.height < 40) continue;
+            // An app on the never list goes by its name there, so that the core recognizes it.
+            NSString *owner = never_entry(w[(id)kCGWindowOwnerName], [w[(id)kCGWindowOwnerPID] intValue]) ?: w[(id)kCGWindowOwnerName];
             [text appendFormat:@"%u\t%@\t%@\t%ld\t%ld\t%ld\t%ld\n", [w[(id)kCGWindowNumber] unsignedIntValue],
-                clean(w[(id)kCGWindowOwnerName]), clean(w[(id)kCGWindowName]),
+                clean(owner), clean(w[(id)kCGWindowName]),
                 (long)r.origin.x, (long)r.origin.y, (long)r.size.width, (long)r.size.height];
         }
         NSData *d = [text dataUsingEncoding:NSUTF8StringEncoding];

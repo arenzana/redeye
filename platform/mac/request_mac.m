@@ -50,7 +50,7 @@ static NSString *folder(void) {
     if (!getcwd(buf, sizeof buf)) return @"";
     NSString *s = [NSString stringWithUTF8String:buf] ?: @"";
     NSString *home = NSHomeDirectory();
-    if ([s hasPrefix:home]) s = [@"~" stringByAppendingString:[s substringFromIndex:home.length]];
+    if ([s isEqualToString:home] || [s hasPrefix:[home stringByAppendingString:@"/"]]) s = [@"~" stringByAppendingString:[s substringFromIndex:home.length]];
     return s;
 }
 

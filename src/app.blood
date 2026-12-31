@@ -29,6 +29,8 @@ const ACT_HISTORY: u32 = 23
 const ACT_SCROLL: u32 = 24
 const ACT_MARKUP: u32 = 25
 const ACT_SHOW: u32 = 26
+/// `redeye capture` from a program without the screen recording grant: the person confirms.
+const ACT_ASK_SCREEN: u32 = 27
 const FLAG_HISTORY: u32 = 4
 const ONB_BASE: u32 = 100
 
@@ -54,6 +56,25 @@ fn load_settings() -> Settings needs { std.sys.Fs, std.sys.Env } {
     s
 }
 
+/// Takes over what config.toml says now, when it can be read.
+fn reload(mut s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text(config_file()) ?? ""
+    if text.trim().is_empty() { return }
+    let now = parse_settings(text)
+    now.onboard = s.onboard.clone()
+    if now.icon != s.icon { Host.menu_icon(if now.icon { 1 } else { 0 }) }
+    if now.shortcut != s.shortcut && Host.shortcut_set(std.bytes.of_str(now.shortcut)) != 0 {
+        // Another app has it: keep the one that works.
+        let _ = Host.shortcut_set(std.bytes.of_str(s.shortcut))
+        now.shortcut = s.shortcut.clone()
+    }
+    Host.settings_flag(FLAG_MAGNIFIER, if now.magnifier { 1 } else { 0 })
+    Host.settings_flag(FLAG_AGENTS_FREE, if now.agents_free { 1 } else { 0 })
+    Host.settings_flag(FLAG_AUTO_UPDATE, if now.auto_update { 1 } else { 0 })
+    Host.settings_flag(FLAG_HISTORY, if now.keep > 0 { 1 } else { 0 })
+    s = now
+}
+
 fn write_text(path: str, text: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
 }
@@ -61,7 +82,9 @@ fn write_text(path: str, text: str) needs { std.sys.Fs } {
 /// Writes the settings into config.toml, touching only the lines that carry them.
 fn store_settings(s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
     if Host.ensure_dir(std.bytes.of_str(config_dir())) != 0 { return }
-    let old = std.sys.Fs.read_text(config_file()) ?? ""
+    // Only a file that is not there may be started afresh. One that cannot be read is left alone.
+    let missing = !(std.sys.Fs.exists(config_file()) ?? true)
+    let old = if missing { "" } else { std.sys.Fs.read_text(config_file()) catch { _ => { return } } }
     let new = s.write_into(old)
     if new != old { write_text(config_file(), new) }
 }
@@ -99,6 +122,8 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
         Host.menu_flash(std.bytes.of_str("Allow screen recording, then try again"))
         return
     }
+    let note_text = if act == ACT_ASK_SCREEN { tr("Press Space for the whole screen") } else { "" }
+    Host.overlay_note(std.bytes.of_str(note_text))
     // A shot has to go somewhere: with both switches off, copy it.
     let o = Options {
         rect: .None, display: Host.cursor_display(), out: .None
@@ -107,7 +132,7 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
     }
     Host.thumb_close()
     let text = try {
-        if act == ACT_AREA { flash_text(area(o)?) } else {
+        if act == ACT_AREA || act == ACT_ASK_SCREEN { flash_text(area(o)?) } else {
             Host.menu_settle()
             flash_text(capture(o)?)
         }
@@ -116,7 +141,9 @@ fn shoot(act: u32, s: Settings) needs { Host, std.sys.Fs, std.sys.Env } {
         NoPermission {} => "Screen recording is not allowed",
         BadUsage {} => "Capture failed",
         // A whole sentence, so that the host can say it in the person's language.
-        CaptureFailed { why } => if why.starts_with("your desktop did not allow") { "Your desktop did not allow the screenshot" } else { "Capture failed: ${why}" },
+        CaptureFailed { why } => if why.starts_with("your desktop did not allow") { "Your desktop did not allow the screenshot" }
+            else if why.contains("code ") { "Capture failed: ${why}" }
+            else { sentence(why) },
     }
     note("shot action=${act} result=${text}")
     if !text.is_empty() { Host.menu_flash(std.bytes.of_str(text)) }
@@ -176,6 +203,10 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         let act = Host.menu_event()
         if act != ONB_BASE + ONB_TICK { note("action=${act} guiding=${guiding} step=${step_name(step)} permission=${Host.permission()}") }
         if act == ACT_QUIT { break }
+        // The file may have been edited by hand since: what it says now goes for everything but the
+        // one setting this action changes, which is switched from what the person was looking at.
+        let was = s.clone()
+        if act < ONB_BASE { reload(mut s) }
         if act > ONB_BASE {
             if !guiding { continue }
             let a = act - ONB_BASE
@@ -205,9 +236,9 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
             continue
         }
         if act == ACT_GUIDE { Host.settings_close(); step = .Welcome; guiding = open_guide(step) }
-        else if act == ACT_AREA || act == ACT_SCREEN { shoot(act, s) }
-        else if act == ACT_COPY { s.copy = !s.copy; store_settings(s) }
-        else if act == ACT_SAVE { s.save = !s.save; store_settings(s) }
+        else if act == ACT_AREA || act == ACT_SCREEN || act == ACT_ASK_SCREEN { shoot(act, s) }
+        else if act == ACT_COPY { s.copy = !was.copy; store_settings(s) }
+        else if act == ACT_SAVE { s.save = !was.save; store_settings(s) }
         else if act == ACT_CHOOSE {
             let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
             let n = Host.choose_folder(mut buf)
@@ -240,7 +271,10 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
         // The editor, the history bar and scrolling capture run as their own process, so the
         // shortcut and the menu keep working while they are open.
         else if act == ACT_HISTORY { let _ = Host.spawn(std.bytes.of_str("history")) }
-        else if act == ACT_SCROLL { let _ = Host.spawn(std.bytes.of_str("scroll")) }
+        else if act == ACT_SCROLL {
+            if Host.permission() == 1 { let _ = Host.spawn(std.bytes.of_str("scroll")) }
+            else { ask_permission(); Host.menu_flash(std.bytes.of_str("Allow screen recording, then try again")) }
+        }
         else if act == ACT_MARKUP {
             let png = fetch_png(false)
             Host.thumb_close()
@@ -262,15 +296,15 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
             if !png.is_empty() { Host.thumb_show(png, 0) }
         }
         else if act == ACT_HISTORY_KEEP {
-            s.keep = if s.keep > 0 { 0 } else { KEEP_DEFAULT }
+            s.keep = if was.keep > 0 { 0 } else { KEEP_DEFAULT }
             store_settings(s)
             // Turning it off deletes what was kept.
             trim_history(s.keep)
             Host.settings_flag(FLAG_HISTORY, if s.keep > 0 { 1 } else { 0 })
         }
-        else if act == ACT_LOUPE { s.magnifier = !s.magnifier; store_settings(s); Host.settings_flag(FLAG_MAGNIFIER, if s.magnifier { 1 } else { 0 }) }
-        else if act == ACT_AGENTS_FREE { s.agents_free = !s.agents_free; store_settings(s); Host.settings_flag(FLAG_AGENTS_FREE, if s.agents_free { 1 } else { 0 }) }
-        else if act == ACT_AUTO_UPDATE { s.auto_update = !s.auto_update; store_settings(s); Host.settings_flag(FLAG_AUTO_UPDATE, if s.auto_update { 1 } else { 0 }) }
+        else if act == ACT_LOUPE { s.magnifier = !was.magnifier; store_settings(s); Host.settings_flag(FLAG_MAGNIFIER, if s.magnifier { 1 } else { 0 }) }
+        else if act == ACT_AGENTS_FREE { s.agents_free = !was.agents_free; store_settings(s); Host.settings_flag(FLAG_AGENTS_FREE, if s.agents_free { 1 } else { 0 }) }
+        else if act == ACT_AUTO_UPDATE { s.auto_update = !was.auto_update; store_settings(s); Host.settings_flag(FLAG_AUTO_UPDATE, if s.auto_update { 1 } else { 0 }) }
         else if act == ACT_UPDATE_NOW {
             if update_step(true) == UPDATE_DONE { Host.relaunch() }
         }
@@ -287,7 +321,7 @@ pub fn app() -> u8 needs { Host, std.sys.Fs, std.sys.Env } {
                 else { update_fails = 0 }
             }
         }
-        else if act == ACT_ICON { s.icon = !s.icon; store_settings(s); Host.menu_icon(if s.icon { 1 } else { 0 }) }
+        else if act == ACT_ICON { s.icon = !was.icon; store_settings(s); Host.menu_icon(if s.icon { 1 } else { 0 }) }
         else if act == ACT_SHORTCUT {
             let buf: Vec<u8> = Vec.filled(96u64, 0u8)
             let n = Host.shortcut_take(mut buf)

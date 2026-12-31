@@ -31,4 +31,5 @@ Package {
             libs: ["user32", "gdi32", "shell32", "ole32", "uuid", "dwmapi", "advapi32", "shlwapi", "uxtheme", "gdiplus"]
         }
     }
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

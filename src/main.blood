@@ -52,7 +52,8 @@ fn parse_from(args: [str], start: u64) -> Options fails { BadUsage } {
             i += 1
             if a == "--rect" {
                 let r = parse_rect(v) ?? NO_RECT
-                if r.is_empty() { fail BadUsage {} }
+                let far: i64 = 1000000
+                if r.is_empty() || r.x < -far || r.y < -far || r.x > far || r.y > far || r.w > far || r.h > far { fail BadUsage {} }
                 o.rect = .Some(r)
             } else if a == "--display" {
                 o.display = std.num.parse_u32(v) ?? 9999u32
@@ -75,8 +76,35 @@ fn parse_from(args: [str], start: u64) -> Options fails { BadUsage } {
 /// What an agent says about itself is shown to the person and logged, so keep it to one line of
 /// bounded length.
 fn one_line(v: str, max: u64) -> str {
-    let t = v.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim().clone()
-    if t.len() > max { "${t[0..max].clone()}..." } else { t }
+    let t = plain(v).trim().clone()
+    if t.len() > max { "${t[0..t.floor_char_boundary(max)]}..." } else { t }
+}
+
+/// `v` without control characters, and without the marks that reverse the order in which text is
+/// drawn: with those, what the person reads could differ from what was asked.
+fn plain(v: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(v.len())
+    let b: [u8] = v
+    let i: u64 = 0
+    while i < b.len {
+        let d = std.text.decode_char(v, i)
+        let c: u32 = d.c
+        if c < 32 || (c >= 0x7F && c < 0xA0) || c == 0x2028 || c == 0x2029 { out.push(32u8) }
+        else if (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c == 0x200E || c == 0x200F || c == 0x061C {}
+        else { for k in 0..d.len { out.push(b[i + k]) } }
+        i += d.len
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+test "long text in any language is cut between characters" {
+    assert one_line("截取整个屏幕截取整个屏幕", 10) == "截取整..."
+    assert one_line("éééé", 3) == "é..."
+    assert one_line("short", 40) == "short"
+}
+
+test "what an agent says cannot hide or reorder text" {
+    assert one_line("a\u{202E}b\nc\u{7}d", 40) == "ab c d"
 }
 
 fn is_request(o: Options) -> bool { !o.agent.is_empty() || !o.want.is_empty() || !o.reason.is_empty() || !o.session.is_empty() }
@@ -95,9 +123,14 @@ fn log_request(o: Options, outcome: str) needs { Host, std.sys.Fs, std.sys.Env }
     let state = "${home()}/.local/state/redeye"
     if Host.ensure_dir(std.bytes.of_str(state)) != 0 { return }
     let path = "${state}/agent.log"
-    let old = std.sys.Fs.read_text(path) ?? ""
     let line = "${t.year}-${pad2(t.month)}-${pad2(t.day)} ${pad2(t.hour)}:${pad2(t.minute)}:${pad2(t.second)}\t${outcome}\tagent=${o.agent}\twant=${o.want}\treason=${o.reason}\tsession=${o.session}\tstarted_by=${chain}\tfolder=${dir}\n"
-    let _ = try { std.sys.Fs.write(path, std.bytes.of_str("${old}${line}"))?; true } catch { std.sys.IoError { .. } => false }
+    // Appended, so that two requests at once both get their line.
+    let _ = try {
+        let f = std.sys.Fs.open(path, .Append)?
+        let ok = try { std.sys.Fs.write_all(f, std.bytes.of_str(line))?; true } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close(move f)?
+        ok
+    } catch { std.sys.IoError { .. } => false }
 }
 
 fn pad2(n: u32) -> str { if n < 10 { "0${n}" } else { "${n}" } }
@@ -113,8 +146,26 @@ fn grab_problem(rc: i32) -> str {
     else { "the system returned code ${rc}" }
 }
 
+/// The largest capture, in square points: an 8K display four times over.
+const MOST_POINTS: i64 = 134217728
+
+/// The highest scale among the displays that a rectangle touches, or `other` when it touches none.
+fn scale_at(r: Rect, other: f64) -> f64 needs { Host } {
+    let best: f64 = 0.0
+    let n = Host.display_count()
+    let i: u32 = 0
+    while i.to_i64() < n.to_i64() {
+        let d = display(i) ?? Display { bounds: NO_RECT, scale: 1.0 }
+        if !Rect.clip(r, d.bounds).is_empty() && d.scale > best { best = d.scale }
+        i += 1
+    }
+    if best > 0.0 { best } else { other }
+}
+
 /// Captures a rectangle (in points) of a display into RGBA.
 fn grab(want: Rect, scale: f64) -> Frame needs { Host } fails { CaptureFailed } {
+    // More than any screen holds, and more than fits in memory.
+    if want.is_empty() || want.w > 65535 || want.h > 65535 || want.w * want.h > MOST_POINTS { fail CaptureFailed { why: "that area is not on the screen" } }
     // Room for the rect at this display's scale, plus one pixel of rounding on each side.
     let pw = (want.w.to_f64() * scale).to_u64() + 2
     let ph = (want.h.to_f64() * scale).to_u64() + 2
@@ -170,8 +221,22 @@ fn capture(o: Options) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { Ba
     let d = display(o.display) ?? Display { bounds: NO_RECT, scale: 1.0 }
     if d.bounds.is_empty() { fail BadUsage {} }
     let want = o.rect ?? d.bounds
-    let f = grab(want, d.scale)?
+    // A rectangle may be on another display, with another scale.
+    let scale = match o.rect { .Some(r) => scale_at(r, d.scale), .None => d.scale }
+    let f = grab(want, scale)?
     deliver(move f, o)?
+}
+
+/// A reason as a sentence of its own, which is how hosts know it in other languages.
+fn sentence(why: str) -> str {
+    if why.is_empty() || !why.is_char_boundary(1) { return why.clone() }
+    let first = why[0..1].clone().replace("a", "A").replace("t", "T").replace("s", "S").replace("c", "C").replace("n", "N").replace("y", "Y")
+    "${first}${why[1..why.len()]}"
+}
+
+test "a reason reads as a sentence" {
+    assert sentence("that shot is gone") == "That shot is gone"
+    assert sentence("") == ""
 }
 
 /// What the person picked: the area in points on display `index`, and the frozen frame.
@@ -198,6 +263,7 @@ fn pick(o: Options) -> Picked needs { Host, std.sys.Fs, std.sys.Env } fails { No
 
     Host.overlay_request(std.bytes.of_str(o.agent), std.bytes.of_str(o.want), std.bytes.of_str(o.reason), std.bytes.of_str(o.session))
     let rc = Host.overlay_open(frame.pixels, frame.w, frame.h, index)
+    if rc == 4 { fail CaptureFailed { why: "another capture is already open" } }
     if rc != 0 { fail CaptureFailed { why: "the overlay could not open (code ${rc})" } }
     Host.overlay_show(0, 0, 0, 0, -1.0, -1.0, 0, 0)
 
@@ -392,6 +458,12 @@ fn run(args: [str]) -> str needs { Host, std.sys.Fs, std.sys.Env } fails { BadUs
     // first (see handoff in platform/mac/canvas_mac.m); Windows answers 0.
     if args.len() == 1 && cmd == "area" && Host.handoff(1) == 1 { return "" }
     if args.len() == 1 && cmd == "capture" && Host.handoff(2) == 1 { return "" }
+    // macOS judges a command by the program that started it (a launcher, a terminal). When that one may
+    // not record the screen, the app does it, as long as the choice stays with the person: a scrolling
+    // capture starts with a pick, and a whole-screen shot becomes a pick where Space takes it all.
+    if args.len() == 1 && (cmd == "scroll" || cmd == "capture") && Host.permission() == 0 {
+        if Host.handoff(if cmd == "scroll" { ACT_SCROLL } else { ACT_ASK_SCREEN }) == 1 { return "" }
+    }
     if cmd == "capture" {
         let o = parse_capture(args)?
         // An agent that says who it is gets the same rules here as anywhere else.
@@ -477,8 +549,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             0
         } catch {
             BadUsage {} => { std.sys.Stdio.eprintln(USAGE); 64 },
-            NoPermission {} => { std.sys.Stdio.eprintln("redeye: screen recording is not allowed. Run: redeye permission"); 77 },
-            CaptureFailed { why } => { if !why.is_empty() { std.sys.Stdio.eprintln("redeye: the capture failed: ${why}") }; 1 },
+            NoPermission {} => {
+                if Host.tell(std.bytes.of_str("Screen recording is not allowed")) != 1 {
+                    std.sys.Stdio.eprintln("redeye: the program that started this command may not record the screen. Open Redeye and use its shortcut or menu, or allow that program under System Settings, Privacy & Security, Screen & System Audio Recording.")
+                }
+                77
+            },
+            CaptureFailed { why } => {
+                if !why.is_empty() && Host.tell(std.bytes.of_str(sentence(why))) != 1 { std.sys.Stdio.eprintln("redeye: the capture failed: ${why}") }
+                1
+            },
             // Its own code, so a script or an agent can tell "the person said no" from "done".
             Cancelled {} => { std.sys.Stdio.eprintln("redeye: cancelled by the user"); 3 },
             NotBuilt {} => { std.sys.Stdio.eprintln("redeye: that command is not built yet (docs/ROADMAP.md)"); 2 },

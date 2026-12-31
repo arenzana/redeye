@@ -9,57 +9,91 @@ pub fn Settings.defaults() -> Settings { Settings { copy: true, save: false, fol
 /// Apps agents never get, one per line, unless the config file says otherwise.
 pub const DEFAULT_NEVER: str = "1Password\nBitwarden\nKeychain Access\nPasswords"
 
-/// A one-line TOML array of strings, as names joined by newlines. Anything else gives "".
-pub fn toml_list(raw: str) -> str {
-    let v = raw.trim()
-    let open = v.find("[") ?? std.u64.MAX
-    let close = v.rfind("]") ?? std.u64.MAX
-    if open == std.u64.MAX || close == std.u64.MAX || close <= open { return "" }
-    let out = ""
-    let inner = v[open + 1..close].clone()
-    for part in inner.split(",") {
-        let name = toml_value(part).clone()
-        if name.is_empty() { continue }
-        if !out.is_empty() { out.push("\n") }
-        out.push(name)
+/// A quoted TOML string that starts at byte `at` of `v`: its text, and where it ends (just after the
+/// closing quote). `end` is 0 when it is never closed.
+struct Quoted { text: str, end: u64 }
+
+fn read_quoted(v: str, at: u64) -> Quoted {
+    let b: [u8] = v
+    let q = b[at]
+    let out: Vec<u8> = Vec.new()
+    let i = at + 1
+    while i < b.len {
+        let c = b[i]
+        if c == q { return Quoted { text: std.text.from_utf8(out) ?? "", end: i + 1 } }
+        // Only "basic" strings have escapes; 'literal' ones are taken as they are.
+        if c == 92u8 && q == 34u8 && i + 1 < b.len {
+            let e = b[i + 1]
+            if e == 34u8 || e == 92u8 { out.push(e) }
+            else if e == 110u8 { out.push(10u8) }
+            else if e == 114u8 { out.push(13u8) }
+            else if e == 116u8 { out.push(9u8) }
+            else { out.push(c); out.push(e) }
+            i += 2
+            continue
+        }
+        out.push(c)
+        i += 1
     }
-    out
+    Quoted { text: "", end: 0 }
 }
 
-/// Whether `app` is on a newline-joined list of names.
+/// How reading a TOML array of strings went. Open: it goes on past the end of the text.
+pub enum Names { List { names: str }, Open, Bad }
+
+/// A TOML array of strings, as names joined by newlines. It may span lines and hold comments.
+pub fn read_names(raw: str) -> Names {
+    let v = raw.trim()
+    let b: [u8] = v
+    if b.len == 0 || b[0] != 91u8 { return .Bad }
+    let out = ""
+    let i: u64 = 1
+    while i < b.len {
+        let c = b[i]
+        if c == 93u8 { return .List { names: out } }
+        if c == 34u8 || c == 39u8 {
+            let q = read_quoted(v, i)
+            // A name never spans lines, so a quote left open is a mistake, not more to come.
+            if q.end == 0 || q.text.contains("\n") { return .Bad }
+            if !q.text.trim().is_empty() {
+                if !out.is_empty() { out.push("\n") }
+                out.push(q.text.trim())
+            }
+            i = q.end
+        }
+        else if c == 35u8 { while i < b.len && b[i] != 10u8 { i += 1 } }
+        else if c == 44u8 || c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { i += 1 }
+        else { return .Bad }
+    }
+    .Open
+}
+
+/// The names in a TOML array, "" when it is not one.
+pub fn toml_list(raw: str) -> str { match read_names(raw) { .List { names } => names, .Open => "", .Bad => "" } }
+
+/// Whether `app` is on a newline-joined list of names. Upper and lower case count as the same.
 pub fn listed(names: str, app: str) -> bool {
     for n in names.split("\n") {
-        if !n.is_empty() && n == app { return true }
+        if !n.is_empty() && std.text.eq_ignore_ascii_case(n, app) { return true }
     }
     false
 }
 
 /// The file Redeye writes when there is none yet.
-pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time Redeye starts.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Agents normally ask: you see who wants a screenshot and why, and you pick what they get.\n# true skips all of that: an agent request takes the whole screen at once. It is still logged.\nagents_capture_without_asking = false\n\n# Apps that agents never get: left out of window lists, refused by name, and removed from\n# the picture when an agent asks you to pick. Use the names shown in the menu bar.\nagents_never = [\"1Password\", \"Bitwarden\", \"Keychain Access\", \"Passwords\"]\n\n# How many of your last shots to keep for the history bar (redeye history). 0 keeps none.\n# They stay on this computer. Shots given to agents are never kept.\nhistory = 20\n\n# Install new versions by themselves. false: only when you choose Check for Updates.\nauto_update = true\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
+pub const CONFIG_TEMPLATE: str = "# Redeye settings. Edit here or in Redeye's Settings window; both write this file.\n# Changes made by hand apply the next time you use Redeye.\n\n# The global shortcut: modifiers and a key joined by +, such as \"cmd+shift+2\" or\n# \"ctrl+alt+s\". Empty means the default for this system.\nshortcut = \"\"\n\n# Put every shot on the clipboard.\ncopy = true\n\n# Also write every shot to a file in `folder`. Empty folder means ~/Pictures/Redeye.\nsave = false\nfolder = \"\"\n\n# Show a magnifier next to the pointer while picking. Off: only the crosshair pointer.\nmagnifier = true\n\n# Agents normally ask: you see who wants a screenshot and why, and you pick what they get.\n# true skips all of that: an agent request takes the whole screen at once. It is still logged.\nagents_capture_without_asking = false\n\n# Apps that agents never get: left out of window lists, refused by name, and removed from\n# the picture when an agent asks you to pick. Use the names shown in the menu bar, in any case.\n# On macOS an app's English name or bundle identifier works too.\nagents_never = [\"1Password\", \"Bitwarden\", \"Keychain Access\", \"Passwords\"]\n\n# How many of your last shots to keep for the history bar (redeye history). 0 keeps none.\n# They stay on this computer. Shots given to agents are never kept.\nhistory = 20\n\n# Install new versions by themselves. false: only when you choose Check for Updates.\nauto_update = true\n\n# Show Redeye in the menu bar or tray. When hidden, open Redeye again to reach Settings.\nmenu_bar_icon = true\n"
 
 /// The value of a TOML line's right-hand side: a "basic" or 'literal' string without its quotes,
 /// or a bare word (true, false) with any trailing comment removed.
 pub fn toml_value(raw: str) -> str {
     let v = raw.trim()
-    if v.starts_with("\"") {
-        let end = v.rfind("\"") ?? 0
-        if end == 0 { return "" }
-        let inner = v[1..end].clone()
-        let unq = inner.replace("\\\"", "\"")
-        return unq.replace("\\\\", "\\").clone()
-    }
-    if v.starts_with("'") {
-        let end = v.rfind("'") ?? 0
-        if end == 0 { return "" }
-        return v[1..end].clone()
-    }
+    if v.starts_with("\"") || v.starts_with("'") { return read_quoted(v, 0).text }
     let hash = v.find("#") ?? v.len()
     v[0..hash].trim().clone()
 }
 
 /// A string as a TOML basic string.
 pub fn toml_str(v: str) -> str {
-    let e = v.replace("\\", "\\\\").replace("\"", "\\\"")
+    let e = v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
     "\"${e}\""
 }
 
@@ -67,7 +101,18 @@ pub fn toml_str(v: str) -> str {
 /// Redeye can read a newer file.
 pub fn parse_settings(text: str) -> Settings {
     let s = Settings.defaults()
+    // An array that goes on over the next lines, until it closes.
+    let more = ""
     for line in text.lines() {
+        if !more.is_empty() {
+            more.push("\n${line}")
+            match read_names(more) {
+                .List { names } => { s.never = names; more = "" }
+                .Bad => { more = "" }
+                .Open => {}
+            }
+            continue
+        }
         let t = line.trim()
         if t.is_empty() || t.starts_with("#") || t.starts_with("[") { continue }
         let at = t.find("=") ?? std.u64.MAX
@@ -86,7 +131,14 @@ pub fn parse_settings(text: str) -> Settings {
             s.keep = if n.to_u64() > KEEP_MOST { KEEP_MOST } else { n.to_u64() }
         }
         else if k == "auto_update" { s.auto_update = v != "false" }
-        else if k == "agents_never" { s.never = toml_list(t[at + 1..t.len()]) }
+        else if k == "agents_never" {
+            // A list that cannot be read keeps the default apps: a typo must not open them to agents.
+            match read_names(t[at + 1..t.len()]) {
+                .List { names } => { s.never = names }
+                .Open => { more = t[at + 1..t.len()].clone() }
+                .Bad => {}
+            }
+        }
     }
     s
 }
@@ -99,7 +151,7 @@ pub fn set_key(text: str, key: str, value: str) -> str {
     for line in text.lines() {
         let t = line.trim()
         let at = t.find("=") ?? std.u64.MAX
-        if !done && at != std.u64.MAX && !t.starts_with("#") && t[0..at].trim() == key {
+        if at != std.u64.MAX && !t.starts_with("#") && t[0..at].trim() == key {
             out.push("${key} = ${value}\n")
             done = true
         } else {
@@ -180,4 +232,28 @@ test "the never list reads a TOML array and has a default" {
     assert listed(s.never, "Mail") && !listed(s.never, "1Password")
     assert listed(Settings.defaults().never, "1Password")
     assert listed(parse_settings(CONFIG_TEMPLATE).never, "Bitwarden")
+}
+
+test "a never list over several lines is read whole" {
+    let s = parse_settings("agents_never = [\n  \"1Password\", # work\n  'Signal',\n]\ncopy = false\n")
+    assert s.never == "1Password\nSignal"
+    assert s.copy == false
+}
+
+test "a never list that cannot be read keeps the default apps" {
+    assert listed(parse_settings("agents_never = [\"Mail\"\n").never, "1Password")
+    assert listed(parse_settings("agents_never = [\"Mail]\n").never, "1Password")
+    assert listed(parse_settings("agents_never = Mail\n").never, "1Password")
+    // Emptying it on purpose works.
+    assert parse_settings("agents_never = []\n").never == ""
+}
+
+test "names on the never list match in any case and may hold commas" {
+    assert listed("1Password", "1password")
+    assert toml_list("[\"A, B\", \"C\"]") == "A, B\nC"
+}
+
+test "a comment with quotes after a value is not part of it" {
+    assert parse_settings("folder = \"~/A\" # the \"old\" one\n").folder == "~/A"
+    assert parse_settings("folder = 'C:\\Shots' # it's here\n").folder == "C:\\Shots"
 }

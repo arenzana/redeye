@@ -1,0 +1,132 @@
+namespace redeye
+
+// Random input for everything that reads text or pixels it did not make itself. Each test names a
+// rule that has to hold for any input; a run that breaks it is shrunk to the smallest one.
+
+/// Text made of the pieces that matter to the readers, in any order.
+fn scraps(mut t: std.Tape, most: u64) -> str {
+    let parts = ["\"", "'", "\\", "[", "]", ",", "#", "=", "\n", "\r\n", " ", "\t", "a", "é", "截", "🙂", "\u{202E}", "\u{7}",
+        "agents_never", "copy", "folder", "history", "true", "false", "version", "0", "99999999999999999999", "-1", ".", "~/",
+        "\"browser_download_url\":", "https://github.com/arenzana/redeye/", "/update.toml", "macos_arm64_url", "\\n", "\\u"]
+    let out = ""
+    let n = t.uint_span(0, most)
+    for _ in 0..n { out.push(parts[t.pick(parts.len())]) }
+    out
+}
+
+test "no text in the settings file stops Redeye, and what it writes reads back" {
+    verify.property(seed: 11, trials: 3000) { mut t =>
+        let text = scraps(mut t, 40)
+        let _ = parse_settings(text)
+        let s = Settings.defaults()
+        s.copy = t.pick(2) == 1
+        s.save = t.pick(2) == 1
+        s.icon = t.pick(2) == 1
+        s.keep = t.uint_span(0, 100)
+        s.folder = scraps(mut t, 6).trim().clone()
+        let out = s.write_into(text)
+        let back = parse_settings(out)
+        back.copy == s.copy && back.save == s.save && back.icon == s.icon && back.keep == s.keep
+            && back.folder == s.folder && s.write_into(out) == out
+    }
+}
+
+test "changing a setting never changes the never list" {
+    verify.property(seed: 12, trials: 3000) { mut t =>
+        let text = "agents_never = [${scraps(mut t, 20)}\n${scraps(mut t, 10)}"
+        parse_settings(Settings.defaults().write_into(text)).never == parse_settings(text).never
+    }
+}
+
+test "names written to the never list are read back" {
+    verify.property(seed: 13, trials: 2000) { mut t =>
+        let name = scraps(mut t, 6).replace("\n", "").replace("\r", "").trim().clone()
+        if name.is_empty() || name.contains("\\") { return true }
+        listed(parse_settings("agents_never = [ \"x\",\n ${toml_str(name)}, # note\n]").never, name)
+    }
+}
+
+test "no update answer stops Redeye or sends it elsewhere" {
+    verify.property(seed: 14, trials: 3000) { mut t =>
+        let text = scraps(mut t, 40)
+        let a = manifest_address(text)
+        let u = parse_update(text, "macos_arm64")
+        let _ = is_newer(u.version, "0.3.0")
+        a.is_empty() || a.starts_with("https://github.com/arenzana/redeye/")
+    }
+}
+
+test "what an agent says is always one line of at most the length" {
+    verify.property(seed: 15, trials: 3000) { mut t =>
+        let max = t.uint_span(1, 60)
+        let s = one_line(scraps(mut t, 30), max)
+        s.len() <= max + 3 && !s.contains("\n") && !s.contains("\r") && !s.contains("\u{202E}")
+    }
+}
+
+test "any scroll joins into the page or adds nothing" {
+    verify.property(seed: 16, trials: 150) { mut t =>
+        let h = t.uint_span(60, 140)
+        let head = t.uint_span(0, 15)
+        let foot = t.uint_span(0, 15)
+        let s = Stitch.new(view_at(0, 24, h, head, foot), 24, h)
+        let at: u64 = 0
+        let steps = t.uint_span(1, 8)
+        for _ in 0..steps {
+            // Any distance, also past the overlap and back up.
+            let next = t.uint_span(0, 400)
+            match s.add(view_at(next, 24, h, head, foot)) {
+                .Rows { count } => { if at + count != next { return false }; at = next }
+                .Nothing => { if next != at { return false } }
+                .Lost => {}
+                .Full => { return false }
+            }
+        }
+        let whole = view_at(0, 24, at + h, head, foot)
+        std.bytes.eq(whole, s.rows)
+    }
+}
+
+test "shapes anywhere leave the picture whole" {
+    verify.property(seed: 17, trials: 1500) { mut t =>
+        let s = Surface.new(t.uint_span(1, 40), t.uint_span(1, 40), 0x102030)
+        let n = s.px.len()
+        let v: Vec<f64> = Vec.new()
+        for _ in 0..8 {
+            let far = if t.pick(4) == 0 { 1.0e12 } else { 1.0 }
+            v.push((t.uint_span(0, 2000).to_f64() - 1000.0) / 9.0 * far)
+        }
+        let src = Surface.new(t.uint_span(1, 20), t.uint_span(1, 20), 0xFFFFFF)
+        fill_rect(mut s, v[0], v[1], v[2], v[3], ink(0xFF0000))
+        if v[4].abs() < 1000.0 && v[5].abs() < 1000.0 {
+            round_rect(mut s, v[0], v[1], v[2], v[3], v[4], v[5], ink(0x00FF00))
+            arrow(mut s, v[0], v[1], v[2], v[3], v[4].abs(), ink(0x0000FF))
+        }
+        draw_scaled(mut s, src, v[0], v[1], v[6].abs() + 0.01, v[2], v[3], v[4], v[5])
+        s.px.len() == n
+    }
+}
+
+test "any events give an area on the screen, and any area can be cut out" {
+    verify.property(seed: 18, trials: 3000) { mut t =>
+        let screen = Rect { x: 0, y: 0, w: 60, h: 40 }
+        let windows = [Rect { x: -10, y: 5, w: 30, h: 90 }, Rect { x: 30, y: 30, w: 5, h: 5 }]
+        let sel = Selection.new()
+        for _ in 0..t.uint_span(1, 20) {
+            let e = Event { kind: t.pick(7).to_u32(), key: t.pick(6).to_u32(), x: t.uint_span(0, 300).to_f64() - 150.0, y: t.uint_span(0, 300).to_f64() - 150.0 }
+            match step(mut sel, e, windows, screen) {
+                .Take(r) => {
+                    if r.x < 0 || r.y < 0 || r.w < 1 || r.h < 1 || r.x + r.w > 60 || r.y + r.h > 40 { return false }
+                    let scale = [1.0f64, 1.25, 1.5, 2.0][t.pick(4)]
+                    let pw = (60.0 * scale).to_u32()
+                    let ph = (40.0 * scale).to_u32()
+                    let px: Vec<u8> = Vec.filled(pw.to_u64() * ph.to_u64() * 4, 0u8)
+                    if crop(px, pw, ph, to_pixels(r, scale)).is_empty() { return false }
+                }
+                .Cancel => { return true }
+                .Continue => {}
+            }
+        }
+        true
+    }
+}

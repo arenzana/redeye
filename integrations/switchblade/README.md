@@ -38,3 +38,11 @@ exactly these places. Windows installs per user (so updates need no administrato
 makes the path differ per account; there the pack uses `redeye://` links, which the installer
 registers. A web page can open a link too, so Redeye accepts only the ones that leave the choice with
 you: `redeye://area`, `redeye://history`, `redeye://scroll` and `redeye://markup?from=clipboard`.
+
+## Screen recording on macOS
+
+macOS judges a command by the app that started it, so a command from Switchblade counts as
+Switchblade. You do not have to let Switchblade record the screen: when it may not, `redeye area`,
+`redeye scroll` and `redeye capture` hand the work to Redeye itself, and start it if needed. A
+whole-screen capture then asks first: press Space, so that no app gets your screen through Redeye
+without you.

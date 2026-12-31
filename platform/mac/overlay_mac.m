@@ -8,10 +8,16 @@ NSString *redeye_T(const char *english);
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 typedef struct { uint32_t kind, key; double x, y; } RedeyeEvent;
 enum { EV_NONE = 0, EV_DOWN = 1, EV_DRAG = 2, EV_UP = 3, EV_MOVE = 4, EV_KEY = 5 };
 enum { KEY_ESCAPE = 1, KEY_SPACE = 2 };
+
+int32_t redeye_ensure_dir(const uint8_t *path, size_t len);
 
 static NSString *g_note;
 // Shown at the top of the next overlay. Empty for an ordinary shot.
@@ -222,14 +228,35 @@ int32_t redeye_windows(int64_t *out, size_t cap, uint32_t index) {
     return count;
 }
 
+// One pick, and one scrolling capture, at a time in this home folder, whichever copy of Redeye it is
+// in. The lock goes with the process, so a crash never leaves it behind. -1 when it is taken.
+int redeye_only_one(const char *what) {
+    const char *home = getenv("HOME");
+    char path[1200];
+    snprintf(path, sizeof path, "%s/.local/state/redeye", home ? home : "/tmp");
+    redeye_ensure_dir((const uint8_t *)path, strlen(path));
+    snprintf(path + strlen(path), sizeof path - strlen(path), "/%s.lock", what);
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -2;   // no place for it: better to go on than to refuse
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+    int taken = errno == EWOULDBLOCK;
+    close(fd);
+    return taken ? -1 : -2;
+}
+static int g_only = -2;
+int redeye_overlay_is_open(void) { return g_window != nil; }
+
 // Opens the overlay on display `index`, showing the given RGBA frame. 0 ok, 1 no such display,
-// 2 not on the main thread, 3 bad frame.
+// 2 not on the main thread, 3 bad frame, 4 another one is open.
 int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32_t ph, uint32_t index) {
     if (!NSThread.isMainThread) return 2;
     if ((size_t)pw * ph * 4 > len || pw == 0 || ph == 0) return 3;
     @autoreleasepool {
         NSScreen *screen = screen_for(index);
         if (!screen) return 1;
+        if (g_window) return 4;
+        int only = redeye_only_one("pick");
+        if (only == -1) return 4;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
@@ -241,7 +268,8 @@ int32_t redeye_overlay_open(const uint8_t *rgba, size_t len, uint32_t pw, uint32
                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
                                 prov, NULL, false, kCGRenderingIntentDefault);
         CGColorSpaceRelease(cs); CGDataProviderRelease(prov); CFRelease(data);
-        if (!g_image) return 3;
+        if (!g_image) { if (only >= 0) close(only); return 3; }
+        g_only = only;
 
         g_window = [[RedeyeOverlayWindow alloc] initWithContentRect:screen.frame
                                                           styleMask:NSWindowStyleMaskBorderless
@@ -277,7 +305,7 @@ static void pump(NSTimeInterval seconds) {
     }
 }
 
-// REDEYE_SELFTEST=drag|esc|space replays fixed input so the overlay can be exercised unattended.
+// REDEYE_SELFTEST=drag|click|esc|space replays fixed input so the overlay can be exercised unattended.
 static int scripted(RedeyeEvent *ev) {
     const char *mode = getenv("REDEYE_SELFTEST");
     if (!mode) return 0;
@@ -290,6 +318,9 @@ static int scripted(RedeyeEvent *ev) {
             {EV_DRAG, 0, 420, 300}, {EV_UP, 0, 420, 300},
         };
         *ev = seq[i < 5 ? i : 4];
+    } else if (strcmp(mode, "click") == 0) {
+        static const RedeyeEvent seq[] = { {EV_MOVE, 0, 300, 300}, {EV_DOWN, 0, 300, 300}, {EV_UP, 0, 300, 300}, {EV_KEY, KEY_ESCAPE, 0, 0} };
+        *ev = seq[i < 3 ? i : 3];
     } else if (strcmp(mode, "space") == 0) {
         if (i == 0) { ev->kind = EV_MOVE; ev->x = 200; ev->y = 200; }
         else { ev->kind = EV_KEY; ev->key = KEY_SPACE; }
@@ -347,6 +378,8 @@ void redeye_overlay_show(int64_t x, int64_t y, int64_t w, int64_t h, double cx, 
 
 void redeye_overlay_close(void) {
     if (!g_window) return;
+    if (g_only >= 0) close(g_only);
+    g_only = -2;
     @autoreleasepool {
         [g_window orderOut:nil];
         [g_window close];
