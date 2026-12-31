@@ -270,9 +270,11 @@ void redeye_onboard_show(uint32_t index, const uint8_t *title, size_t title_len,
 }
 
 void redeye_onboard_close(void) {
-    [g_timer invalidate]; g_timer = nil;
-    [g_win orderOut:nil];
-    g_win = nil;
+    @autoreleasepool {
+        [g_timer invalidate]; g_timer = nil;
+        [g_win orderOut:nil];
+        g_win = nil;
+    }
 }
 
 // Writes the window's content as a PNG (for the docs and for checking the layout). 0 on success.
@@ -289,8 +291,10 @@ int32_t redeye_onboard_snapshot(const uint8_t *path, size_t len) {
 }
 
 void redeye_open_privacy_settings(void) {
-    NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
-    [NSWorkspace.sharedWorkspace openURL:u];
+    @autoreleasepool {
+        NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
+        [NSWorkspace.sharedWorkspace openURL:u];
+    }
 }
 
 // Quits and starts Redeye again, which is when macOS applies a new screen recording grant.
@@ -412,21 +416,23 @@ static int g_set_yolo_on = 0;
 
 // Shows an on/off setting that has no other channel. 1 = the magnifier.
 void redeye_settings_flag(uint32_t which, int32_t on) {
-    if (which == FLAG_AGENTS_FREE) {
-        g_set_yolo_on = on;
-        g_set_yolo.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    if (which == FLAG_AUTO_UPDATE) {
-        g_set_update_on = on;
-        g_set_update.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    if (which == FLAG_HISTORY) {
-        g_set_history_on = on;
-        g_set_history.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    if (which == FLAG_MAGNIFIER) {
-        g_set_loupe_on = on;
-        g_set_loupe.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    @autoreleasepool {
+        if (which == FLAG_AGENTS_FREE) {
+            g_set_yolo_on = on;
+            g_set_yolo.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        if (which == FLAG_AUTO_UPDATE) {
+            g_set_update_on = on;
+            g_set_update.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        if (which == FLAG_HISTORY) {
+            g_set_history_on = on;
+            g_set_history.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        if (which == FLAG_MAGNIFIER) {
+            g_set_loupe_on = on;
+            g_set_loupe.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        }
     }
 }
 // Linux only (a keybind handing a capture to the running tray app); here the hotkey is ours.
@@ -436,8 +442,10 @@ enum { ACT_ICON = 15 };
 
 // Keeps the Settings checkbox in step with the menu bar icon.
 void redeye_settings_icon(int32_t on) {
-    g_set_icon_on = on;
-    g_set_icon.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    @autoreleasepool {
+        g_set_icon_on = on;
+        g_set_icon.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    }
 }
 
 static NSTextField *plain(NSView *root, NSString *text, CGFloat size, NSFontWeight weight, NSColor *color, NSRect frame) {
@@ -617,7 +625,11 @@ int32_t redeye_settings_open(void) {
     }
 }
 
-void redeye_settings_close(void) { if (g_set_monitor) record_stop(); [g_set orderOut:nil]; }
+void redeye_settings_close(void) {
+    @autoreleasepool {
+        if (g_set_monitor) record_stop(); [g_set orderOut:nil];
+    }
+}
 
 // Shared with the corner preview (thumb_mac.m).
 // A bitmap for documentation pictures of a view, at two pixels per point whatever the screen is,

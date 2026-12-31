@@ -173,10 +173,12 @@ int32_t redeye_thumb_save(const uint8_t *path, size_t len) {
 }
 
 void redeye_thumb_close(void) {
-    [g_panel orderOut:nil];
-    g_panel = nil;
-    g_image = nil;
-    // The temporary file stays until the next shot or quit: a drop target may still be reading it.
+    @autoreleasepool {
+        [g_panel orderOut:nil];
+        g_panel = nil;
+        g_image = nil;
+        // The temporary file stays until the next shot or quit: a drop target may still be reading it.
+    }
 }
 
 int redeye_request_active(void);
