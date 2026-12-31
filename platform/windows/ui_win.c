@@ -942,9 +942,25 @@ static int started_at_sign_in(void) {
 // tray app, as opening the bundle does on macOS.
 int32_t redeye_in_bundle(void) { return 1; }
 
+// Settings > Apps shows the version the installer wrote. A copy that updated itself has moved on.
+static void installed_version(void) {
+    static const wchar_t *key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Redeye";
+    wchar_t dir[MAX_PATH], at[MAX_PATH], shown[32] = L"";
+    DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH), size = sizeof at, vs = sizeof shown;
+    if (!n || n >= MAX_PATH || !g_version[0]) return;
+    wchar_t *slash = wcsrchr(dir, L'\\');
+    if (!slash) return;
+    *slash = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, key, L"InstallLocation", RRF_RT_REG_SZ, NULL, at, &size) != ERROR_SUCCESS || lstrcmpiW(at, dir) != 0) return;
+    RegGetValueW(HKEY_CURRENT_USER, key, L"DisplayVersion", RRF_RT_REG_SZ, NULL, shown, &vs);
+    if (!wcscmp(shown, g_version)) return;
+    RegSetKeyValueW(HKEY_CURRENT_USER, key, L"DisplayVersion", REG_SZ, g_version, (DWORD)((wcslen(g_version) + 1) * sizeof(wchar_t)));
+}
+
 // A copy put in place by install.ps1 opens redeye:// links. The installer registers them, but a copy
 // from before links existed that updated itself has not run it since, so do it here when missing.
 static void register_links(void) {
+    installed_version();
     static const wchar_t *key = L"Software\\Classes\\redeye\\shell\\open\\command";
     HKEY k;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_READ, &k) == ERROR_SUCCESS) { RegCloseKey(k); return; }
@@ -983,9 +999,9 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
         ExitProcess(0);
     }
 
-    register_links();
     wchar_t *v = rd_wide(version, len);
     if (v) { lstrcpynW(g_version, v, 32); free(v); }
+    register_links();
     WNDCLASSW wc = {0};
     wc.lpfnWndProc = msg_proc;
     wc.hInstance = GetModuleHandleW(NULL);
