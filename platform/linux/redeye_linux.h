@@ -90,6 +90,8 @@ void rl_panel(struct _cairo *cr, double w, double h);
 void rl_language(struct _PangoLayout *lay);
 void rl_uri(const char *path, char *out, size_t cap);
 const uint8_t *rl_thumb_png(size_t *len);   // of the preview the last action came from
+int rl_previews_hide(void);              // out of the next picture, in whichever process they are; nests
+int rl_previews_back(void);              // 1 when they were away since
 void rl_thumb_scroll(int start);         // the previews go away for a scrolling capture, or come back
 void rl_thumb_scroll_until(int pidfd);   // back when that process ends; takes the descriptor
 

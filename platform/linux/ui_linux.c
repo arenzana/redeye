@@ -202,6 +202,7 @@ static void bus_drain(sd_bus **b) {
 // Waits up to `ms` (-1: until something happens) for Wayland or D-Bus traffic and handles it.
 // Returns -1 when the Wayland connection is gone.
 static int g_scrolls[4];
+static int holds_sweep(void);
 static int ui_wait(int ms) {
     if (!rl_dpy) {   // no display (drawing to files only): just serve the bus
         bus_drain(&g_bus); bus_drain(&g_tray); bus_drain(rl_keys_bus());
@@ -213,7 +214,8 @@ static int ui_wait(int ms) {
     int n = 0;
     f[n++] = (struct pollfd){ wl_display_get_fd(rl_dpy), POLLIN, 0 };
     sd_bus *buses[3] = { g_bus, g_tray, *rl_keys_bus() };
-    int timeout = ms;
+    int timeout = ms, hold = holds_sweep();
+    if (hold >= 0 && (timeout < 0 || hold < timeout)) timeout = hold;
     for (int i = 0; i < 3; i++) {
         if (!buses[i]) continue;
         int ev = sd_bus_get_events(buses[i]);
@@ -1022,13 +1024,15 @@ typedef struct {
 static Thumb **g_th;             // the oldest first
 static int g_nth;
 static uint32_t g_acted;         // the preview the last action given to the core came from, 0 for none
+static int g_worked;             // memory was freed that the system can have back
 static int g_away_shot, g_away_scroll;   // why the previews are out of sight
 // The confirm step of an agent request: a preview of its own, in the process of the command.
 static Thumb *g_ask;
 static int g_answer;             // -1 waiting, 1 share, 0 cancel
 static struct { struct wl_data_device *device; struct wl_data_source *source; struct wl_surface *icon; Thumb *t; } g_drag;
 
-static int thumbs_away(void) { return g_away_shot || g_away_scroll; }
+static int g_nhold;
+static int thumbs_away(void) { return g_away_shot || g_away_scroll || g_nhold; }
 static int thumb_place(const Thumb *t) {
     for (int i = 0; i < rl_nout; i++) if (rl_out[i].id == t->out_id && !rl_out[i].gone) return i;
     return -1;
@@ -1194,6 +1198,7 @@ static void thumb_drop(Thumb *t) {
     t->open = 0;
     for (int i = 0; i < g_nth; i++) if (g_th[i] == t) { memmove(g_th + i, g_th + i + 1, sizeof *g_th * (size_t)(--g_nth - i)); break; }
     thumb_unmap(t);
+    g_worked = 1;
     if (g_drag.t != t) thumb_free(t);   // a drag in flight keeps the picture
     thumbs_lay_out();
 }
@@ -1536,6 +1541,104 @@ void rl_thumb_scroll_until(int pidfd) {
     for (int i = 0; i < 4; i++) if (pidfd >= 0 && g_scrolls[i] < 0) { g_scrolls[i] = pidfd; return; }
     if (pidfd >= 0) close(pidfd);
     rl_thumb_scroll(0);
+}
+
+// Another redeye process is about to take a picture and asks for the previews to be out of it. Wayland has
+// no way to leave a window out, and they may show what that picture is not to show. Each process holds
+// them on its own; a hold ends with the connection it came over (so also when the process is killed), or
+// when it was not renewed for a while (the process hangs).
+#define HOLD_MS 10000
+static struct { char who[64]; sd_bus_track *track; uint64_t until; } g_hold[16];
+static void hold_end(int i) {
+    int was = thumbs_away();
+    sd_bus_track_unref(g_hold[i].track);
+    memmove(g_hold + i, g_hold + i + 1, sizeof g_hold[0] * (size_t)(--g_nhold - i));
+    thumbs_apply(was);
+}
+static int hold_gone(sd_bus_track *track, void *ud) {
+    (void)ud;
+    for (int i = 0; i < g_nhold; i++) if (g_hold[i].track == track) { hold_end(i); break; }
+    return 0;
+}
+// Ends the holds whose time is up. Milliseconds until the next one, -1 when there is none.
+static int holds_sweep(void) {
+    int next = -1;
+    uint64_t now = now_ms();
+    for (int i = g_nhold - 1; i >= 0; i--) {
+        if (now >= g_hold[i].until) { hold_end(i); continue; }
+        int left = (int)(g_hold[i].until - now) + 5;
+        if (next < 0 || left < next) next = left;
+    }
+    return next;
+}
+static int app_hide(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)ud; (void)err;
+    const char *who = sd_bus_message_get_sender(m);
+    int i = 0, ok = 0;
+    while (who && i < g_nhold && strcmp(g_hold[i].who, who) != 0) i++;
+    if (who && i == g_nhold && i < 16) {
+        sd_bus_track *track = NULL;
+        if (sd_bus_track_new(g_bus, &track, hold_gone, NULL) >= 0 && sd_bus_track_add_name(track, who) >= 0) {
+            int was = thumbs_away();
+            snprintf(g_hold[i].who, sizeof g_hold[i].who, "%s", who);
+            g_hold[i].track = track;
+            g_hold[i].until = now_ms() + HOLD_MS;
+            g_nhold++;
+            thumbs_apply(was);
+            ok = 1;
+        } else sd_bus_track_unref(track);
+    } else if (who && i < g_nhold) { g_hold[i].until = now_ms() + HOLD_MS; ok = 1; }
+    // What was sent before this is what the next picture shows.
+    if (ok && g_nth && wl_display_roundtrip(rl_dpy) < 0) ok = 0;
+    return sd_bus_reply_method_return(m, "b", ok);
+}
+
+// The other end, in the process that takes the picture. The hold is good for less than HOLD_MS after it
+// was asked for, and asked for again well before that.
+static sd_bus *g_keep;
+static int g_keeps, g_kept;
+static uint64_t g_keep_at;
+static int old_app_preview(void) {   // an app from before this can have one, and has its file here then
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s/redeye", (rt && *rt) ? rt : "/tmp");
+    DIR *d = opendir(dir);
+    int there = 0;
+    for (struct dirent *e; d && (e = readdir(d));) there |= !strncmp(e->d_name, "Shot ", 5);
+    if (d) closedir(d);
+    return there;
+}
+static int keep_ask(void) {
+    if (!g_keep && sd_bus_open_user(&g_keep) < 0) { g_keep = NULL; return 1; }   // no bus: no app to reach
+    sd_bus_message *m = NULL, *reply = NULL;
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    int ok = 0;
+    if (sd_bus_message_new_method_call(g_keep, &m, BUS_NAME, BUS_PATH, BUS_NAME, "Hide") >= 0) {
+        sd_bus_message_set_auto_start(m, 0);
+        if (sd_bus_call(g_keep, m, 1000000, &err, &reply) >= 0) sd_bus_message_read(reply, "b", &ok);
+        else if (sd_bus_error_has_name(&err, SD_BUS_ERROR_SERVICE_UNKNOWN) || sd_bus_error_has_name(&err, SD_BUS_ERROR_NAME_HAS_NO_OWNER)) ok = 1;   // no app runs
+        else if (sd_bus_error_has_name(&err, SD_BUS_ERROR_UNKNOWN_METHOD)) ok = !old_app_preview();
+        if (!ok && rl_debug()) fprintf(stderr, "redeye: the previews could not be hidden: %s\n", err.name ? err.name : "refused");
+    }
+    sd_bus_error_free(&err);
+    sd_bus_message_unref(reply);
+    sd_bus_message_unref(m);
+    return ok;
+}
+// Asks the app to take its previews off the screen. Calls nest. 1 when none can be in a picture taken now.
+int rl_previews_hide(void) {
+    if (g_bus) return 1;   // this is the app: it has done so itself
+    uint64_t now = now_ms();
+    if (g_keeps++ && now - g_keep_at < 2000) return g_kept;
+    g_keep_at = now;       // before asking: the app counts from later
+    return g_kept = keep_ask();
+}
+// They may come back. 1 when they were away all the time.
+int rl_previews_back(void) {
+    if (g_bus) return 1;
+    int all = g_kept && now_ms() - g_keep_at < HOLD_MS;
+    if (--g_keeps == 0 && g_keep) g_keep = sd_bus_flush_close_unref(g_keep);
+    return all;
 }
 
 // The private folder for temporary copies. What an app that was killed left there goes first.
@@ -2112,6 +2215,7 @@ static int app_do(sd_bus_message *m, void *ud, sd_bus_error *err) {
 static const sd_bus_vtable app_vtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("Do", "u", "b", app_do, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("Hide", "", "b", app_hide, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END,
 };
 
@@ -2167,7 +2271,6 @@ int32_t redeye_menu_open(const uint8_t *version, size_t len) {
 
 // Blocks until a menu item, a window control or another Redeye asks for something.
 uint32_t redeye_menu_event(void) {
-    static int worked;
     rl_keys_quiet(1); bus_drain(rl_keys_bus()); rl_keys_quiet(0);
     for (;;) {
         if (g_signal) { tray_stop(); return ACT_QUIT; }
@@ -2177,7 +2280,7 @@ uint32_t redeye_menu_event(void) {
             if (about && !thumb_by(about)) continue;   // a second click on one that is done
             g_acted = about;
             if (a == ACT_QUIT) tray_stop();
-            worked = 1;
+            g_worked = 1;
             return a;
         }
         if (rl_dpy) wl_display_dispatch_pending(rl_dpy);
@@ -2185,7 +2288,7 @@ uint32_t redeye_menu_event(void) {
         if (g_qhead != g_qtail) continue;
         thumbs_settle();
         // What a capture used goes back to the system before a long wait.
-        if (worked) { worked = 0; malloc_trim(0); }
+        if (g_worked) { g_worked = 0; malloc_trim(0); }
         // "Copied" on the bind line's button goes back to "Copy" after a moment.
         int wait = old_sweep();
         // The update check: only from here, where nothing else is going on, and not while a

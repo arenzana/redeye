@@ -36,6 +36,8 @@ static struct {
     int pic_w, pic_h;
 } sc;
 
+static int sc_held;               // the app's previews are kept away
+static void unhold(void) { if (sc_held) { sc_held = 0; rl_previews_back(); } }
 void rl_scroll_adjust(int64_t *y, int64_t *h) {
     if (!sc.inside) return;
     if (sc.last) *y += STRIP;
@@ -160,9 +162,11 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
         return small ? 2 : 1;
     }
     if (rl_ensure() || !rl_layer_shell || index >= (uint32_t)rl_nout) return 0;
+    // For all of it, not only for each frame: they would flicker.
+    if (!sc_held) { sc_held = 1; rl_previews_hide(); }
     if (!rl_screen_copy()) {
         const char *why = rl_cast_open((int)index);
-        if (why) { rl_tell(why); return -1; }
+        if (why) { unhold(); rl_tell(why); return -1; }
     }
 
     // The panel cannot be left out of a screen copy, so it never covers the area: beside it, else on
@@ -182,7 +186,7 @@ int32_t redeye_scroll_open(int64_t x, int64_t y, int64_t w, int64_t h, uint32_t 
         px = x + w / 2 - pw / 2; py = y + h + GAP;
         if (py + ph + 4 > o->lh) py = y - GAP - ph;
         if (py < 4) {
-            if (h <= STRIP * 3) { rl_cast_close(); return 0; }
+            if (h <= STRIP * 3) { unhold(); rl_cast_close(); return 0; }
             sc.inside = 1; py = y + h - ph - 8;
         }
     }
@@ -296,6 +300,7 @@ void redeye_scroll_hide(void) {
 void redeye_scroll_close(void) {
     if (sc.open || sc.bar.surf) { panel_close(&sc.bar); panel_close(&sc.frame); wl_display_roundtrip(rl_dpy); }
     rl_cast_close();
+    unhold();
     free(sc.pic);
     memset(&sc, 0, sizeof sc);
 }
